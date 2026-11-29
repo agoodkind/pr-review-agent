@@ -5,17 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,12 +43,6 @@ type clippedLiveBase struct {
 	Repo struct {
 		FullName string `json:"full_name"`
 	} `json:"repo"`
-}
-
-type clippedLiveFile struct {
-	SHA      string `json:"sha"`
-	Encoding string `json:"encoding"`
-	Content  string `json:"content"`
 }
 
 type clippedLiveFixture struct {
@@ -117,132 +108,6 @@ func (fixture *clippedLiveFixture) pullRequest(t *testing.T, ctx context.Context
 		)
 	}
 	return result
-}
-
-func (fixture *clippedLiveFixture) file(t *testing.T, ctx context.Context) clippedLiveFile {
-	t.Helper()
-	var result clippedLiveFile
-	clippedLiveAPI(
-		t,
-		ctx,
-		http.MethodGet,
-		"repos/"+fixture.opts.repository+"/contents/"+fixture.filePath+"?ref="+url.QueryEscape(
-			fixture.head,
-		),
-		nil,
-		&result,
-	)
-	return result
-}
-
-func (fixture *clippedLiveFixture) write(t *testing.T, ctx context.Context, content, subject string) {
-	t.Helper()
-	current := fixture.pullRequest(t, ctx)
-	if current.Head.SHA != fixture.head || current.Head.Ref != fixture.original.Head.Ref || current.Title != fixture.original.Title || current.Body != fixture.original.Body {
-		t.Fatal("The fixture changed concurrently. The test will not overwrite another change.")
-	}
-	previous := fixture.head
-	fixture.head = fixture.commit(t, ctx, content, subject)
-	if fixture.head == previous {
-		return
-	}
-	var commit struct {
-		Parents []struct {
-			SHA string `json:"sha"`
-		} `json:"parents"`
-		Commit struct {
-			Verification struct {
-				Verified bool `json:"verified"`
-			} `json:"verification"`
-		} `json:"commit"`
-	}
-	clippedLiveAPI(
-		t,
-		ctx,
-		http.MethodGet,
-		"repos/"+fixture.opts.repository+"/commits/"+fixture.head,
-		nil,
-		&commit,
-	)
-	if len(commit.Parents) != 1 || commit.Parents[0].SHA != previous {
-		t.Fatal("The fixture commit did not use the expected parent.")
-	}
-	if !commit.Commit.Verification.Verified {
-		t.Fatal("GitHub did not verify the fixture commit signature.")
-	}
-	fixture.awaitHead(t, ctx, previous)
-	t.Logf("The fixture commit %s uses branch %s.", fixture.head, current.Head.Ref)
-}
-
-func clippedLivePassage(t *testing.T, name string) string {
-	t.Helper()
-	file := filepath.Join("..", "..", "testdata", name)
-	data, err := os.ReadFile(file)
-	if err != nil || strings.TrimSpace(string(data)) == "" {
-		t.Fatalf("The passage file for %s could not be read.", name)
-	}
-	return strings.TrimSpace(string(data))
-}
-
-func clippedLiveAssertAnchors(
-	t *testing.T,
-	threads []githubapp.ReviewThread,
-	document string,
-	passage string,
-) {
-	t.Helper()
-	seen := make(map[int]bool)
-	for offset := 0; offset < len(document); {
-		index := strings.Index(document[offset:], passage)
-		if index < 0 {
-			break
-		}
-		index += offset
-		start := strings.Count(document[:index], "\n") + 1
-		end := start + strings.Count(passage, "\n")
-		matches := 0
-		for threadIndex, thread := range threads {
-			if thread.RootComment.StartLine <= end && thread.RootComment.EndLine >= start {
-				if seen[threadIndex] {
-					t.Fatal("One inline finding overlaps more than one separate passage.")
-				}
-				seen[threadIndex] = true
-				matches++
-			}
-		}
-		if matches != 1 {
-			t.Fatal("Each passage requires exactly one matching inline finding.")
-		}
-		offset = index + len(passage)
-	}
-	if len(seen) != len(threads) {
-		t.Fatal("The inline findings did not identify each separate passage location.")
-	}
-}
-
-func clippedLiveDecode(t *testing.T, file clippedLiveFile) string {
-	t.Helper()
-	data, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
-	if err != nil || file.Encoding != "base64" || file.SHA == "" {
-		t.Fatal("GitHub did not return a valid fixture file.")
-	}
-	return string(data)
-}
-
-func clippedLiveDocument(original, first, second, third string) string {
-	result := original + "\n## First section\n\n" + first + "\n\n## Second section\n\n" + second + "\n"
-	if third != "" {
-		result += "\n## Third section\n\n" + third + "\n"
-	}
-	return result
-}
-
-func clippedLivePad(replacement, original string) string {
-	difference := strings.Count(original, "\n") - strings.Count(replacement, "\n")
-	if difference > 0 {
-		replacement += strings.Repeat("\n", difference)
-	}
-	return replacement
 }
 
 func clippedLiveAPI(t *testing.T, ctx context.Context, method, endpoint string, input, result any) {

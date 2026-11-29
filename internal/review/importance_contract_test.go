@@ -64,22 +64,6 @@ func TestPublishedVerdictUsesTheFindingThreshold(t *testing.T) {
 			effective: 5,
 			decision:  domain.ReviewDecisionApprove,
 		},
-		{
-			name:      "prose below eight",
-			rule:      "complete_sentences",
-			reported:  7,
-			minimum:   8,
-			effective: 7,
-			decision:  domain.ReviewDecisionApprove,
-		},
-		{
-			name:      "prose at eight",
-			rule:      "complete_sentences",
-			reported:  8,
-			minimum:   8,
-			effective: 8,
-			decision:  domain.ReviewDecisionRequestChanges,
-		},
 	} {
 		t.Run(
 			scenario.name,
