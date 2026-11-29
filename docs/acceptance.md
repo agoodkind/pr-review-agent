@@ -64,7 +64,7 @@ The live test commits temporary prose changes to a dedicated pull request and wa
        -run '^TestLiveClippedContrasts' -count=1 -v -timeout 75m
    ```
 
-4. Require separate importance 10 findings for repeated file and description passages.
+4. Require separate findings at importance 8 or higher for repeated file and description passages.
 5. Require continued rejection after one correction.
 6. Require approval after both corrections.
 7. Require a new rejection after the test reintroduces the violation at another file location.

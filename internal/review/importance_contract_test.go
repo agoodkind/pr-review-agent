@@ -65,11 +65,19 @@ func TestPublishedVerdictUsesTheFindingThreshold(t *testing.T) {
 			decision:  domain.ReviewDecisionApprove,
 		},
 		{
-			name:      "prose retains ten",
+			name:      "prose below eight",
 			rule:      "complete_sentences",
-			reported:  1,
-			minimum:   10,
-			effective: 10,
+			reported:  7,
+			minimum:   8,
+			effective: 7,
+			decision:  domain.ReviewDecisionApprove,
+		},
+		{
+			name:      "prose at eight",
+			rule:      "complete_sentences",
+			reported:  8,
+			minimum:   8,
+			effective: 8,
 			decision:  domain.ReviewDecisionRequestChanges,
 		},
 	} {

@@ -23,7 +23,7 @@ func TestConfiguredLocationsRetainSeparateInlineIdentities(t *testing.T) {
 		Body:       "The paragraph needs a complete explanation.",
 		Evidence:   "The same source sentence.",
 		Claim:      "The explanation omits its subject.",
-		Importance: 1,
+		Importance: 8,
 	}
 	second := first
 	second.StartLine, second.EndLine = 8, 8
@@ -50,7 +50,7 @@ func TestConfiguredLocationsRetainSeparateInlineIdentities(t *testing.T) {
 	identities := make(map[string]struct{})
 
 	for index, finding := range result.Findings {
-		if finding.Importance != 10 || finding.Deduplication != reviewrules.DeduplicateLocation {
+		if finding.Importance != 8 || finding.Deduplication != reviewrules.DeduplicateLocation {
 			t.Fatalf("configured finding policy = %+v", finding)
 		}
 
@@ -76,7 +76,7 @@ func TestConfiguredLocationsRetainSeparateInlineIdentities(t *testing.T) {
 		t.Fatal("separately editable source locations share an inline identity")
 	}
 
-	if review.DecisionFor(result.Findings[1:], 10) != domain.ReviewDecisionRequestChanges {
+	if review.DecisionFor(result.Findings[1:], 8) != domain.ReviewDecisionRequestChanges {
 		t.Fatal("the remaining occurrence did not prevent approval")
 	}
 

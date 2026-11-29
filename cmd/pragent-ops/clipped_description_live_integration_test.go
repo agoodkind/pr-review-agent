@@ -181,9 +181,9 @@ func clippedLiveAssertMetadataAnchors(
 	t.Helper()
 	var anchors []githubapp.ReviewThread
 	for _, finding := range findings {
-		if finding.EffectiveSurface() != domain.FindingPullRequestDescription || finding.RuleID != "clipped_contrasts" || finding.Importance != 10 {
+		if finding.EffectiveSurface() != domain.FindingPullRequestDescription || finding.RuleID != "clipped_contrasts" || finding.Importance < 8 {
 			t.Fatal(
-				"The description findings must apply the clipped_contrasts rule with importance ten.",
+				"The description findings must apply the clipped_contrasts rule with importance 8 or higher.",
 			)
 		}
 		anchors = append(

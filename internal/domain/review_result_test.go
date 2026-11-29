@@ -23,12 +23,21 @@ func TestRuleImportanceDeterminesPublishedReviewDecision(t *testing.T) {
 		expectedDecision   domain.ReviewDecision
 	}{
 		{
-			name:               "Prose receives maximum importance",
+			name:               "A prose finding below the publication threshold permits approval",
 			rule:               "complete_sentences",
-			reported:           1,
+			reported:           7,
 			overrides:          nil,
-			minimum:            10,
-			expectedImportance: 10,
+			minimum:            8,
+			expectedImportance: 7,
+			expectedDecision:   domain.ReviewDecisionApprove,
+		},
+		{
+			name:               "A prose finding at the publication threshold requests changes",
+			rule:               "complete_sentences",
+			reported:           8,
+			overrides:          nil,
+			minimum:            8,
+			expectedImportance: 8,
 			expectedDecision:   domain.ReviewDecisionRequestChanges,
 		},
 		{
@@ -134,7 +143,7 @@ func TestMetadataFeedbackWithoutAnExactCorrectionRequestsChanges(t *testing.T) {
 					Body:             "The selected source line narrates work instead of explaining the change.",
 					Evidence:         "I am checking CI, then merging and deploying.",
 					Claim:            "The source line contains process narration.",
-					Importance:       1,
+					Importance:       8,
 				}
 
 				encoded, err := json.Marshal(domain.ReviewResult{
@@ -159,7 +168,7 @@ func TestMetadataFeedbackWithoutAnExactCorrectionRequestsChanges(t *testing.T) {
 					)
 				}
 
-				decision := review.DecisionFor(result.Findings, 10)
+				decision := review.DecisionFor(result.Findings, 8)
 				if decision != domain.ReviewDecisionRequestChanges {
 					t.Fatalf("metadata feedback produced %s instead of requested changes", decision)
 				}

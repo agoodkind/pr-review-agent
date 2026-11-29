@@ -190,9 +190,9 @@ func clippedLiveOccurrences(t *testing.T, snapshot reviewBodySnapshot, bot, file
 			continue
 		}
 		finding, valid := marker.FindFinding(thread.RootComment.Body)
-		if !valid || string(finding.Head) != head || finding.Importance != 10 {
+		if !valid || string(finding.Head) != head || finding.Importance < 8 {
 			t.Fatal(
-				"The fixture occurrence must have a current-commit finding with importance ten.",
+				"The fixture occurrence must have a current-commit finding with importance 8 or higher.",
 			)
 		}
 		result = append(result, thread)
