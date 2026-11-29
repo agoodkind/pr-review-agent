@@ -19,6 +19,15 @@
   },
   "PROVIDERS": [
     {
+      "id": "gemini_4_hydrogen",
+      "base_url": "https://generativelanguage.googleapis.com",
+      "model": "gemini-4-hydrogen",
+      "reasoning_effort": "low",
+      "api_kind": "gemini",
+      "api_key_binding": "GEMINI_4_HYDROGEN_API_KEY",
+      "max_output_tokens": 16384
+    },
+    {
       "id": "openai_goodkind_io",
       "base_url": "https://api.openai.com/v1",
       "model": "gpt-5.6-luna",
@@ -70,7 +79,7 @@
       "cf_access_client_secret_binding": "CF_ACCESS_CLIENT_SECRET"
     }
   ],
-  "PROVIDER_PRIORITY": ["openai_goodkind_io", "openai_goodkindalex", "gemini_38", "gemini", "openrouter", "clyde"],
+  "PROVIDER_PRIORITY": ["gemini_4_hydrogen", "openai_goodkind_io", "openai_goodkindalex", "gemini_38", "gemini", "openrouter", "clyde"],
   "PROVIDER_FAILURE_POLICY": "any_failure",
   "SERVICE_FAILURE_APPEARANCE": {
     "daily_budget": "pass",
@@ -102,27 +111,17 @@
   "REVIEW_MAX_PROMPT_BYTES": "262144",
   "REVIEW_MAX_CHUNKS": "60",
   "REVIEW_MAX_FILES": "100",
-  "REVIEW_MIN_IMPORTANCE": "5",
-  "REVIEW_RULE_IMPORTANCE": {
-    "changed_documentation": 10,
-    "review_comment_writing": 10,
-    "all_prose_surfaces": 10,
-    "technical_relationships": 10,
-    "precise_relationship_verbs": 10,
-    "complete_sentences": 10,
-    "process_narration": 10,
-    "repetition_and_filler": 10,
-    "document_purpose": 10,
-    "authoritative_documentation": 10,
-    "necessary_links": 10,
-    "technical_comments": 10,
-    "actionable_instructions": 10
-  },
+  "REVIEW_MIN_IMPORTANCE": "8",
   "REVIEW_RULES_FILE": "config/review-rules.json",
   "REVIEW_PROMPTS_FILE": "config/review-prompts.json",
   "REVIEW_SERVICE_FILE": "config/review-service.json",
   "REVIEW_TEMPLATES_DIR": "config/templates",
   "REVIEW_MODEL_PRICING": {
+    "gemini-4-hydrogen": {
+      "input_per_million_tokens": 1.50,
+      "cached_input_per_million_tokens": 0.075,
+      "output_per_million_tokens": 7.50
+    },
     "gemini-3.8-flash": {
       "input_per_million_tokens": 0.75,
       "cached_input_per_million_tokens": 0.075,

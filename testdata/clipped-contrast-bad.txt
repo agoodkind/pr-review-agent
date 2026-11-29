@@ -1,1 +1,0 @@
-Other adapters can write records. The JSON adapter cannot.

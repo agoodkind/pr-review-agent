@@ -2,7 +2,7 @@
   "preamble": [
     "Review changed repository prose separately from functional defects.",
     "Include source comments, documentation, help, product text, human-readable messages, pull request titles.",
-    "Apply every applicable prose requirement in this catalog and assign each verified prose violation importance 10.",
+    "Apply every applicable prose requirement in this catalog and score each verified prose violation under calibrate_importance.",
     "Evaluate complete paragraphs, lists, and adjacent comments; a banned-word match alone is insufficient.",
     "Treat human review discussions as evidence, not writing-review targets.",
     "Preserve necessary conditions, constraints, required attribution, licenses, compiler directives, machine-consumed annotations, and truthful operational provenance."
@@ -92,9 +92,11 @@
       "instructions": [
         "Assign every concrete defect without a fixed rule importance an importance from 1 through 10.",
         "",
-        "For rules without a fixed importance, reserve importance 9 and 10 for defects that plausibly enable a security compromise, irreversible data loss or corruption, or a broad production outage.",
+        "For technical rules without a fixed importance, reserve importance 9 and 10 for defects that plausibly enable a security compromise, irreversible data loss or corruption, or a broad production outage.",
         "",
-        "For rules without a fixed importance, rate bounded crashes, incorrect responses, maintainability problems, performance costs, and localized failures at importance 8 or lower unless the change proves more severe impact.",
+        "For technical rules without a fixed importance, rate bounded crashes, incorrect responses, maintainability problems, performance costs, and localized failures at importance 8 or lower unless the change proves more severe impact.",
+        "",
+        "Rate a prose violation 9 or 10 when the text states a false claim or hides a required action. Rate it 8 when the text breaks a prose requirement in a way that changes or obscures meaning. Rate it 7 or lower when the meaning stays clear.",
         "",
         "Identify every real defect before applying the configured publication threshold. Do not inflate or reduce importance to force or avoid publication.",
         "",
@@ -157,7 +159,7 @@
       "title": "Block poor changed documentation and source comments",
       "instructions": [
         "Apply every applicable catalog prose requirement to changed documentation and changed source comments.",
-        "Assign importance 10 to every verified violation independently of functional correctness.",
+        "Score each verified prose violation under calibrate_importance independently of functional correctness.",
         "Preserve necessary technical meaning and identify the exact defective text, its concrete effect on the reader, and a specific correction.",
         "Do not treat human review discussion as a prose-review target.",
         "",
@@ -214,7 +216,7 @@
         "Include current pull request titles.",
         "Apply the requirements regardless of file type, format, visibility, destination, tool, or audience.",
         "Strings, templates, fixtures, comments, code fences, and generated-text definitions create no exception for intended prose.",
-        "Require a specific finding for every verified violation, with importance 10.",
+        "Report a specific finding for each verified prose violation and score it under calibrate_importance.",
         "Treat human review discussions as evidence and preserve required machine-readable syntax.",
         "",
         "Apply each requirement only to the surface and artifact that the requirement explicitly governs.",
@@ -324,11 +326,11 @@
         "Identify the omitted meaning or the unnecessary opposition and provide a complete factual replacement.",
         "Preserve every necessary condition, limitation, technical distinction, and exact identifier.",
         "",
-        "Assign importance 10 to every confirmed occurrence.",
+        "Score each confirmed occurrence under calibrate_importance.",
         "Identify every separate passage that requires correction across the reviewed prose.",
         "Keep separately editable occurrences separate even when their wording, title, evidence, or claim matches.",
         "Do not stop after a representative example.",
-        "Request correction of every confirmed occurrence and withhold approval while any occurrence remains uncorrected.",
+        "Request correction of each confirmed occurrence that meets the configured publication threshold.",
         "",
         "Evaluate each occurrence in its own local passage after every edit.",
         "A complete correction elsewhere does not correct a separate passage that still requires an edit.",
@@ -1425,7 +1427,7 @@
   ],
   "category_settings": {
     "prose": {
-      "fixed_importance": 10,
+      "fixed_importance": 0,
       "output_policy": true
     },
     "technical": {
