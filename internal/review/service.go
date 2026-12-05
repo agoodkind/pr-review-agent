@@ -1034,7 +1034,7 @@ func (service *Service) publishVerdict(
 		ctx,
 		job,
 		checkRun,
-		summary,
+		&summary,
 		reviews,
 		logger,
 	); err != nil {

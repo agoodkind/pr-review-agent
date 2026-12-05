@@ -140,88 +140,35 @@ func (service *Service) updateStandingVerdict(
 	ctx context.Context,
 	job domain.ReviewJob,
 	standing githubapp.Review,
-	summary Summary,
+	summary *Summary,
 ) error {
-	if err := service.validateInlineVerdict(ctx, job, summary); err != nil {
+	if err := service.validateInlineVerdict(ctx, job, *summary); err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(standing.Body) == "" {
+		summary.metadataInSummary = len(summary.Metadata) > 0
+		return nil
 	}
 
 	if standing.CommitID != summary.Head {
-		return service.publishChangedMetadataAtHead(ctx, job, standing, summary)
-	}
-
-	if standing.State == reviewStateChangesRequested && strings.TrimSpace(standing.Body) == "" {
-		if len(summary.Metadata) == 0 {
-			return nil
+		metadata, err := renderReviewMetadata(*summary)
+		if err != nil {
+			return err
 		}
 
-		_, err := service.submitInlineBackedVerdict(ctx, job, summary)
-
-		return err
+		// An older review retains the findings and checkpoint for its own commit.
+		summary.metadataInSummary = metadata != "" &&
+			!strings.HasPrefix(standing.Body, strings.TrimSpace(metadata)+"\n\n")
+		return nil
 	}
 
-	body, err := service.nativeVerdictBody(ctx, job, summary)
+	body, err := service.nativeVerdictBody(ctx, job, *summary)
 	if err != nil {
 		return err
 	}
 
 	return service.updateVerdictBody(ctx, job, standing, body)
-}
-
-func (service *Service) publishChangedMetadataAtHead(
-	ctx context.Context,
-	job domain.ReviewJob,
-	standing githubapp.Review,
-	summary Summary,
-) error {
-	if summary.Decision != domain.ReviewDecisionRequestChanges {
-		return nil
-	}
-
-	previous, recorded, err := decodeMetadataRecord(standing.Body)
-	if err != nil {
-		logger := gklog.L(ctx)
-		logger.WarnContext(
-			ctx,
-			"Read standing metadata assessment failed",
-			slog.String("err", err.Error()),
-		)
-
-		return fmt.Errorf("read standing metadata findings: %w", err)
-	}
-
-	if len(summary.Metadata) == 0 && (!recorded || len(previous.Findings) == 0) {
-		return nil
-	}
-
-	body, err := service.nativeVerdictBody(ctx, job, summary)
-	if err != nil {
-		return err
-	}
-
-	if visibleNativeVerdictBody(
-		standing.Body,
-		standing.CommitID,
-		summary.Decision,
-	) == visibleNativeVerdictBody(body, summary.Head, summary.Decision) {
-		return nil
-	}
-
-	_, err = service.submitInlineBackedVerdict(ctx, job, summary)
-
-	return err
-}
-
-func visibleNativeVerdictBody(
-	body string,
-	head domain.HeadSHA,
-	decision domain.ReviewDecision,
-) string {
-	if checkpoint := strings.LastIndex(body, marker.Review(head, decision)); checkpoint >= 0 {
-		body = body[:checkpoint]
-	}
-
-	return strings.TrimSpace(body)
 }
 
 func (service *Service) standingVerdict(

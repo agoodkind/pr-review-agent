@@ -33,7 +33,7 @@ func metadataPresentationFinding() domain.Finding {
 	}
 }
 
-func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
+func TestMixedFindingsReuseTheStandingRejection(t *testing.T) {
 	finding := metadataPresentationFinding()
 	titleFinding := domain.Finding{
 		Surface:          domain.FindingPullRequestTitle,
@@ -63,17 +63,16 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(fixture.state.issueComments) != 1 || len(fixture.state.submittedReviews) != 2 ||
+	if len(fixture.state.issueComments) != 1 || len(fixture.state.submittedReviews) != 1 ||
 		len(fixture.state.threadNodes) != 1 ||
 		len(fixture.state.streamedComments) != 1 {
 		t.Fatal(
-			"The mixed review must publish one summary, one inline rejection, and one metadata rejection.",
+			"The mixed review must publish one summary, one rejection, and one inline finding.",
 		)
 	}
 
 	summaryID := fixture.state.issueComments[0]["id"]
 	inlineReviewID := fixture.state.submittedReviews[0]["id"]
-	nativeID := fixture.state.submittedReviews[1]["id"]
 	threadID := fixture.state.threadNodes[0]["id"]
 	inlineBody := fmt.Sprint(fixture.state.streamedComments[0]["body"])
 
@@ -93,10 +92,6 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 	}
 
 	report = strings.TrimSpace(report)
-	wantLink := fmt.Sprintf(
-		"[Review summary](https://github.com/owner/repo/pull/7#issuecomment-%.0f)",
-		summaryID,
-	)
 	assertPublished := func(t *testing.T) {
 		t.Helper()
 		body := failureSummaryComment(t, fixture)
@@ -121,33 +116,12 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 			previous = position
 		}
 
-		for _, unwanted := range []string{
-			finding.Title,
-			finding.Body,
-			finding.Suggestion,
-			titleFinding.Title,
-			titleFinding.Body,
-			titleFinding.Suggestion,
-			inline.Title,
-			inline.Body,
-		} {
-			if strings.Contains(body, unwanted) {
-				t.Errorf("The summary must not repeat finding text %q.", unwanted)
-			}
-		}
-
-		if !strings.Contains(body, "Resolve the findings in the rejection review.") {
-			t.Error("The summary verdict must direct the author to the rejection review.")
-		}
-
 		if !strings.Contains(body, report) {
 			t.Error("The refresh must preserve the complete original report.")
 		}
 
-		if len(fixture.state.submittedReviews) != 2 {
-			t.Fatal(
-				"The refresh must preserve exactly the original inline rejection and one metadata rejection.",
-			)
+		if len(fixture.state.submittedReviews) != 1 {
+			t.Fatal("The refresh must preserve the original rejection.")
 		}
 
 		inlineReview := fixture.state.submittedReviews[0]
@@ -156,13 +130,6 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 		if inlineReview["id"] != inlineReviewID || inlineReview["state"] != "CHANGES_REQUESTED" ||
 			emptyBody != "" {
 			t.Error("The refresh must preserve the original empty inline rejection.")
-		}
-
-		native := fixture.state.submittedReviews[1]
-
-		body, ok := native["body"].(string)
-		if !ok || native["state"] != "CHANGES_REQUESTED" {
-			t.Fatalf("The metadata finding must remain in a native rejection: %v.", native)
 		}
 
 		for _, content := range []string{
@@ -174,21 +141,15 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 			titleFinding.Title,
 			titleFinding.Body,
 			"```text\n" + titleFinding.Suggestion + "\n```",
-			wantLink,
 		} {
 			if strings.Count(body, content) != 1 {
-				t.Errorf("The native rejection must display %q once:\n%s", content, body)
+				t.Errorf("The summary must display %q once:\n%s", content, body)
 			}
-		}
-
-		if details := strings.Index(body, "<details>"); details >= 0 &&
-			strings.Index(body, finding.Suggestion) > details {
-			t.Error("The native rejection must expand the exact correction.")
 		}
 
 		for _, unwanted := range []string{inline.Title, inline.Body} {
 			if strings.Contains(body, unwanted) {
-				t.Errorf("The metadata rejection must not repeat inline finding text %q.", unwanted)
+				t.Errorf("The summary must omit inline finding text %q.", unwanted)
 			}
 		}
 
@@ -201,9 +162,8 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 		}
 
 		if len(fixture.state.issueComments) != 1 ||
-			fixture.state.issueComments[0]["id"] != summaryID ||
-			native["id"] != nativeID {
-			t.Error("The refresh must update the original summary and metadata rejection.")
+			fixture.state.issueComments[0]["id"] != summaryID {
+			t.Error("The refresh must update the original summary.")
 		}
 	}
 	t.Run("published", assertPublished)
@@ -275,6 +235,63 @@ func TestServicePresentsRequiredMetadataInTheNativeReview(t *testing.T) {
 				}
 			},
 		)
+	}
+}
+
+func TestStandingRejectionAllowsNewInlineFindings(t *testing.T) {
+	finding := severeFinding()
+	model := &sequenceModel{
+		results: []domain.ReviewResult{{Findings: []domain.Finding{finding}}},
+	}
+	fixture, _ := newContentCollectionFixture(t, model, contentCollectionOptions{})
+	fixture.state.reviewPages = blockingVerdictReviewPage(domain.HeadSHA(testStaleHeadSHA), true)
+
+	if err := fixture.run(t.Context(), fixture.job()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(fixture.state.submittedReviews) != 0 || len(fixture.state.streamedComments) != 1 ||
+		!strings.Contains(fmt.Sprint(fixture.state.streamedComments[0]["body"]), finding.Body) {
+		t.Fatalf("The new finding must publish inline without another verdict: %v, %v.",
+			fixture.state.streamedComments, fixture.state.submittedReviews)
+	}
+}
+
+func TestApprovingANewCommitRespectsThePerCommitOption(t *testing.T) {
+	for _, scenario := range []struct {
+		name              string
+		approveEachCommit bool
+		wantReviews       int
+	}{
+		{name: "reuse standing approval", approveEachCommit: false, wantReviews: 0},
+		{name: "approve each commit", approveEachCommit: true, wantReviews: 1},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			fixture := newServiceFixture(t, serviceFixtureOptions{
+				model: &sequenceModel{results: []domain.ReviewResult{{Findings: nil}}},
+				reviewPages: [][]map[string]any{{{
+					"id":        float64(31),
+					"commit_id": testStaleHeadSHA,
+					"state":     "APPROVED",
+					"body":      "",
+					"user":      map[string]any{"login": testBotLogin},
+				}}},
+			})
+			fixture.service.SetApproveEachCommit(scenario.approveEachCommit)
+			job := fixture.job()
+
+			if err := fixture.run(t.Context(), job); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(fixture.state.submittedReviews) != scenario.wantReviews {
+				t.Fatalf("Got %d new reviews, want %d.", len(fixture.state.submittedReviews), scenario.wantReviews)
+			}
+			if scenario.approveEachCommit && (fixture.state.lastSubmitReview["event"] != string(domain.ReviewDecisionApprove) ||
+				fixture.state.lastSubmitReview["commit_id"] != string(job.Head)) {
+				t.Fatalf("The new review must approve the current commit: %v.", fixture.state.lastSubmitReview)
+			}
+		})
 	}
 }
 
@@ -445,7 +462,7 @@ func TestServicePublishesMetadataWithoutAnExactCorrection(t *testing.T) {
 }
 
 func TestMetadataPublicationRetryReusesTheSavedAssessment(t *testing.T) {
-	for _, operation := range []string{"submit", "update", "empty rejection submit"} {
+	for _, operation := range []string{"submit", "update"} {
 		t.Run(
 			operation,
 			func(t *testing.T) {
@@ -474,10 +491,6 @@ func TestMetadataPublicationRetryReusesTheSavedAssessment(t *testing.T) {
 				job.MetadataOnly = true
 				if operation != "submit" {
 					body := marker.Review(job.Head, domain.ReviewDecisionRequestChanges)
-					if operation == "empty rejection submit" {
-						body = ""
-					}
-
 					fixture.state.reviewPages = [][]map[string]any{
 						{
 							{
@@ -580,15 +593,6 @@ func TestMetadataPublicationRetryReusesTheSavedAssessment(t *testing.T) {
 					)
 				}
 
-				if operation == "empty rejection submit" &&
-					(len(reviews) != 2 || fixture.state.reviewPages[0][0]["id"] != float64(
-						4100,
-					) || fixture.state.reviewPages[0][0]["body"] != "") {
-					t.Fatal(
-						"The publication retry must retain the original empty rejection alongside one metadata rejection.",
-					)
-				}
-
 				job.DeliveryID = "native-publication-repeat"
 				if err := fixture.run(t.Context(), job); err != nil {
 					t.Fatal(err)
@@ -624,12 +628,11 @@ func TestMetadataPublicationRetryReusesTheSavedAssessment(t *testing.T) {
 	}
 }
 
-func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
+func TestCrossHeadMetadataReusesTheStandingRejection(t *testing.T) {
 	for _, scenario := range []string{
 		"unchanged",
 		"changed",
 		"legacy summary link",
-		"publication retry",
 	} {
 		t.Run(
 			scenario,
@@ -705,7 +708,7 @@ func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
 				original["commit_id"] = testStaleHeadSHA
 				original["body"] = originalBody
 
-				if scenario == "changed" || scenario == "publication retry" {
+				if scenario == "changed" {
 					current = "Changed summary fragment"
 					finding.Title = "Explain the changed review projection"
 					finding.Body = "The revised description omits a complete explanation. State the changed review behavior in a complete sentence."
@@ -723,36 +726,12 @@ func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
 				job.DeliveryID = "cross-head-projection"
 				job.MetadataOnly = true
 
-				if scenario == "publication retry" {
-					fixture.state.submitReviewStatus = http.StatusInternalServerError
-					if err := fixture.run(t.Context(), job); err == nil {
-						t.Fatal(
-							"The cross-head metadata submission must report the GitHub failure.",
-						)
-					}
-
-					stored := retainedMetadataFindings(t, failureSummaryComment(t, fixture))
-					if len(
-						stored,
-					) != 1 || stored[0].Body != finding.Body || len(model.prompts) != 2 ||
-						len(model.metadataPrompts) != 1 ||
-						len(fixture.state.submittedReviews) != 1 ||
-						original["body"] != originalBody {
-						t.Fatal(
-							"The failed cross-head submission must cache the current assessment and preserve the historical review.",
-						)
-					}
-
-					fixture.state.submitReviewStatus = http.StatusOK
-					job.DeliveryID = "cross-head-publication-recovered"
-				}
-
 				if err := fixture.run(t.Context(), job); err != nil {
 					t.Fatal(err)
 				}
 
 				expectedFreshCalls, expectedReassessmentCalls := 1, 0
-				if scenario == "changed" || scenario == "publication retry" {
+				if scenario == "changed" {
 					expectedFreshCalls, expectedReassessmentCalls = 2, 1
 				}
 
@@ -761,11 +740,6 @@ func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
 					t.Fatal(
 						"The cross-head publication must reuse every completed fresh review and reassessment.",
 					)
-				}
-
-				expectedReviews := 2
-				if scenario == "unchanged" {
-					expectedReviews = 1
 				}
 
 				assertPublished := func(t *testing.T) {
@@ -778,27 +752,28 @@ func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
 						)
 					}
 
-					if len(fixture.state.submittedReviews) != expectedReviews ||
+					if len(fixture.state.submittedReviews) != 1 ||
 						len(fixture.state.issueComments) != 1 ||
 						fixture.state.issueComments[0]["id"] != summaryID {
 						t.Fatal(
-							"The projection must preserve one summary and publish a current-head rejection only when its visible content changes.",
+							"The refresh must reuse the standing rejection and the original summary.",
 						)
 					}
 
-					if scenario != "unchanged" {
-						native := fixture.state.submittedReviews[1]
-						assertGitReviewProjection(t, native, job.Head, finding)
+					count := 1
+					if scenario == "unchanged" {
+						count = 0
+					}
+
+					summary := failureSummaryComment(t, fixture)
+					if strings.Count(summary, finding.Body) != count ||
+						strings.Count(summary, finding.Suggestion) != count {
+						t.Fatal("The summary must display current prose findings only when the standing review omits them.")
 					}
 				}
 				assertPublished(t)
 
 				freshCalls, reassessmentCalls := len(model.prompts), len(model.metadataPrompts)
-
-				var currentReviewID any
-				if scenario != "unchanged" {
-					currentReviewID = fixture.state.submittedReviews[1]["id"]
-				}
 
 				job.DeliveryID = "cross-head-projection-repeat"
 				if err := fixture.run(t.Context(), job); err != nil {
@@ -807,10 +782,7 @@ func TestCrossHeadMetadataProjectionPreservesHistoricalReviews(t *testing.T) {
 
 				assertPublished(t)
 
-				if len(model.prompts) != freshCalls ||
-					len(model.metadataPrompts) != reassessmentCalls ||
-					scenario != "unchanged" &&
-						fixture.state.submittedReviews[1]["id"] != currentReviewID {
+				if len(model.prompts) != freshCalls || len(model.metadataPrompts) != reassessmentCalls {
 					t.Fatal(
 						"The next refresh must preserve the rejection and reuse the completed model assessment.",
 					)

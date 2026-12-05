@@ -169,31 +169,6 @@ func (fixture *serviceFixture) seedDismissedGitReview(head domain.HeadSHA) {
 	}
 }
 
-func assertGitReviewProjection(
-	t *testing.T,
-	native map[string]any,
-	head domain.HeadSHA,
-	finding domain.Finding,
-) {
-	t.Helper()
-
-	body, ok := native[collectionFixtureBodyKey].(string)
-	if !ok ||
-		native[collectionFixtureCommitIDKey] != string(head) ||
-		native[collectionFixtureStateKey] != collectionFixtureRejectionState ||
-		strings.Count(body, finding.Body) != 1 || strings.Count(body, finding.Suggestion) != 1 {
-		t.Fatalf(
-			"The current-head rejection must contain the complete current metadata finding and correction: %v.",
-			native,
-		)
-	}
-
-	markerHead, found := marker.FindReview(body)
-	if !found || markerHead != head {
-		t.Fatal("The new rejection must retain a checkpoint for the current head.")
-	}
-}
-
 func newGitServiceFixture(
 	service *review.Service,
 	client *githubapp.Client,

@@ -13,6 +13,12 @@ func renderSummaryFindings(summary Summary) (string, error) {
 	var state renderState
 
 	var parts []string
+	if summary.metadataInSummary {
+		if metadata := state.capture(renderReviewMetadata(summary)); metadata != "" {
+			parts = append(parts, metadata)
+		}
+	}
+
 	if fallback := state.capture(
 		renderFallbackFindings(unpublishedSummaryFindings(summary, summary.Fallback)),
 	); fallback != "" {

@@ -674,7 +674,7 @@ func (service *Service) applyRefreshedVerdict(
 	}
 
 	if !refreshed.mayPublish() && !refreshed.blockWithdrawn {
-		if err := service.refreshUnchangedVerdict(ctx, job, refreshed, summary); err != nil {
+		if err := service.refreshUnchangedVerdict(ctx, job, refreshed, &summary); err != nil {
 			return summary, err
 		}
 	}
@@ -773,7 +773,7 @@ func (service *Service) refreshUnchangedVerdict(
 	ctx context.Context,
 	job domain.ReviewJob,
 	refreshed refreshedVerdict,
-	summary Summary,
+	summary *Summary,
 ) error {
 	if refreshed.decision == domain.ReviewDecisionRequestChanges &&
 		refreshed.standingReview.ID > 0 &&
@@ -781,7 +781,7 @@ func (service *Service) refreshUnchangedVerdict(
 		return service.updateStandingVerdict(ctx, job, refreshed.standingReview, summary)
 	}
 
-	return service.validateInlineVerdict(ctx, job, summary)
+	return service.validateInlineVerdict(ctx, job, *summary)
 }
 
 // submitRefreshedVerdict publishes a fresh verdict review at the reviewed head.

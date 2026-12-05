@@ -12,19 +12,19 @@ func (service *Service) publishStandingVerdict(
 	ctx context.Context,
 	job domain.ReviewJob,
 	checkRun githubapp.CheckRun,
-	summary Summary,
+	summary *Summary,
 	reviews []githubapp.Review,
 	logger *slog.Logger,
 ) error {
 	var err error
 
-	standing := service.standingVerdict(job, reviews, summary)
+	standing := service.standingVerdict(job, reviews, *summary)
 
 	withdrawnByHuman := false
 	if summary.Decision == domain.ReviewDecisionRequestChanges {
 		withdrawnByHuman, err = service.preserveDismissedRejection(ctx, job, reviews)
 		if err != nil {
-			return service.failCheck(ctx, job, checkRun.ID, summary, checkFailurePublish, err)
+			return service.failCheck(ctx, job, checkRun.ID, *summary, checkFailurePublish, err)
 		}
 	}
 
@@ -35,14 +35,14 @@ func (service *Service) publishStandingVerdict(
 		latestBotVerdictState(reviews, service.botLogin) == decisionState
 	switch {
 	case summary.Decision == domain.ReviewDecisionComment:
-		if err := service.validateInlineVerdict(ctx, job, summary); err != nil {
-			return service.failCheck(ctx, job, checkRun.ID, summary, checkFailurePublish, err)
+		if err := service.validateInlineVerdict(ctx, job, *summary); err != nil {
+			return service.failCheck(ctx, job, checkRun.ID, *summary, checkFailurePublish, err)
 		}
 	case withdrawnByHuman:
 		logger.InfoContext(ctx, "review verdict withheld", "reason", "block_withdrawn_by_hand")
 	case unchanged:
 		if err := service.updateStandingVerdict(ctx, job, standing.review, summary); err != nil {
-			return service.failCheck(ctx, job, checkRun.ID, summary, checkFailurePublish, err)
+			return service.failCheck(ctx, job, checkRun.ID, *summary, checkFailurePublish, err)
 		}
 
 		logger.InfoContext(
@@ -52,9 +52,9 @@ func (service *Service) publishStandingVerdict(
 			slog.String("event", string(summary.Decision)),
 		)
 	default:
-		publishedReview, err := service.submitInlineBackedVerdict(ctx, job, summary)
+		publishedReview, err := service.submitInlineBackedVerdict(ctx, job, *summary)
 		if err != nil {
-			return service.failCheck(ctx, job, checkRun.ID, summary, checkFailurePublish, err)
+			return service.failCheck(ctx, job, checkRun.ID, *summary, checkFailurePublish, err)
 		}
 
 		logger.InfoContext(

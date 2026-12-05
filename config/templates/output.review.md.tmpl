@@ -178,7 +178,7 @@ PR Review Agent is reviewing `{{.}}`.
 {{define "output.unreviewed-head-reason"}}This commit needs a complete review before approval.
 {{end}}
 
-{{define "output.verdict_lead"}}{{if eq .Decision "COMMENT"}}PR Review Agent left a comment without approving or requesting changes.{{else if ne .Decision "REQUEST_CHANGES"}}This review did not identify findings at or above the minimum importance.{{else if .Metadata}}Resolve the findings in the rejection review.{{else}}Resolve the open inline findings.{{end}}
+{{define "output.verdict_lead"}}{{if eq .Decision "COMMENT"}}PR Review Agent left a comment without approving or requesting changes.{{else if ne .Decision "REQUEST_CHANGES"}}This review did not identify findings at or above the minimum importance.{{else if .MetadataInSummary}}Resolve the open prose findings.{{else if .Metadata}}Resolve the findings in the rejection review.{{else}}Resolve the open inline findings.{{end}}
 {{end}}
 
 {{define "output.verdict_section"}}<!-- pr-review-agent:verdict-section:start -->

@@ -106,7 +106,8 @@ func TestResumedReviewTracesMetadataAfterACosmeticDescriptionEdit(t *testing.T) 
 					)
 				}
 
-				stored := retainedMetadataFindings(t, failureSummaryComment(t, fixture))
+				summary := failureSummaryComment(t, fixture)
+				stored := retainedMetadataFindings(t, summary)
 				if len(stored) != 1 || stored[0].Body != finding.Body || stored[0].StartLine != 3 ||
 					stored[0].Suggestion != finding.Suggestion ||
 					len(model.metadataPrompts) != 1 {
@@ -127,13 +128,14 @@ func TestResumedReviewTracesMetadataAfterACosmeticDescriptionEdit(t *testing.T) 
 				}
 
 				native := githubapp.LatestDecisionReview(reviews, testBotLogin)
-				if native.State != "CHANGES_REQUESTED" ||
-					!strings.Contains(native.Body, finding.Body) ||
-					!strings.Contains(native.Body, finding.Suggestion) ||
+				if native.State != "CHANGES_REQUESTED" || native.CommitID != domain.HeadSHA(testStaleHeadSHA) ||
+					len(fixture.state.submittedReviews) != 0 ||
+					!strings.Contains(summary, finding.Body) ||
+					!strings.Contains(summary, finding.Suggestion) ||
 					len(fixture.state.dismissals) != 0 ||
 					fixture.state.lastUpdateCheckRun["conclusion"] != "success" {
 					t.Fatal(
-						"The resumed review must complete with an actionable native rejection instead of a tracing failure or dismissal.",
+						"The resumed review must show the relocated finding and preserve the standing rejection.",
 					)
 				}
 			},
