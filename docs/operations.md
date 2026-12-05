@@ -43,7 +43,7 @@ Each finding requires source evidence and a valid target. The loaded rule policy
 
 An open file thread or an actionable metadata finding requires `request_changes`. Approval requires current source coverage or an explicit decision that omitted content is unnecessary, plus no actionable findings. A discussion refresh reviews missing or changed metadata before approval. The service checks the head and metadata revision again before publishing a verdict.
 
-The service reuses a standing rejection even when its findings change. It updates metadata findings in the review body when the review covers the current commit and already has a body. If the review has an empty body or covers an earlier commit, the service shows metadata findings that the standing review does not already display in the existing summary comment. The service continues to publish new file findings inline.
+The service reuses a standing rejection even when its findings change. It preserves the review body while the same prose defects and corrections still apply. If the feedback changes, the service edits the review body when the review covers the current commit and already has a body. If the review has an empty body or covers an earlier commit, the service shows new or changed prose feedback in the existing summary comment. The service continues to publish new file findings inline.
 
 The service submits approvals without review bodies. After a new commit passes review, the service reuses its standing approval unless per-commit approval is enabled. The [summary link template](../config/templates/native.summary_link.md.tmpl) adds a backlink to rejection bodies that display metadata findings.
 

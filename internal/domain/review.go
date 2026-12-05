@@ -161,6 +161,12 @@ type FindingTarget struct {
 	CommitSHA HeadSHA        `json:"commit_sha"`
 }
 
+// FindingIdentity stores digests for comparing saved metadata findings.
+type FindingIdentity struct {
+	Claim    string `json:"claim,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+}
+
 // Finding includes the source coordinates and the proposed correction.
 type Finding struct {
 	Surface          FindingSurface            `json:"surface"`
@@ -168,6 +174,7 @@ type Finding struct {
 	CorrectionAction CorrectionAction          `json:"correction_action"`
 	RuleID           reviewrules.ID            `json:"rule_id"`
 	Deduplication    reviewrules.Deduplication `json:"-"`
+	Identity         FindingIdentity           `json:"-"`
 	Path             string                    `json:"path"`
 	StartLine        int                       `json:"start_line"`
 	EndLine          int                       `json:"end_line"`

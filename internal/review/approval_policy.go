@@ -147,19 +147,26 @@ func (service *Service) updateStandingVerdict(
 	}
 
 	if strings.TrimSpace(standing.Body) == "" {
-		summary.metadataInSummary = len(summary.Metadata) > 0
+		summary.metadataForSummary = summary.Metadata
 		return nil
 	}
 
-	if standing.CommitID != summary.Head {
-		metadata, err := renderReviewMetadata(*summary)
-		if err != nil {
-			return err
-		}
+	previous, err := displayedVerdictMetadata(standing.Body, *summary)
+	if err != nil {
+		return err
+	}
 
-		// An older review retains the findings and checkpoint for its own commit.
-		summary.metadataInSummary = metadata != "" &&
-			!strings.HasPrefix(standing.Body, strings.TrimSpace(metadata)+"\n\n")
+	changed := changedMetadataFeedback(previous, *summary)
+	if standing.CommitID != summary.Head {
+		summary.metadataForSummary = changed
+		return nil
+	}
+
+	if len(previous) > 0 && len(previous) == len(summary.Metadata) && len(changed) == 0 {
+		return nil
+	}
+
+	if len(summary.Metadata) == 0 && len(previous) == 0 && linksToOpenThread(standing.Body, summary.Threads) {
 		return nil
 	}
 
@@ -169,6 +176,32 @@ func (service *Service) updateStandingVerdict(
 	}
 
 	return service.updateVerdictBody(ctx, job, standing, body)
+}
+
+func displayedVerdictMetadata(body string, summary Summary) ([]domain.Finding, error) {
+	previous, _, err := decodeMetadataRecord(body)
+	if err != nil || len(previous.Findings) == 0 {
+		return nil, err
+	}
+
+	summary.Metadata = previous.Findings
+	metadata, err := renderReviewMetadata(summary)
+	if err != nil || metadata == "" || !strings.HasPrefix(body, strings.TrimSpace(metadata)+"\n\n") {
+		return nil, err
+	}
+
+	return previous.Findings, nil
+}
+
+func linksToOpenThread(body string, threads []threadTrace) bool {
+	for _, thread := range threads {
+		if !thread.Resolved && !thread.Outdated && thread.CommentID > 0 &&
+			strings.Contains(body, "#discussion_r"+strconv.FormatInt(thread.CommentID, 10)+")") {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (service *Service) standingVerdict(

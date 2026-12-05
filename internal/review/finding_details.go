@@ -13,7 +13,8 @@ func renderSummaryFindings(summary Summary) (string, error) {
 	var state renderState
 
 	var parts []string
-	if summary.metadataInSummary {
+	if len(summary.metadataForSummary) > 0 {
+		summary.Metadata = summary.metadataForSummary
 		if metadata := state.capture(renderReviewMetadata(summary)); metadata != "" {
 			parts = append(parts, metadata)
 		}

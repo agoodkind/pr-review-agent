@@ -558,11 +558,12 @@ type refreshedVerdict struct {
 	// model call, so only the reported threshold comes from here, and it comes
 	// from here rather than from the service so the summary a refresh writes and
 	// the summary a review writes cannot disagree about it.
-	settings          reviewSettings
-	omissions         []unreadHunk
-	omissionsAccepted bool
-	metadata          []domain.Finding
-	metadataRevision  string
+	settings           reviewSettings
+	omissions          []unreadHunk
+	omissionsAccepted  bool
+	metadata           []domain.Finding
+	metadataCheckpoint *findingCheckpoint
+	metadataRevision   string
 }
 
 // mayPublish reports whether the refresh may submit the verdict it computed.

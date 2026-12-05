@@ -123,6 +123,7 @@ func (service *Service) planRefreshedVerdict(
 		omissions:          omissions,
 		omissionsAccepted:  omissionsAccepted,
 		metadata:           metadata.Findings,
+		metadataCheckpoint: metadata.Checkpoint,
 		metadataRevision:   metadata.Revision,
 		metadataReassessed: metadataReassessed,
 	}, nil
@@ -169,7 +170,7 @@ func (service *Service) refreshedSummary(
 		Published:               nil,
 		Fallback:                nil,
 		Metadata:                refreshed.metadata,
-		metadataCheckpoint:      nil,
+		metadataCheckpoint:      refreshed.metadataCheckpoint,
 		fallbackCheckpoint:      nil,
 		MetadataRevision:        refreshed.metadataRevision,
 		MetadataFindingsDisplay: service.reviewPolicy.MetadataFindingsDisplay(),
