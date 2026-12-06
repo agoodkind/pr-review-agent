@@ -3,7 +3,6 @@ package review_test
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -41,13 +40,8 @@ func TestPreflightPreservesOneHundredCompletedAssessmentsWithinTheCommentLimit(t
 	initialSize := len(prefix) + base64.RawURLEncoding.EncodedLen(len(uncompleted)) + len(" -->")
 
 	limited := assessmentPolicyStorageLimit(t, initialSize)
-	if _, _, err := review.PlanFileAssessments(input, limited); !errors.Is(
-		err,
-		review.ErrAssessmentIncomplete,
-	) {
-		t.Fatal(
-			"Persistence validation must reserve the completed review fields before starting content review.",
-		)
+	if _, _, err := review.PlanFileAssessments(input, limited); err != nil {
+		t.Fatalf("Preflight must accept the compressed assessment: %v", err)
 	}
 
 	for index := range decisions {
@@ -67,6 +61,15 @@ func TestPreflightPreservesOneHundredCompletedAssessmentsWithinTheCommentLimit(t
 		t.Fatalf(
 			"The complete summary requires %d bytes and exceeds the GitHub comment limit.",
 			len(body),
+		)
+	}
+
+	compressedSummary := summary
+	compressedSummary.FileAssessmentMaximumBytes = initialSize
+	compressedBody := rendered(t)(review.RenderBody(compressedSummary))
+	if !strings.Contains(compressedBody, "<!-- pr-review-agent:file-assessments:v2 ") {
+		t.Fatal(
+			"The summary must compress the completed records when the plain marker does not fit.",
 		)
 	}
 

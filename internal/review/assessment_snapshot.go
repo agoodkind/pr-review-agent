@@ -31,16 +31,20 @@ const unreviewedCommitReason = "This commit needs a complete review before appro
 
 func parseAssessmentSnapshot(body string) assessmentSnapshot {
 	metadata, recorded, err := decodeMetadataRecord(body)
+	fileAssessments := decodeFileAssessments(body)
+	compressedAssessmentInvalid := len(fileAssessments) == 0 &&
+		strings.Contains(body, compressedAssessmentPrefix)
 
 	snapshot := assessmentSnapshot{
-		fileAssessments:   decodeFileAssessments(body),
+		fileAssessments:   fileAssessments,
 		metadata:          metadata,
 		metadataRecorded:  recorded,
 		metadataError:     err,
 		omissions:         decodeOmissionMarker(body),
 		omissionsAccepted: false,
 		decisionReason:    decodeDecisionReasonMarker(body),
-		approvalWithheld:  strings.Contains(body, approvalWithheldMarker),
+		approvalWithheld: compressedAssessmentInvalid ||
+			strings.Contains(body, approvalWithheldMarker),
 		legacyWholeHead: strings.TrimSpace(body) != "" &&
 			!strings.Contains(body, legacyUnreviewedHeadReason) &&
 			!strings.Contains(body, unreviewedCommitReason),
