@@ -514,8 +514,10 @@
         "State the required behavior positively when writing rules, requirements, or steps. Use ordinary negatives for necessary prohibitions such as \"Do not delete untracked files.\"",
         "",
         "State the required action directly instead of starting with an artifact and explaining its purpose or status.",
-        "Replace \"The tag preserves that evidence in the commit history\" with \"Link to the reproduction results\" when that is the required action.",
-        "Replace \"The proposed correction still needs build and hardware tests\" with \"Build the patched kernel and test it on hardware.\" Preserve factual status reports when the artifact requires a status rather than an instruction."
+        "Replace \"The application reads `DATABASE_URL` during startup to establish its database connection, so configure valid credentials before starting the service.\" with \"Set `DATABASE_URL` to a valid connection string before starting the service.\"",
+        "",
+        "Preserve factual status reports when readers need a status update.",
+        "Replace \"Waitlists shipped yesterday.\" with \"PR #42 merged yesterday, and production is running that version. At 9 AM, QA had waitlists enabled and production had them disabled. If the production flag stays off, students will still see **Sold out** after PR #41 merges.\""
       ]
     },
     {
