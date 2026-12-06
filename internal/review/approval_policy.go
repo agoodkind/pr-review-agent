@@ -140,27 +140,38 @@ func (service *Service) updateStandingVerdict(
 	ctx context.Context,
 	job domain.ReviewJob,
 	standing githubapp.Review,
-	summary Summary,
+	summary *Summary,
 ) error {
-	if err := service.validateInlineVerdict(ctx, job, summary); err != nil {
+	if err := service.validateInlineVerdict(ctx, job, *summary); err != nil {
 		return err
 	}
 
+	if strings.TrimSpace(standing.Body) == "" {
+		summary.metadataForSummary = summary.Metadata
+		return nil
+	}
+
+	previous, err := displayedVerdictMetadata(standing.Body, *summary)
+	if err != nil {
+		return err
+	}
+
+	changed := changedMetadataFeedback(previous, *summary)
 	if standing.CommitID != summary.Head {
-		return service.publishChangedMetadataAtHead(ctx, job, standing, summary)
+		summary.metadataForSummary = changed
+		return nil
 	}
 
-	if standing.State == reviewStateChangesRequested && strings.TrimSpace(standing.Body) == "" {
-		if len(summary.Metadata) == 0 {
-			return nil
-		}
-
-		_, err := service.submitInlineBackedVerdict(ctx, job, summary)
-
-		return err
+	if len(previous) > 0 && len(previous) == len(summary.Metadata) && len(changed) == 0 {
+		return nil
 	}
 
-	body, err := service.nativeVerdictBody(ctx, job, summary)
+	if len(summary.Metadata) == 0 && len(previous) == 0 &&
+		linksToOpenThread(standing.Body, summary.Threads) {
+		return nil
+	}
+
+	body, err := service.nativeVerdictBody(ctx, job, *summary)
 	if err != nil {
 		return err
 	}
@@ -168,60 +179,31 @@ func (service *Service) updateStandingVerdict(
 	return service.updateVerdictBody(ctx, job, standing, body)
 }
 
-func (service *Service) publishChangedMetadataAtHead(
-	ctx context.Context,
-	job domain.ReviewJob,
-	standing githubapp.Review,
-	summary Summary,
-) error {
-	if summary.Decision != domain.ReviewDecisionRequestChanges {
-		return nil
+func displayedVerdictMetadata(body string, summary Summary) ([]domain.Finding, error) {
+	previous, _, err := decodeMetadataRecord(body)
+	if err != nil || len(previous.Findings) == 0 {
+		return nil, err
 	}
 
-	previous, recorded, err := decodeMetadataRecord(standing.Body)
-	if err != nil {
-		logger := gklog.L(ctx)
-		logger.WarnContext(
-			ctx,
-			"Read standing metadata assessment failed",
-			slog.String("err", err.Error()),
-		)
-
-		return fmt.Errorf("read standing metadata findings: %w", err)
+	summary.Metadata = previous.Findings
+	metadata, err := renderReviewMetadata(summary)
+	if err != nil || metadata == "" ||
+		!strings.HasPrefix(body, strings.TrimSpace(metadata)+"\n\n") {
+		return nil, err
 	}
 
-	if len(summary.Metadata) == 0 && (!recorded || len(previous.Findings) == 0) {
-		return nil
-	}
-
-	body, err := service.nativeVerdictBody(ctx, job, summary)
-	if err != nil {
-		return err
-	}
-
-	if visibleNativeVerdictBody(
-		standing.Body,
-		standing.CommitID,
-		summary.Decision,
-	) == visibleNativeVerdictBody(body, summary.Head, summary.Decision) {
-		return nil
-	}
-
-	_, err = service.submitInlineBackedVerdict(ctx, job, summary)
-
-	return err
+	return previous.Findings, nil
 }
 
-func visibleNativeVerdictBody(
-	body string,
-	head domain.HeadSHA,
-	decision domain.ReviewDecision,
-) string {
-	if checkpoint := strings.LastIndex(body, marker.Review(head, decision)); checkpoint >= 0 {
-		body = body[:checkpoint]
+func linksToOpenThread(body string, threads []threadTrace) bool {
+	for _, thread := range threads {
+		if !thread.Resolved && !thread.Outdated && thread.CommentID > 0 &&
+			strings.Contains(body, "#discussion_r"+strconv.FormatInt(thread.CommentID, 10)+")") {
+			return true
+		}
 	}
 
-	return strings.TrimSpace(body)
+	return false
 }
 
 func (service *Service) standingVerdict(

@@ -130,6 +130,7 @@ func (service *Service) decidePublication(
 		Published:                  inputs.published,
 		Fallback:                   inputs.fallback,
 		Metadata:                   inputs.metadata,
+		metadataForSummary:         nil,
 		metadataCheckpoint:         inputs.metadataCheckpoint,
 		fallbackCheckpoint:         inputs.fallbackCheckpoint,
 		MetadataRevision:           diff.PullRequestRevision(pass.work.PullRequest),

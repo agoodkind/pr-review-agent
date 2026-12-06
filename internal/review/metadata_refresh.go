@@ -98,16 +98,30 @@ func (service *Service) reviewCurrentMetadata(
 		return empty, err
 	}
 
+	record.appendRetainedFindings(retained, seen)
+
+	return record, nil
+}
+
+func (record *metadataReviewRecord) appendRetainedFindings(
+	retained []domain.Finding,
+	seen map[string]struct{},
+) {
+	observed := record.Findings
+
 	for _, finding := range retained {
 		key := metadataFindingKey(finding)
-		if _, found := seen[key]; found {
+		if _, found := seen[key]; found || containsReassessedMetadataFinding(observed, finding) {
 			continue
 		}
 
 		seen[key] = struct{}{}
 
+		if record.Checkpoint == nil {
+			record.Checkpoint = &findingCheckpoint{Prior: nil}
+		}
+
+		record.Checkpoint.Prior = append(record.Checkpoint.Prior, len(record.Findings))
 		record.Findings = append(record.Findings, finding)
 	}
-
-	return record, nil
 }

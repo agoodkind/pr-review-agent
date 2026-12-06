@@ -7,8 +7,95 @@ import (
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
+	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
+
+func metadataFindingIdentity(finding domain.Finding) domain.FindingIdentity {
+	identity := finding.Identity
+	if identity.Claim == "" {
+		identity.Claim, _ = marker.ClaimTextKey(finding.Claim)
+	}
+
+	if identity.Evidence == "" {
+		identity.Evidence, _ = marker.ClaimKey(string(finding.EffectiveSurface()), finding.Evidence)
+	}
+
+	return identity
+}
+
+func sameMetadataDefect(previous, current domain.Finding) bool {
+	if previous.Target() != current.Target() || previous.RuleID != current.RuleID {
+		return false
+	}
+
+	before, after := metadataFindingIdentity(previous), metadataFindingIdentity(current)
+	if before.Evidence != "" && before.Evidence == after.Evidence {
+		return true
+	}
+
+	if previous.Deduplication == reviewrules.DeduplicateLocation ||
+		current.Deduplication == reviewrules.DeduplicateLocation {
+		if previous.EndLine < current.StartLine || current.EndLine < previous.StartLine {
+			return false
+		}
+	}
+
+	if before.Claim != "" && before.Claim == after.Claim {
+		return true
+	}
+
+	// Older checkpoints saved the title and explanation without either digest.
+	if before.Claim == "" && before.Evidence == "" || after.Claim == "" && after.Evidence == "" {
+		return previous.Title == current.Title || previous.Body == current.Body
+	}
+
+	return false
+}
+
+func containsReassessedMetadataFinding(findings []domain.Finding, prior domain.Finding) bool {
+	if prior.Deduplication == reviewrules.DeduplicateLocation {
+		return false
+	}
+
+	return slices.ContainsFunc(
+		findings,
+		func(current domain.Finding) bool {
+			return sameMetadataDefect(prior, current)
+		},
+	)
+}
+
+func changedMetadataFeedback(previous []domain.Finding, summary Summary) []domain.Finding {
+	remaining := slices.Clone(previous)
+	var changed []domain.Finding
+
+	for index, finding := range summary.Metadata {
+		retained := summary.metadataCheckpoint != nil &&
+			slices.Contains(summary.metadataCheckpoint.Prior, index)
+		match := slices.IndexFunc(
+			remaining,
+			func(prior domain.Finding) bool {
+				if !sameMetadataDefect(prior, finding) {
+					return false
+				}
+
+				// Reassessment can keep a defect open without supplying a new edit.
+				return retained || prior.CorrectionAction == finding.CorrectionAction &&
+					prior.Suggestion == finding.Suggestion
+			},
+		)
+		if match < 0 {
+			changed = append(changed, finding)
+
+			continue
+		}
+
+		remaining = slices.Delete(remaining, match, match+1)
+	}
+
+	return changed
+}
 
 func (pass *chunkPass) metadataSnapshot() ([]domain.Finding, *findingCheckpoint) {
 	pass.mu.Lock()
@@ -24,7 +111,8 @@ func (pass *chunkPass) metadataSnapshot() ([]domain.Finding, *findingCheckpoint)
 
 	for _, finding := range pass.retainedMetadata {
 		key := metadataFindingKey(finding)
-		if _, found := seen[key]; found {
+		if _, found := seen[key]; found ||
+			containsReassessedMetadataFinding(pass.metadata, finding) {
 			continue
 		}
 

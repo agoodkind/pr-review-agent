@@ -558,11 +558,12 @@ type refreshedVerdict struct {
 	// model call, so only the reported threshold comes from here, and it comes
 	// from here rather than from the service so the summary a refresh writes and
 	// the summary a review writes cannot disagree about it.
-	settings          reviewSettings
-	omissions         []unreadHunk
-	omissionsAccepted bool
-	metadata          []domain.Finding
-	metadataRevision  string
+	settings           reviewSettings
+	omissions          []unreadHunk
+	omissionsAccepted  bool
+	metadata           []domain.Finding
+	metadataCheckpoint *findingCheckpoint
+	metadataRevision   string
 }
 
 // mayPublish reports whether the refresh may submit the verdict it computed.
@@ -674,7 +675,7 @@ func (service *Service) applyRefreshedVerdict(
 	}
 
 	if !refreshed.mayPublish() && !refreshed.blockWithdrawn {
-		if err := service.refreshUnchangedVerdict(ctx, job, refreshed, summary); err != nil {
+		if err := service.refreshUnchangedVerdict(ctx, job, refreshed, &summary); err != nil {
 			return summary, err
 		}
 	}
@@ -773,7 +774,7 @@ func (service *Service) refreshUnchangedVerdict(
 	ctx context.Context,
 	job domain.ReviewJob,
 	refreshed refreshedVerdict,
-	summary Summary,
+	summary *Summary,
 ) error {
 	if refreshed.decision == domain.ReviewDecisionRequestChanges &&
 		refreshed.standingReview.ID > 0 &&
@@ -781,7 +782,7 @@ func (service *Service) refreshUnchangedVerdict(
 		return service.updateStandingVerdict(ctx, job, refreshed.standingReview, summary)
 	}
 
-	return service.validateInlineVerdict(ctx, job, summary)
+	return service.validateInlineVerdict(ctx, job, *summary)
 }
 
 // submitRefreshedVerdict publishes a fresh verdict review at the reviewed head.

@@ -210,6 +210,7 @@ func currentMetadataFinding(
 	finding domain.Finding,
 	assessment domain.MetadataFindingAssessment,
 ) (domain.Finding, error) {
+	finding.Identity = metadataFindingIdentity(finding)
 	finding.StartLine = assessment.StartLine
 	finding.EndLine = assessment.EndLine
 	finding.Evidence = assessment.Evidence

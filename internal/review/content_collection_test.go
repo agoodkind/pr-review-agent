@@ -58,6 +58,7 @@ type contentCollectionOptions struct {
 	currentDescription    func() string
 	commits               []githubapp.PullRequestCommit
 	advertisedCommitCount *int
+	prepareRepository     func(string)
 }
 
 func newContentCollectionFixture(
@@ -71,6 +72,9 @@ func newContentCollectionFixture(
 	contentStatus.Store(http.StatusOK)
 
 	directory, base, head, title := contentCollectionRepository(t, options)
+	if len(options) > 0 && options[0].prepareRepository != nil {
+		options[0].prepareRepository(directory)
+	}
 
 	fixture.head, fixture.gitBase, fixture.state.headSHA = domain.HeadSHA(head), base, head
 	gitHandler := testgit.Handler(t, directory)

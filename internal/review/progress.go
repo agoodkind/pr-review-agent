@@ -279,6 +279,7 @@ func (progress *reviewProgress) summary(now time.Time) Summary {
 		Fallback:                   progress.fallback,
 		fallbackCheckpoint:         progress.fallbackCheckpoint,
 		Metadata:                   progress.metadata,
+		metadataForSummary:         nil,
 		metadataCheckpoint:         progress.metadataCheckpoint,
 		MetadataRevision:           progress.metadataRevision,
 		MetadataFindingsDisplay:    progress.metadataFindingsDisplay,

@@ -48,6 +48,7 @@ type Summary struct {
 	Published               []domain.Finding
 	Fallback                []domain.Finding
 	Metadata                []domain.Finding
+	metadataForSummary      []domain.Finding
 	metadataCheckpoint      *findingCheckpoint
 	fallbackCheckpoint      *findingCheckpoint
 	MetadataRevision        string
@@ -78,11 +79,15 @@ func (summary Summary) Verdict() (string, error) {
 				"output.verdict_lead",
 				reflect.ValueOf(
 					struct {
-						Decision domain.ReviewDecision
-						Metadata bool
+						Decision          domain.ReviewDecision
+						Metadata          bool
+						MetadataInSummary bool
 					}{
 						Decision: summary.Decision,
-						Metadata: len(unpublishedSummaryFindings(summary, summary.Metadata)) > 0,
+						Metadata: len(
+							unpublishedSummaryFindings(summary, summary.Metadata),
+						) > 0,
+						MetadataInSummary: len(summary.metadataForSummary) > 0,
 					},
 				),
 			),
@@ -809,6 +814,7 @@ func RenderInline(
 			head,
 			domain.Finding{
 				Surface:          domain.FindingFile,
+				Identity:         domain.FindingIdentity{Claim: "", Evidence: ""},
 				CommitSHA:        "",
 				CorrectionAction: finding.CorrectionAction,
 				RuleID:           finding.RuleID,

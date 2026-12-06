@@ -32,6 +32,7 @@ type metadataReviewRecord struct {
 
 type metadataReviewRecordJSON struct {
 	metadataReviewRecord
+	Identities    map[int]domain.FindingIdentity               `json:"identities,omitempty"`
 	Deduplication map[reviewrules.ID]reviewrules.Deduplication `json:"deduplication,omitempty"`
 }
 
@@ -43,6 +44,7 @@ func encodeMetadataRecord(record metadataReviewRecord) string {
 
 	record.DecisionReason = scopeDecisionReason(record.DecisionReason, record.Omissions, nil)
 	modes := make(map[reviewrules.ID]reviewrules.Deduplication)
+	identities := make(map[int]domain.FindingIdentity)
 
 	record.Findings = append([]domain.Finding(nil), record.Findings...)
 	for index := range record.Findings {
@@ -51,12 +53,18 @@ func encodeMetadataRecord(record metadataReviewRecord) string {
 			modes[finding.RuleID] = finding.Deduplication
 		}
 
+		if identity := metadataFindingIdentity(finding); identity.Claim != "" ||
+			identity.Evidence != "" {
+			identities[index] = identity
+		}
+
 		record.Findings[index].Evidence = ""
 		record.Findings[index].Claim = ""
 	}
 
 	encoded, err := json.Marshal(metadataReviewRecordJSON{
 		metadataReviewRecord: record,
+		Identities:           identities,
 		Deduplication:        modes,
 	})
 	if err != nil {
@@ -103,6 +111,7 @@ func decodeMetadataRecord(body string) (metadataReviewRecord, bool, error) {
 		}
 
 		record.Findings[index].Deduplication = mode
+		record.Findings[index].Identity = stored.Identities[index]
 		if finding.EffectiveSurface() == domain.FindingFile || finding.Validate() != nil {
 			return record, false, errors.New("the stored metadata finding is invalid")
 		}

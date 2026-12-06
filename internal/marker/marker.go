@@ -386,6 +386,7 @@ func DecodeFindingBody(comment domain.ReviewComment) (domain.HeadSHA, domain.Fin
 
 	finding := domain.Finding{
 		Deduplication:    marker.Deduplication,
+		Identity:         domain.FindingIdentity{Claim: "", Evidence: ""},
 		Surface:          domain.FindingFile,
 		CommitSHA:        "",
 		CorrectionAction: domain.CorrectionNone,

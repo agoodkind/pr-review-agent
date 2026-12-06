@@ -92,7 +92,7 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 										http.StatusServiceUnavailable,
 									}
 								case "native":
-									fixture.state.submitReviewStatus = http.StatusServiceUnavailable
+									fixture.state.updateReviewStatus = http.StatusServiceUnavailable
 								case "summary":
 									fixture.state.issueUpdateStatuses = []int{
 										http.StatusOK,
@@ -263,7 +263,12 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 
 				originalReview := githubapp.LatestDecisionReview(reviews, testBotLogin)
 				original := fixture.state.submittedReviews[0]
-				original["body"] = ""
+				originalBody := ""
+				if scenario.publicationFailure == "native" {
+					originalBody = originalReview.Body
+				}
+
+				original["body"] = originalBody
 
 				useLegacyMetadataCheckpoint(t, fixture)
 				summaryID := fixture.state.issueComments[0]["id"]
@@ -383,13 +388,8 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 					)
 				}
 
-				expectedReviews := 1
-				if scenario.publicationFailure == "summary" {
-					expectedReviews = 2
-				}
-
-				if len(fixture.state.submittedReviews) != expectedReviews ||
-					original["body"] != "" ||
+				if len(fixture.state.submittedReviews) != 1 ||
+					original["body"] != originalBody ||
 					len(fixture.state.issueComments) != 1 ||
 					fixture.state.issueComments[0]["id"] != summaryID {
 					t.Fatal("The failed refresh replaced the standing review or original summary.")
