@@ -375,11 +375,6 @@ func marshalFileAssessmentMarker(
 	}
 
 	plainBytes := fileAssessmentMarkerBytes(fileAssessmentMarkerPrefix, len(encoded))
-	if plainBytes <= maximumBytes {
-		return fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(encoded) +
-			fileAssessmentMarkerEnd, nil
-	}
-
 	if len(encoded) > maximumAssessmentDecodedBytes {
 		return "", &AssessmentValidationError{
 			Code:     AssessmentPersistenceLimit,
@@ -400,12 +395,17 @@ func marshalFileAssessmentMarker(
 	}
 
 	compressedBytes := fileAssessmentMarkerBytes(compressedAssessmentPrefix, compressed.Len())
-	if compressedBytes > maximumBytes {
+	if min(plainBytes, compressedBytes) > maximumBytes {
 		return "", assessmentValidationFailure(
 			AssessmentPersistenceLimit,
 			min(plainBytes, compressedBytes),
 			maximumBytes,
 		)
+	}
+
+	if plainBytes <= compressedBytes {
+		return fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(encoded) +
+			fileAssessmentMarkerEnd, nil
 	}
 
 	return compressedAssessmentPrefix + base64.RawURLEncoding.EncodeToString(compressed.Bytes()) +

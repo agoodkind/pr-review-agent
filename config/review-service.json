@@ -5,7 +5,7 @@
     "maximum_pairs": 40
   },
   "file_classification": {
-    "maximum_persisted_bytes": 48000,
+    "maximum_persisted_bytes": 120000,
     "maximum_evidence_bytes": 12000,
     "maximum_preview_bytes": 4000,
     "maximum_direct_review_bytes": 80000,

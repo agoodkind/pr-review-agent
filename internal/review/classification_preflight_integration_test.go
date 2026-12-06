@@ -73,34 +73,9 @@ func TestPreflightPreservesOneHundredCompletedAssessmentsWithinTheCommentLimit(t
 		)
 	}
 
-	_, encoded, found := strings.Cut(body, prefix)
-	if !found {
-		t.Fatal("The completed summary must retain every file assessment.")
-	}
+	assertSavedFileAssessments(t, body, decisions)
 
-	encoded, _, _ = strings.Cut(encoded, " -->")
-
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var restored []domain.FileAssessment
-	if err := json.Unmarshal(data, &restored); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(restored) != len(files) {
-		t.Fatal("The completed summary omitted file assessments.")
-	}
-
-	for _, assessment := range restored {
-		if !assessment.Reviewed {
-			t.Fatal("The completed summary lost a completed source assessment.")
-		}
-	}
-
-	t.Logf("The complete summary preserves %d assessments in %d bytes.", len(restored), len(body))
+	t.Logf("The complete summary preserves %d assessments in %d bytes.", len(decisions), len(body))
 }
 
 func classificationGitSources(
@@ -518,30 +493,11 @@ func TestPreflightPreservesOneHundredExcludedAssessmentsWithinTheCommentLimit(t 
 					)
 				}
 
-				_, encoded, found := strings.Cut(body, "<!-- pr-review-agent:file-assessments:v1 ")
-				if !found {
-					t.Fatal("The exclusion summary must retain every artifact assessment.")
-				}
-
-				encoded, _, _ = strings.Cut(encoded, " -->")
-
-				data, err := base64.RawURLEncoding.DecodeString(encoded)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				var restored []domain.FileAssessment
-				if err := json.Unmarshal(data, &restored); err != nil {
-					t.Fatal(err)
-				}
-
-				if len(restored) != len(files) {
-					t.Fatal("The exclusion summary omitted artifact assessments.")
-				}
+				assertSavedFileAssessments(t, body, decisions)
 
 				t.Logf(
 					"The complete summary preserves %d %s assessments in %d bytes.",
-					len(restored),
+					len(decisions),
 					kind,
 					len(body),
 				)

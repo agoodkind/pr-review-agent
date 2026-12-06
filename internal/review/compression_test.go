@@ -39,7 +39,7 @@ func TestOversizedCompressedAssessmentWithholdsApproval(t *testing.T) {
 }
 
 func TestFileAssessmentStoragePreservesPublishedRecords(t *testing.T) {
-	const allowance = 48000
+	const allowance = 120000
 	const oversizedBytes = 62735
 
 	assessments := make([]domain.FileAssessment, 180)
@@ -72,11 +72,18 @@ func TestFileAssessmentStoragePreservesPublishedRecords(t *testing.T) {
 		)
 	}
 
+	legacy := fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(
+		payload,
+	) + fileAssessmentMarkerEnd
+	if !reflect.DeepEqual(parseAssessmentSnapshot(legacy).fileAssessments, assessments) {
+		t.Fatal("The reviewer must recover every field from an existing legacy record.")
+	}
+
 	for _, fixture := range []struct {
 		assessments []domain.FileAssessment
 		prefix      string
 	}{
-		{assessments[:1], fileAssessmentMarkerPrefix},
+		{assessments[:1], compressedAssessmentPrefix},
 		{assessments[:116], compressedAssessmentPrefix},
 		{assessments[:128], compressedAssessmentPrefix},
 		{assessments, compressedAssessmentPrefix},
@@ -192,4 +199,24 @@ func TestCompressedAssessmentStillEnforcesConfiguredAllowance(t *testing.T) {
 			t.Fatalf("The assessment must fail at the configured allowance %d: %v", allowance, err)
 		}
 	}
+
+	const expandedAllowance = 120000
+	expanded := assessments[:180]
+	stored, err := marshalFileAssessmentMarker(expanded, expandedAllowance)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(stored) <= 48000 || len(stored) > expandedAllowance ||
+		!reflect.DeepEqual(parseAssessmentSnapshot(stored).fileAssessments, expanded) {
+		t.Fatalf(
+			"The larger allowance must accept and restore this compressed record: %d bytes",
+			len(stored),
+		)
+	}
+
+	t.Logf(
+		"The 120000-byte allowance accepts and restores a %d-byte compressed record.",
+		len(stored),
+	)
 }
