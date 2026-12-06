@@ -52,7 +52,9 @@ func encodeMetadataRecord(record metadataReviewRecord) string {
 		if finding.Deduplication == reviewrules.DeduplicateLocation {
 			modes[finding.RuleID] = finding.Deduplication
 		}
-		if identity := metadataFindingIdentity(finding); identity.Claim != "" || identity.Evidence != "" {
+
+		if identity := metadataFindingIdentity(finding); identity.Claim != "" ||
+			identity.Evidence != "" {
 			identities[index] = identity
 		}
 

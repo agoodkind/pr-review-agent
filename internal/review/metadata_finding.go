@@ -58,9 +58,12 @@ func containsReassessedMetadataFinding(findings []domain.Finding, prior domain.F
 		return false
 	}
 
-	return slices.ContainsFunc(findings, func(current domain.Finding) bool {
-		return sameMetadataDefect(prior, current)
-	})
+	return slices.ContainsFunc(
+		findings,
+		func(current domain.Finding) bool {
+			return sameMetadataDefect(prior, current)
+		},
+	)
 }
 
 func changedMetadataFeedback(previous []domain.Finding, summary Summary) []domain.Finding {
@@ -70,17 +73,21 @@ func changedMetadataFeedback(previous []domain.Finding, summary Summary) []domai
 	for index, finding := range summary.Metadata {
 		retained := summary.metadataCheckpoint != nil &&
 			slices.Contains(summary.metadataCheckpoint.Prior, index)
-		match := slices.IndexFunc(remaining, func(prior domain.Finding) bool {
-			if !sameMetadataDefect(prior, finding) {
-				return false
-			}
+		match := slices.IndexFunc(
+			remaining,
+			func(prior domain.Finding) bool {
+				if !sameMetadataDefect(prior, finding) {
+					return false
+				}
 
-			// Reassessment can keep a defect open without supplying a new edit.
-			return retained || prior.CorrectionAction == finding.CorrectionAction &&
-				prior.Suggestion == finding.Suggestion
-		})
+				// Reassessment can keep a defect open without supplying a new edit.
+				return retained || prior.CorrectionAction == finding.CorrectionAction &&
+					prior.Suggestion == finding.Suggestion
+			},
+		)
 		if match < 0 {
 			changed = append(changed, finding)
+
 			continue
 		}
 
@@ -104,7 +111,8 @@ func (pass *chunkPass) metadataSnapshot() ([]domain.Finding, *findingCheckpoint)
 
 	for _, finding := range pass.retainedMetadata {
 		key := metadataFindingKey(finding)
-		if _, found := seen[key]; found || containsReassessedMetadataFinding(pass.metadata, finding) {
+		if _, found := seen[key]; found ||
+			containsReassessedMetadataFinding(pass.metadata, finding) {
 			continue
 		}
 

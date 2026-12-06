@@ -83,8 +83,10 @@ func (summary Summary) Verdict() (string, error) {
 						Metadata          bool
 						MetadataInSummary bool
 					}{
-						Decision:          summary.Decision,
-						Metadata:          len(unpublishedSummaryFindings(summary, summary.Metadata)) > 0,
+						Decision: summary.Decision,
+						Metadata: len(
+							unpublishedSummaryFindings(summary, summary.Metadata),
+						) > 0,
 						MetadataInSummary: len(summary.metadataForSummary) > 0,
 					},
 				),

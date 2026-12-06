@@ -13,9 +13,12 @@ import (
 
 func TestStandingRejectionAcrossCommits(t *testing.T) {
 	for _, approveEachCommit := range []bool{false, true} {
-		t.Run(strconv.FormatBool(approveEachCommit), func(t *testing.T) {
-			verifyStandingRejectionAcrossCommits(t, approveEachCommit)
-		})
+		t.Run(
+			strconv.FormatBool(approveEachCommit),
+			func(t *testing.T) {
+				verifyStandingRejectionAcrossCommits(t, approveEachCommit)
+			},
+		)
 	}
 }
 
@@ -27,11 +30,16 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	const laterInlineEvidence = "laterInlineDefect"
 
 	testingFinding := domain.Finding{
-		Surface: domain.FindingPullRequestDescription, RuleID: "pr_material_verification",
-		StartLine: 1, EndLine: 2, Title: "Remove the Testing section",
-		Body:     "The mock plan does not verify the changed behavior. Remove the Testing section.",
-		Evidence: mockPlan, Claim: "The Testing section lists only nonmaterial checks.",
-		CorrectionAction: domain.CorrectionDelete, Importance: 10,
+		Surface:          domain.FindingPullRequestDescription,
+		RuleID:           "pr_material_verification",
+		StartLine:        1,
+		EndLine:          2,
+		Title:            "Remove the Testing section",
+		Body:             "The mock plan does not verify the changed behavior. Remove the Testing section.",
+		Evidence:         mockPlan,
+		Claim:            "The Testing section lists only nonmaterial checks.",
+		CorrectionAction: domain.CorrectionDelete,
+		Importance:       10,
 	}
 	rephrased := testingFinding
 	rephrased.Title = "Remove checks that do not verify the change"
@@ -71,29 +79,40 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 
 	description := "### Testing\n" + mockPlan
 	var heads []domain.HeadSHA
-	fixture, _ := newContentCollectionFixture(t, model, contentCollectionOptions{
-		currentDescription: func() string { return description },
-		prepareRepository: func(directory string) {
-			modules := "[submodule \"zinit\"]\npath = \"" + collectionSubmodulePath + "\"\nurl = " + collectionSubmoduleURL + "\n"
-			gitlinks := map[string]string{collectionSubmodulePath: collectionSubmoduleNew}
-			for index, source := range []string{
-				"package main\nadded\n" + newInlineEvidence + "\n",
-				"package main\nadded\n" + newInlineEvidence + "\nchanged\n",
-				"package main\nadded\n",
-				"package main\nadded\nclean\n",
-				"package main\nadded\nclean\n" + laterInlineEvidence + "\n",
-			} {
-				head := testgit.Commit(t, directory, fmt.Sprintf("Update source %d", index+1),
-					map[string]string{"main.go": source, ".gitmodules": modules}, gitlinks)
-				heads = append(heads, domain.HeadSHA(head))
-			}
+	fixture, _ := newContentCollectionFixture(
+		t,
+		model,
+		contentCollectionOptions{
+			currentDescription: func() string { return description },
+			prepareRepository: func(directory string) {
+				modules := "[submodule \"zinit\"]\npath = \"" + collectionSubmodulePath + "\"\nurl = " + collectionSubmoduleURL + "\n"
+				gitlinks := map[string]string{collectionSubmodulePath: collectionSubmoduleNew}
+
+				for index, source := range []string{
+					"package main\nadded\n" + newInlineEvidence + "\n",
+					"package main\nadded\n" + newInlineEvidence + "\nchanged\n",
+					"package main\nadded\n",
+					"package main\nadded\nclean\n",
+					"package main\nadded\nclean\n" + laterInlineEvidence + "\n",
+				} {
+					head := testgit.Commit(
+						t,
+						directory,
+						fmt.Sprintf("Update source %d", index+1),
+						map[string]string{"main.go": source, ".gitmodules": modules},
+						gitlinks,
+					)
+					heads = append(heads, domain.HeadSHA(head))
+				}
+			},
 		},
-	})
+	)
 	fixture.service.SetApproveEachCommit(approveEachCommit)
 	job := fixture.job()
 	if err := fixture.run(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
+
 	assertNativeReviewSequence(t, fixture, domain.ReviewDecisionRequestChanges)
 	original := fixture.state.submittedReviews[0]
 	originalBody := original["body"]
@@ -104,6 +123,7 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	if err := fixture.run(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
+
 	if original["body"] != originalBody || fixture.state.lastUpdateReview != nil {
 		t.Fatal("The rephrased finding changed the original review.")
 	}
@@ -124,10 +144,12 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	if original["body"] != originalBody || fixture.state.lastUpdateReview != nil ||
 		strings.Contains(failureSummaryComment(t, fixture), rephrased.Body) ||
 		len(fixture.state.streamedComments) != 1 {
-		t.Fatalf("Original review edited: %t. Repeated prose: %t. Inline comments: %d.",
+		t.Fatalf(
+			"Original review edited: %t. Repeated prose: %t. Inline comments: %d.",
 			original["body"] != originalBody || fixture.state.lastUpdateReview != nil,
 			strings.Contains(failureSummaryComment(t, fixture), rephrased.Body),
-			len(fixture.state.streamedComments))
+			len(fixture.state.streamedComments),
+		)
 	}
 
 	description = newProse.Evidence
@@ -141,12 +163,16 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	description = fixedDescription
 	fixture.state.threadNodes[0]["isResolved"] = true
 	advance(2)
-	want := []domain.ReviewDecision{domain.ReviewDecisionRequestChanges, domain.ReviewDecisionApprove}
+	want := []domain.ReviewDecision{
+		domain.ReviewDecisionRequestChanges,
+		domain.ReviewDecisionApprove,
+	}
 	assertNativeReviewSequence(t, fixture, want...)
 	advance(3)
 	if approveEachCommit {
 		want = append(want, domain.ReviewDecisionApprove)
 	}
+
 	assertNativeReviewSequence(t, fixture, want...)
 
 	job = fixture.job()
@@ -154,6 +180,7 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	if err := fixture.run(t.Context(), job); err != nil {
 		t.Fatal(err)
 	}
+
 	assertNativeReviewSequence(t, fixture, want...)
 
 	advance(4)
@@ -164,9 +191,14 @@ func verifyStandingRejectionAcrossCommits(t *testing.T, approveEachCommit bool) 
 	}
 }
 
-func assertNativeReviewSequence(t *testing.T, fixture *serviceFixture, want ...domain.ReviewDecision) {
+func assertNativeReviewSequence(
+	t *testing.T,
+	fixture *serviceFixture,
+	want ...domain.ReviewDecision,
+) {
 	t.Helper()
 	decisions := make([]domain.ReviewDecision, 0, len(fixture.state.submittedReviews))
+
 	for _, submission := range fixture.state.submittedReviews {
 		switch submission["state"] {
 		case "CHANGES_REQUESTED":
@@ -177,6 +209,7 @@ func assertNativeReviewSequence(t *testing.T, fixture *serviceFixture, want ...d
 			t.Fatalf("Unexpected top level review state %v.", submission["state"])
 		}
 	}
+
 	if !slices.Equal(decisions, want) {
 		t.Fatalf("Submitted reviews = %v, want %v.", decisions, want)
 	}

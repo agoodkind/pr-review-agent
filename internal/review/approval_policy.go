@@ -166,7 +166,8 @@ func (service *Service) updateStandingVerdict(
 		return nil
 	}
 
-	if len(summary.Metadata) == 0 && len(previous) == 0 && linksToOpenThread(standing.Body, summary.Threads) {
+	if len(summary.Metadata) == 0 && len(previous) == 0 &&
+		linksToOpenThread(standing.Body, summary.Threads) {
 		return nil
 	}
 
@@ -186,7 +187,8 @@ func displayedVerdictMetadata(body string, summary Summary) ([]domain.Finding, e
 
 	summary.Metadata = previous.Findings
 	metadata, err := renderReviewMetadata(summary)
-	if err != nil || metadata == "" || !strings.HasPrefix(body, strings.TrimSpace(metadata)+"\n\n") {
+	if err != nil || metadata == "" ||
+		!strings.HasPrefix(body, strings.TrimSpace(metadata)+"\n\n") {
 		return nil, err
 	}
 

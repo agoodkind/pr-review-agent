@@ -128,7 +128,8 @@ func TestResumedReviewTracesMetadataAfterACosmeticDescriptionEdit(t *testing.T) 
 				}
 
 				native := githubapp.LatestDecisionReview(reviews, testBotLogin)
-				if native.State != "CHANGES_REQUESTED" || native.CommitID != domain.HeadSHA(testStaleHeadSHA) ||
+				if native.State != "CHANGES_REQUESTED" ||
+					native.CommitID != domain.HeadSHA(testStaleHeadSHA) ||
 					len(fixture.state.submittedReviews) != 0 ||
 					!strings.Contains(summary, finding.Body) ||
 					!strings.Contains(summary, finding.Suggestion) ||

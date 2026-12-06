@@ -66,9 +66,7 @@ func TestMixedFindingsReuseTheStandingRejection(t *testing.T) {
 	if len(fixture.state.issueComments) != 1 || len(fixture.state.submittedReviews) != 1 ||
 		len(fixture.state.threadNodes) != 1 ||
 		len(fixture.state.streamedComments) != 1 {
-		t.Fatal(
-			"The mixed review must publish one summary, one rejection, and one inline finding.",
-		)
+		t.Fatal("The mixed review must publish one summary, one rejection, and one inline finding.")
 	}
 
 	summaryID := fixture.state.issueComments[0]["id"]
@@ -252,8 +250,11 @@ func TestStandingRejectionAllowsNewInlineFindings(t *testing.T) {
 
 	if len(fixture.state.submittedReviews) != 0 || len(fixture.state.streamedComments) != 1 ||
 		!strings.Contains(fmt.Sprint(fixture.state.streamedComments[0]["body"]), finding.Body) {
-		t.Fatalf("The new finding must publish inline without another verdict: %v, %v.",
-			fixture.state.streamedComments, fixture.state.submittedReviews)
+		t.Fatalf(
+			"The new finding must publish inline without another verdict: %v, %v.",
+			fixture.state.streamedComments,
+			fixture.state.submittedReviews,
+		)
 	}
 }
 
@@ -266,32 +267,53 @@ func TestApprovingANewCommitRespectsThePerCommitOption(t *testing.T) {
 		{name: "reuse standing approval", approveEachCommit: false, wantReviews: 0},
 		{name: "approve each commit", approveEachCommit: true, wantReviews: 1},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			fixture := newServiceFixture(t, serviceFixtureOptions{
-				model: &sequenceModel{results: []domain.ReviewResult{{Findings: nil}}},
-				reviewPages: [][]map[string]any{{{
-					"id":        float64(31),
-					"commit_id": testStaleHeadSHA,
-					"state":     "APPROVED",
-					"body":      "",
-					"user":      map[string]any{"login": testBotLogin},
-				}}},
-			})
-			fixture.service.SetApproveEachCommit(scenario.approveEachCommit)
-			job := fixture.job()
+		t.Run(
+			scenario.name,
+			func(t *testing.T) {
+				fixture := newServiceFixture(
+					t,
+					serviceFixtureOptions{
+						model: &sequenceModel{results: []domain.ReviewResult{{Findings: nil}}},
+						reviewPages: [][]map[string]any{
+							{
+								{
+									"id":        float64(31),
+									"commit_id": testStaleHeadSHA,
+									"state":     "APPROVED",
+									"body":      "",
+									"user":      map[string]any{"login": testBotLogin},
+								},
+							},
+						},
+					},
+				)
+				fixture.service.SetApproveEachCommit(scenario.approveEachCommit)
+				job := fixture.job()
 
-			if err := fixture.run(t.Context(), job); err != nil {
-				t.Fatal(err)
-			}
+				if err := fixture.run(t.Context(), job); err != nil {
+					t.Fatal(err)
+				}
 
-			if len(fixture.state.submittedReviews) != scenario.wantReviews {
-				t.Fatalf("Got %d new reviews, want %d.", len(fixture.state.submittedReviews), scenario.wantReviews)
-			}
-			if scenario.approveEachCommit && (fixture.state.lastSubmitReview["event"] != string(domain.ReviewDecisionApprove) ||
-				fixture.state.lastSubmitReview["commit_id"] != string(job.Head)) {
-				t.Fatalf("The new review must approve the current commit: %v.", fixture.state.lastSubmitReview)
-			}
-		})
+				if len(fixture.state.submittedReviews) != scenario.wantReviews {
+					t.Fatalf(
+						"Got %d new reviews, want %d.",
+						len(fixture.state.submittedReviews),
+						scenario.wantReviews,
+					)
+				}
+
+				if scenario.approveEachCommit &&
+					(fixture.state.lastSubmitReview["event"] != string(
+						domain.ReviewDecisionApprove,
+					) ||
+						fixture.state.lastSubmitReview["commit_id"] != string(job.Head)) {
+					t.Fatalf(
+						"The new review must approve the current commit: %v.",
+						fixture.state.lastSubmitReview,
+					)
+				}
+			},
+		)
 	}
 }
 
@@ -768,7 +790,9 @@ func TestCrossHeadMetadataReusesTheStandingRejection(t *testing.T) {
 					summary := failureSummaryComment(t, fixture)
 					if strings.Count(summary, finding.Body) != count ||
 						strings.Count(summary, finding.Suggestion) != count {
-						t.Fatal("The summary must display current prose findings only when the standing review omits them.")
+						t.Fatal(
+							"The summary must display current prose findings only when the standing review omits them.",
+						)
 					}
 				}
 				assertPublished(t)
@@ -782,7 +806,8 @@ func TestCrossHeadMetadataReusesTheStandingRejection(t *testing.T) {
 
 				assertPublished(t)
 
-				if len(model.prompts) != freshCalls || len(model.metadataPrompts) != reassessmentCalls {
+				if len(model.prompts) != freshCalls ||
+					len(model.metadataPrompts) != reassessmentCalls {
 					t.Fatal(
 						"The next refresh must preserve the rejection and reuse the completed model assessment.",
 					)

@@ -170,6 +170,7 @@ func (service *Service) refreshedSummary(
 		Published:               nil,
 		Fallback:                nil,
 		Metadata:                refreshed.metadata,
+		metadataForSummary:      nil,
 		metadataCheckpoint:      refreshed.metadataCheckpoint,
 		fallbackCheckpoint:      nil,
 		MetadataRevision:        refreshed.metadataRevision,
