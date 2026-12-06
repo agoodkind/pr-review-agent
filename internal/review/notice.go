@@ -36,15 +36,12 @@ func (service *Service) failCheck(
 		return cause
 	}
 
-	return service.reportFailedCheck(
-		ctx,
-		job,
-		checkRunID,
-		progress,
-		stage,
-		service.presentedConclusion(failureClassesOf(cause), "failure"),
-		cause,
-	)
+	conclusion := service.presentedConclusion(failureClassesOf(cause), "failure")
+	if errors.Is(cause, errReviewabilityResponse) {
+		conclusion = "failure"
+	}
+
+	return service.reportFailedCheck(ctx, job, checkRunID, progress, stage, conclusion, cause)
 }
 
 // reportFailedCheck publishes a failed attempt with the conclusion that
@@ -59,6 +56,11 @@ func (service *Service) reportFailedCheck(
 	cause error,
 ) error {
 	logger := gklog.L(ctx)
+	if failure, ok := errors.AsType[*AssessmentValidationError](cause); ok &&
+		failure.Code == AssessmentPersistenceLimit && conclusion == "success" {
+		conclusion = "failure"
+	}
+
 	progress.Failed = true
 	progress.Result = cause.Error()
 	service.enrichProviderPeriodUsage(ctx, &progress)

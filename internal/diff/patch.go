@@ -200,6 +200,28 @@ func ValidRange(changed map[int]struct{}, hunks map[int]int, startLine, endLine 
 	return true
 }
 
+// TextEdits returns the changed lines of a complete patch, including line ending markers.
+func TextEdits(patch string) ([]string, bool) {
+	parsed, err := parsePatch(patch)
+	if err != nil || !parsed.complete {
+		return nil, false
+	}
+
+	var edits []string
+
+	for _, hunk := range parsed.hunks {
+		_, body, _ := strings.Cut(hunk.text, "\n")
+		for line := range strings.SplitSeq(body, "\n") {
+			if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") ||
+				strings.HasPrefix(line, "\\ ") {
+				edits = append(edits, line)
+			}
+		}
+	}
+
+	return edits, true
+}
+
 func parsePatch(patch string) (parsedPatch, error) {
 	lines := strings.Split(patch, "\n")
 	result := parsedPatch{

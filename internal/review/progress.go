@@ -30,16 +30,24 @@ func (service *Service) checkpoint(
 	tracker.mu.Lock()
 	defer tracker.mu.Unlock()
 
+	completed := append(slices.Clone(tracker.completed), id)
+	summary := service.progressSummary(ctx, job, pass, completed)
+	assessments, err := marshalFileAssessmentMarker(
+		summary.FileAssessments,
+		summary.FileAssessmentMaximumBytes,
+	)
+	if err != nil {
+		return err
+	}
+
 	tracker.unfinished = removeChunkID(tracker.unfinished, id)
-	tracker.completed = append(tracker.completed, id)
+	tracker.completed = completed
 	tracker.unread = removeChunkID(tracker.unread, id)
 	tracker.state.Pending = append([]string{}, tracker.unfinished...)
 	tracker.state.Completed = append([]string{}, tracker.completed...)
 	tracker.state.Unread = append([]string{}, tracker.unread...)
 	tracker.state.RunID = job.DeliveryID
 	tracker.state.Status = marker.StateReviewing
-	summary := service.progressSummary(ctx, job, pass, tracker.completed)
-
 	ctx, cancel := service.publicationContext(ctx)
 	defer cancel()
 
@@ -48,13 +56,10 @@ func (service *Service) checkpoint(
 		renderOutputTemplate(
 			"output.checkpoint",
 			reflect.ValueOf(map[string]string{
-				"Progress": rendering.capture(RenderProgressBody(head, len(tracker.unfinished))),
-				"Details":  rendering.capture(RenderDetails(summary)),
-				"Findings": rendering.capture(renderSummaryFindings(summary)),
-				"Assessments": encodeFileAssessments(
-					summary.FileAssessments,
-					summary.FileAssessmentMaximumBytes,
-				),
+				"Progress":    rendering.capture(RenderProgressBody(head, len(tracker.unfinished))),
+				"Details":     rendering.capture(RenderDetails(summary)),
+				"Findings":    rendering.capture(renderSummaryFindings(summary)),
+				"Assessments": assessments,
 				"Checkpoints": renderFindingCheckpoints(summary),
 			}),
 		),
@@ -63,7 +68,7 @@ func (service *Service) checkpoint(
 		return rendering.err
 	}
 
-	err := service.upsertSummaryComment(
+	err = service.upsertSummaryComment(
 		ctx,
 		job,
 		summaryCommentContent{

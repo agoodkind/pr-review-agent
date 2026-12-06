@@ -55,6 +55,13 @@ func (service *Service) checkpointCompletedPublication(
 	summary Summary,
 	state marker.State,
 ) error {
+	if _, err := marshalFileAssessmentMarker(
+		summary.FileAssessments,
+		summary.FileAssessmentMaximumBytes,
+	); err != nil {
+		return service.failCheck(ctx, job, checkRunID, summary, checkFailureSummary, err)
+	}
+
 	if !completedHeadState(state, job.Head) {
 		return nil
 	}

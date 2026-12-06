@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
@@ -14,6 +15,8 @@ type admittedFiles struct {
 	input           diff.ReviewInput
 	deterministic   []domain.FileAssessment
 	unresolvedFiles []diff.FileContext
+	verdict         AdmissionVerdict
+	assessmentModel string
 }
 
 type admissionPlan struct {
@@ -63,32 +66,61 @@ func (service *Service) collectAdmissionInput(
 		)
 	}
 
-	if fileAdmission.Skip {
-		if err := service.declineReview(
-			ctx,
-			job,
-			checkRun.ID,
-			fileAdmission,
-			progress.summary(service.now()),
-		); err != nil {
-			return empty, true, service.failCheck(
-				ctx,
-				job,
-				checkRun.ID,
-				progress.summary(service.now()),
-				checkFailureSkip,
-				err,
-			)
-		}
-
-		return empty, true, nil
-	}
-
-	return admittedFiles{
+	admitted := admittedFiles{
 		input:           input,
 		deterministic:   deterministic,
 		unresolvedFiles: unresolvedFiles,
-	}, false, nil
+		verdict:         fileAdmission,
+		assessmentModel: "",
+	}
+	if !fileAdmission.Skip {
+		return admitted, false, nil
+	}
+
+	initial := deltaWork{
+		AssessmentRequests: 0,
+		AssessmentModels:   nil,
+		FileAssessments:    deterministic,
+		PullRequest:        pullRequest,
+		Files:              input.Files,
+		Metadata:           input.Metadata,
+		Chunks:             nil,
+	}
+	work, verdict, err := service.tryReviewability(
+		ctx,
+		job,
+		input,
+		initial,
+		fileAdmission,
+		settings,
+	)
+	if err != nil {
+		return empty, true, service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureAnalysis,
+			err,
+		)
+	}
+
+	if verdict.Skip {
+		return empty, true, service.finishAdmissionDecline(ctx, job, checkRun.ID, progress, verdict)
+	}
+
+	admitted.assessmentModel = work.AssessmentModels[0]
+	admitted.deterministic = work.FileAssessments
+	admitted.unresolvedFiles = slices.DeleteFunc(
+		slices.Clone(unresolvedFiles),
+		func(file diff.FileContext) bool {
+			_, excluded := preflightExclusion(work.FileAssessments, file, service.reviewPolicy)
+
+			return excluded
+		},
+	)
+
+	return admitted, false, nil
 }
 
 func (service *Service) prepareAdmissionPlan(
@@ -118,6 +150,13 @@ func (service *Service) prepareAdmissionPlan(
 			checkFailureAnalysis,
 			err,
 		)
+	}
+
+	if admitted.verdict.Skip {
+		assessmentRequests++
+		if !slices.Contains(assessmentModels, admitted.assessmentModel) {
+			assessmentModels = append(assessmentModels, admitted.assessmentModel)
+		}
 	}
 
 	work := deltaWork{

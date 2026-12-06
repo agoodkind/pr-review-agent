@@ -186,12 +186,37 @@ func (service *Service) collectAndAdmit(
 		)
 	}
 
+	limits := settings
+	if admitted.verdict.Skip {
+		limits = service.reviewabilityLimits(settings)
+	}
+
 	verdict, err := CheckReviewBudget(
 		len(plan.contentInput.Files),
 		work.Chunks,
-		settings.maxFiles,
-		settings.maxChunks,
+		limits.maxFiles,
+		limits.maxChunks,
 	)
+	if admitted.verdict.Skip && verdict.Skip {
+		verdict.Reason = reviewabilityLimitReason
+	}
+
+	if err == nil && !admitted.verdict.Skip && verdict.Skip {
+		work, verdict, err = service.tryReviewability(
+			ctx,
+			job,
+			admitted.input,
+			work,
+			verdict,
+			settings,
+		)
+	}
+
+	if err == nil && !verdict.Skip &&
+		(admitted.verdict.Skip || work.AssessmentRequests > plan.work.AssessmentRequests) {
+		verdict = checkReviewabilityCoverage(work, verdict, service.reviewPolicy)
+	}
+
 	if err != nil {
 		return empty, true, service.failCheck(
 			ctx,
@@ -207,38 +232,39 @@ func (service *Service) collectAndAdmit(
 		return work, false, nil
 	}
 
-	logger.InfoContext(
-		ctx,
-		"review job skipped",
-		slog.String("reason", verdict.Reason),
-		slog.Int("files", len(admitted.input.Files)),
-		slog.Int("chunks", len(work.Chunks)),
-		slog.Int("reviewable_chunks", verdict.ReviewableChunks),
-	)
+	return work, true, service.finishAdmissionDecline(ctx, job, checkRun.ID, progress, verdict)
+}
+
+func (service *Service) finishAdmissionDecline(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRunID int64,
+	progress *reviewProgress,
+	verdict AdmissionVerdict,
+) error {
+	gklog.L(ctx).InfoContext(ctx, "review job skipped", "reason", verdict.Reason)
 
 	if err := service.declineReview(
 		ctx,
 		job,
-		checkRun.ID,
+		checkRunID,
 		verdict,
 		progress.summary(service.now()),
 	); err != nil {
 		// A skip that cannot be written is still a run that has to end. Without
 		// this the error travels back to the dispatcher, which only logs it, and
 		// the check stays in progress with nothing on the pull request saying why.
-		return empty, true, service.failCheck(
+		return service.failCheck(
 			ctx,
 			job,
-			checkRun.ID,
+			checkRunID,
 			progress.summary(service.now()),
 			checkFailureSkip,
 			err,
 		)
 	}
 
-	// The caller stops on a skip and never reads the work, so what was measured
-	// travels back unchanged rather than as a second zero value.
-	return work, true, nil
+	return nil
 }
 
 func (service *Service) admitFileInput(

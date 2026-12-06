@@ -551,8 +551,6 @@ func (client *Client) complete(
 	schema json.RawMessage,
 	accept func(string) error,
 ) (string, error) {
-	logger := gklog.L(ctx)
-
 	instructions, err := structuredOutputPrompt(
 		ctx,
 		client.reviewPolicy,
@@ -563,6 +561,19 @@ func (client *Client) complete(
 	if err != nil {
 		return "", err
 	}
+
+	return client.completeWithInstructions(ctx, prompt, instructions, schemaName, schema, accept)
+}
+
+func (client *Client) completeWithInstructions(
+	ctx context.Context,
+	prompt string,
+	instructions string,
+	schemaName string,
+	schema json.RawMessage,
+	accept func(string) error,
+) (string, error) {
+	logger := gklog.L(ctx)
 
 	if err := client.checkRequestSizes(ctx, prompt, instructions, schemaName, schema); err != nil {
 		return "", err

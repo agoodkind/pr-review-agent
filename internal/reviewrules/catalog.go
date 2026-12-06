@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -70,6 +71,7 @@ type classificationPrompts struct {
 }
 
 type settingsFile struct {
+	ReviewabilityCeilings   *ReviewabilityCeilings   `json:"reviewability_ceilings,omitempty"`
 	RelationshipReview      RelationshipReviewPolicy `json:"relationship_review"`
 	FileAssessmentsDisplay  FindingDisplay           `json:"file_assessments_display"`
 	FileClassification      classificationSettings   `json:"file_classification"`
@@ -78,6 +80,14 @@ type settingsFile struct {
 	ProviderDetails         []ProviderDetailColumn   `json:"provider_details"`
 	FailureCodes            []FailureCode            `json:"failure_codes"`
 }
+
+// ReviewabilityCeilings sets lower ceilings for oversized reviews.
+type ReviewabilityCeilings struct {
+	Files  int `json:"files,omitempty"`
+	Chunks int `json:"chunks,omitempty"`
+}
+
+var errNegativeReviewabilityCeilings = errors.New("reviewability ceilings cannot be negative")
 
 // FormattingLimits bounds generated reports and supporting evidence.
 type FormattingLimits struct {
@@ -124,6 +134,7 @@ type Catalog struct {
 
 // Policy stores one loaded catalog and its configured prompt templates.
 type Policy struct {
+	reviewabilityCeilings     ReviewabilityCeilings
 	fileClassificationHeaders []*regexp.Regexp
 	relationshipReview        RelationshipReviewPolicy
 	fingerprint               string
@@ -161,6 +172,14 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 	settings, err := decodeFile[settingsFile](settingsPath)
 	if err != nil {
 		return Policy{}, err
+	}
+
+	var ceilings ReviewabilityCeilings
+	if settings.ReviewabilityCeilings != nil {
+		ceilings = *settings.ReviewabilityCeilings
+		if ceilings.Files < 0 || ceilings.Chunks < 0 {
+			return Policy{}, errNegativeReviewabilityCeilings
+		}
 	}
 
 	classification := settings.FileClassification.policy(prompts.FileClassification)
@@ -217,6 +236,7 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 	}
 
 	return Policy{
+		reviewabilityCeilings:     ceilings,
 		fileClassificationHeaders: headerPatterns,
 		relationshipReview:        settings.RelationshipReview,
 		fingerprint:               fingerprint,
@@ -234,6 +254,17 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 		providerDetails:  settings.ProviderDetails,
 		failureCodes:     settings.FailureCodes,
 	}, nil
+}
+
+// ReviewabilityCeilings returns the configured limits for oversized reviews.
+//
+// Zero lets the service derive the ceiling from its ordinary review budget.
+//
+// For example:
+//
+//	files := policy.ReviewabilityCeilings().Files
+func (policy Policy) ReviewabilityCeilings() ReviewabilityCeilings {
+	return policy.reviewabilityCeilings
 }
 
 func policyFingerprint(

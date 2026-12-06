@@ -637,6 +637,13 @@ func (service *Service) applyRefreshedVerdict(
 		return summary, err
 	}
 
+	if _, err := marshalFileAssessmentMarker(
+		summary.FileAssessments,
+		summary.FileAssessmentMaximumBytes,
+	); err != nil {
+		return summary, err
+	}
+
 	logger := gklog.L(ctx)
 	// A verdict written at a moved head would judge a commit nobody is looking
 	// at any more, so the refresh checks the head one last time.

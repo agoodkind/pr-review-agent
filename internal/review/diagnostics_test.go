@@ -6,26 +6,44 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/marker"
-	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/review"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
 func TestFileAssessmentValidationReportsRawResult(t *testing.T) {
-	files := classificationGitSources(t, 168, reviewrules.ContentSource)
+	files := classificationGitSources(t, 1, reviewrules.ContentSource)
 	input := diff.ReviewInput{Files: files}
-	_, _, validationError := review.PlanFileAssessments(input, policytest.Load(t))
-	if validationError == nil {
-		t.Fatal("The assessment record must exceed its configured byte limit.")
+	_, _, validationError := review.PlanFileAssessments(input, assessmentPolicyStorageLimit(t, 128))
+	var rejection *review.AssessmentValidationError
+	if !errors.As(validationError, &rejection) ||
+		rejection.Code != review.AssessmentPersistenceLimit {
+		t.Fatalf(
+			"The compressed assessment must exceed its configured byte limit: %v",
+			validationError,
+		)
 	}
 
-	options := serviceFixtureOptions{reconcileErr: validationError}
+	options := serviceFixtureOptions{
+		reconcileErr: validationError,
+		failureAppearances: config.FailureAppearances{
+			config.FailureOther: config.FailureAppearancePass,
+		},
+	}
 	fixture := newServiceFixture(t, options)
 	runError := fixture.run(t.Context(), fixture.job())
 	if runError == nil {
 		t.Fatal("The review must return the validation error.")
+	}
+
+	if len(fixture.state.submittedReviews) != 0 {
+		t.Fatal("A review without a durable file assessment must withhold approval.")
+	}
+
+	if fixture.state.lastUpdateCheckRun["conclusion"] != "failure" {
+		t.Fatal("A review without a durable file assessment must fail the check.")
 	}
 
 	body := failureSummaryComment(t, fixture)
