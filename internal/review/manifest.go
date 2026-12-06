@@ -152,7 +152,8 @@ func (service *Service) reviewabilityCandidates(
 	}
 
 	base := input.MergeBase
-	if base == "" {
+	head := input.PullRequest.Head
+	if base == "" || head == "" {
 		base = input.PullRequest.Base
 	}
 
@@ -186,22 +187,38 @@ func (service *Service) reviewabilityCandidates(
 			continue
 		}
 
-		var fileBytes *int
-		if file.CurrentContent != "" {
-			size := len(file.CurrentContent)
-			fileBytes = &size
+		current := []byte(file.CurrentContent)
+		if len(current) == 0 {
+			current, err = reader.GetFile(ctx, job.InstallationID, job.Repository, file.Path, head)
+			if err != nil {
+				gklog.L(ctx).InfoContext(
+					ctx,
+					"Could not confirm the changed binary asset",
+					"path",
+					file.Path,
+					"err",
+					err,
+				)
+
+				continue
+			}
 		}
 
+		if http.DetectContentType(current) != mediaType {
+			continue
+		}
+
+		size := len(current)
 		candidates = append(
 			candidates,
 			reviewabilityCandidate{
 				ID:          fmt.Sprintf("V%d", len(candidates)+1),
 				Path:        file.Path,
 				Status:      file.Status,
-				FileBytes:   fileBytes,
+				FileBytes:   &size,
 				ContentKind: reviewrules.ContentBinary,
 				RepositoryEvidence: fmt.Sprintf(
-					"The base commit contains a %s asset at the same path.",
+					"The base and head commits both contain a %s asset at the same path.",
 					mediaType,
 				),
 			},

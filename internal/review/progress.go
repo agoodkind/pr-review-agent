@@ -40,14 +40,15 @@ func (service *Service) checkpoint(
 		return err
 	}
 
-	tracker.unfinished = removeChunkID(tracker.unfinished, id)
-	tracker.completed = completed
-	tracker.unread = removeChunkID(tracker.unread, id)
-	tracker.state.Pending = append([]string{}, tracker.unfinished...)
-	tracker.state.Completed = append([]string{}, tracker.completed...)
-	tracker.state.Unread = append([]string{}, tracker.unread...)
-	tracker.state.RunID = job.DeliveryID
-	tracker.state.Status = marker.StateReviewing
+	unfinished := removeChunkID(tracker.unfinished, id)
+	unread := removeChunkID(tracker.unread, id)
+	state := tracker.state
+	state.Pending = append([]string{}, unfinished...)
+	state.Completed = append([]string{}, completed...)
+	state.Unread = append([]string{}, unread...)
+	state.RunID = job.DeliveryID
+	state.Status = marker.StateReviewing
+
 	ctx, cancel := service.publicationContext(ctx)
 	defer cancel()
 
@@ -56,7 +57,7 @@ func (service *Service) checkpoint(
 		renderOutputTemplate(
 			"output.checkpoint",
 			reflect.ValueOf(map[string]string{
-				"Progress":    rendering.capture(RenderProgressBody(head, len(tracker.unfinished))),
+				"Progress":    rendering.capture(RenderProgressBody(head, len(unfinished))),
 				"Details":     rendering.capture(RenderDetails(summary)),
 				"Findings":    rendering.capture(renderSummaryFindings(summary)),
 				"Assessments": assessments,
@@ -73,13 +74,18 @@ func (service *Service) checkpoint(
 		job,
 		summaryCommentContent{
 			Prose: prose,
-			State: tracker.state,
+			State: state,
 		},
 	)
 	if err != nil {
 		logger.ErrorContext(ctx, "advance checkpoint", slog.String("err", err.Error()))
 		return fmt.Errorf("advance checkpoint: %w", err)
 	}
+
+	tracker.unfinished = unfinished
+	tracker.completed = completed
+	tracker.unread = unread
+	tracker.state = state
 
 	logger.InfoContext(
 		ctx,

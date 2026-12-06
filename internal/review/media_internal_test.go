@@ -13,18 +13,25 @@ import (
 
 type existingVideoGitHub struct {
 	GitHub
-	file []byte
+	base []byte
+	head []byte
 }
 
 func (github existingVideoGitHub) GetFile(
-	context.Context,
-	int64,
-	domain.Repository,
-	string,
-	domain.HeadSHA,
+	_ context.Context,
+	_ int64,
+	_ domain.Repository,
+	_ string,
+	revision domain.HeadSHA,
 ) ([]byte, error) {
-	return github.file, nil
+	if revision == "head" {
+		return github.head, nil
+	}
+
+	return github.base, nil
 }
+
+const videoSignature = "\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
 
 type reviewabilityVideoModel struct {
 	Model
@@ -59,13 +66,14 @@ func TestReviewabilityRecordsEvidenceForAnExistingVideo(t *testing.T) {
 		CurrentContent:   "Setup walkthrough\n",
 	}
 	input := diff.ReviewInput{
-		PullRequest: githubapp.PullRequest{Base: "base"},
+		PullRequest: githubapp.PullRequest{Base: "base", Head: "head"},
 		Files:       []diff.FileContext{guide, video},
 	}
 	model := &reviewabilityVideoModel{}
 	service := Service{
 		github: existingVideoGitHub{
-			file: []byte("\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"),
+			base: []byte(videoSignature),
+			head: []byte(videoSignature),
 		},
 		model:        model,
 		reviewPolicy: policytest.Load(t),
@@ -109,5 +117,33 @@ func TestReviewabilityRecordsEvidenceForAnExistingVideo(t *testing.T) {
 	if len(selected.Chunks) != 1 || len(selected.Chunks[0].Paths) != 1 ||
 		selected.Chunks[0].Paths[0] != guide.Path {
 		t.Fatalf("The selected chunks must review the guide: %+v", selected.Chunks)
+	}
+}
+
+func TestReviewabilityKeepsTextReplacingAnExistingVideo(t *testing.T) {
+	service := Service{
+		github: existingVideoGitHub{
+			base: []byte(videoSignature),
+			head: []byte("new text at the old video path"),
+		},
+		reviewPolicy: policytest.Load(t),
+	}
+	file := diff.FileContext{
+		Path:   "docs/videos/setup.mp4",
+		Status: "modified",
+		Gap:    diff.CoverageGapBinary,
+	}
+	input := diff.ReviewInput{
+		PullRequest: githubapp.PullRequest{Base: "base", Head: "head"},
+		Files:       []diff.FileContext{file},
+	}
+	candidates := service.reviewabilityCandidates(
+		t.Context(),
+		domain.ReviewJob{},
+		input,
+		input.Files,
+	)
+	if len(candidates) != 0 {
+		t.Fatalf("The changed text must remain required for review: %+v", candidates)
 	}
 }
