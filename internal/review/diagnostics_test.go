@@ -20,10 +20,7 @@ func TestFileAssessmentValidationReportsRawResult(t *testing.T) {
 	var rejection *review.AssessmentValidationError
 	if !errors.As(validationError, &rejection) ||
 		rejection.Code != review.AssessmentPersistenceLimit {
-		t.Fatalf(
-			"The compressed assessment must exceed its configured byte limit: %v",
-			validationError,
-		)
+		t.Fatalf("The assessment must exceed its hard byte limit: %v", validationError)
 	}
 
 	options := serviceFixtureOptions{

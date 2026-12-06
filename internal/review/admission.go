@@ -186,37 +186,7 @@ func (service *Service) collectAndAdmit(
 		)
 	}
 
-	limits := settings
-	if admitted.verdict.Skip {
-		limits = service.reviewabilityLimits(settings)
-	}
-
-	verdict, err := CheckReviewBudget(
-		len(plan.contentInput.Files),
-		work.Chunks,
-		limits.maxFiles,
-		limits.maxChunks,
-	)
-	if admitted.verdict.Skip && verdict.Skip {
-		verdict.Reason = reviewabilityLimitReason
-	}
-
-	if err == nil && !admitted.verdict.Skip && verdict.Skip {
-		work, verdict, err = service.tryReviewability(
-			ctx,
-			job,
-			admitted.input,
-			work,
-			verdict,
-			settings,
-		)
-	}
-
-	if err == nil && !verdict.Skip &&
-		(admitted.verdict.Skip || work.AssessmentRequests > plan.work.AssessmentRequests) {
-		verdict = checkReviewabilityCoverage(work, verdict, service.reviewPolicy)
-	}
-
+	work, verdict, err := service.decideAdmission(ctx, job, admitted, plan, work, settings)
 	if err != nil {
 		return empty, true, service.failCheck(
 			ctx,
@@ -233,6 +203,60 @@ func (service *Service) collectAndAdmit(
 	}
 
 	return work, true, service.finishAdmissionDecline(ctx, job, checkRun.ID, progress, verdict)
+}
+
+func (service *Service) decideAdmission(
+	ctx context.Context,
+	job domain.ReviewJob,
+	admitted admittedFiles,
+	plan admissionPlan,
+	work deltaWork,
+	settings reviewSettings,
+) (deltaWork, AdmissionVerdict, error) {
+	limits := settings
+	if admitted.verdict.Skip {
+		limits = service.reviewabilityLimits(settings)
+	}
+
+	verdict, err := CheckReviewBudget(
+		len(plan.contentInput.Files),
+		work.Chunks,
+		limits.maxFiles,
+		limits.maxChunks,
+	)
+	if err != nil {
+		return work, verdict, err
+	}
+
+	if admitted.verdict.Skip {
+		if verdict.Skip {
+			verdict.Reason = reviewabilityLimitReason
+		} else {
+			verdict = checkReviewabilityCoverage(work, verdict, service.reviewPolicy)
+		}
+
+		return work, verdict, nil
+	}
+
+	if !verdict.Skip {
+		needsReviewability, err := projectedAssessmentRequiresReviewability(
+			work.FileAssessments,
+			service.reviewPolicy.FileAssessmentMaximumBytes(),
+		)
+		if err != nil || !needsReviewability {
+			return work, verdict, err
+		}
+
+		verdict.Skip = true
+		verdict.Reason = "The file assessment requires a reviewability decision."
+	}
+
+	work, verdict, err = service.tryReviewability(ctx, job, admitted.input, work, verdict, settings)
+	if err == nil && !verdict.Skip {
+		verdict = checkReviewabilityCoverage(work, verdict, service.reviewPolicy)
+	}
+
+	return work, verdict, err
 }
 
 func (service *Service) finishAdmissionDecline(

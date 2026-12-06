@@ -120,7 +120,9 @@ func TestFileScopePlanReportsSafeValidationCategories(t *testing.T) {
 		)
 	}
 
-	limited := assessmentPolicyStorageLimit(t, 128)
+	const allowance = 128
+	const hardLimit = 2 * allowance
+	limited := assessmentPolicyStorageLimit(t, allowance)
 	assessment := classificationAssessment(
 		t,
 		file,
@@ -139,7 +141,7 @@ func TestFileScopePlanReportsSafeValidationCategories(t *testing.T) {
 	if !errors.As(err, &rejection) || !errors.Is(err, review.ErrAssessmentIncomplete) ||
 		rejection.Code != review.AssessmentPersistenceLimit ||
 		rejection.Observed <= rejection.Limit ||
-		rejection.Limit != 128 {
+		rejection.Limit != hardLimit {
 		t.Fatalf(
 			"The caller must receive the actual serialized record size and configured persistence limit: %v.",
 			err,

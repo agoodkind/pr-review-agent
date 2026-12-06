@@ -12,11 +12,11 @@ import (
 )
 
 type admittedFiles struct {
-	input           diff.ReviewInput
-	deterministic   []domain.FileAssessment
-	unresolvedFiles []diff.FileContext
-	verdict         AdmissionVerdict
-	assessmentModel string
+	input            diff.ReviewInput
+	deterministic    []domain.FileAssessment
+	unresolvedFiles  []diff.FileContext
+	verdict          AdmissionVerdict
+	assessmentModels []string
 }
 
 type admissionPlan struct {
@@ -67,11 +67,11 @@ func (service *Service) collectAdmissionInput(
 	}
 
 	admitted := admittedFiles{
-		input:           input,
-		deterministic:   deterministic,
-		unresolvedFiles: unresolvedFiles,
-		verdict:         fileAdmission,
-		assessmentModel: "",
+		input:            input,
+		deterministic:    deterministic,
+		unresolvedFiles:  unresolvedFiles,
+		verdict:          fileAdmission,
+		assessmentModels: nil,
 	}
 	if !fileAdmission.Skip {
 		return admitted, false, nil
@@ -109,7 +109,7 @@ func (service *Service) collectAdmissionInput(
 		return empty, true, service.finishAdmissionDecline(ctx, job, checkRun.ID, progress, verdict)
 	}
 
-	admitted.assessmentModel = work.AssessmentModels[0]
+	admitted.assessmentModels = work.AssessmentModels
 	admitted.deterministic = work.FileAssessments
 	admitted.unresolvedFiles = slices.DeleteFunc(
 		slices.Clone(unresolvedFiles),
@@ -154,8 +154,11 @@ func (service *Service) prepareAdmissionPlan(
 
 	if admitted.verdict.Skip {
 		assessmentRequests++
-		if !slices.Contains(assessmentModels, admitted.assessmentModel) {
-			assessmentModels = append(assessmentModels, admitted.assessmentModel)
+
+		for _, name := range admitted.assessmentModels {
+			if !slices.Contains(assessmentModels, name) {
+				assessmentModels = append(assessmentModels, name)
+			}
 		}
 	}
 

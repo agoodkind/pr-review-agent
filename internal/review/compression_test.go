@@ -109,13 +109,20 @@ func TestFileAssessmentStoragePreservesPublishedRecords(t *testing.T) {
 		}
 	}
 
-	marker, err := marshalFileAssessmentMarker(assessments, allowance)
+	assessment := assessments[:1]
+	payload, err = json.Marshal(assessment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plainBytes = fileAssessmentMarkerBytes(fileAssessmentMarkerPrefix, len(payload))
+	marker, err := marshalFileAssessmentMarker(assessment, plainBytes-1)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	limit := len(marker) - 1
-	_, err = marshalFileAssessmentMarker(assessments, limit)
+	_, err = marshalFileAssessmentMarker(assessment, limit)
 	var failure *AssessmentValidationError
 	if !errors.As(err, &failure) || failure.Code != AssessmentPersistenceLimit ||
 		failure.Observed != len(marker) || failure.Limit != limit {
@@ -123,5 +130,74 @@ func TestFileAssessmentStoragePreservesPublishedRecords(t *testing.T) {
 			"A record above the allowance must report its encoded size and limit, got %v.",
 			err,
 		)
+	}
+}
+
+func TestProjectedAssessmentStorageBoundaries(t *testing.T) {
+	const (
+		allowance          = 48000
+		hardLimit          = 96000
+		firstOverflowBytes = 35967
+		allowanceBytes     = firstOverflowBytes - 1
+		firstDeniedBytes   = 71967
+		hardLimitBytes     = firstDeniedBytes - 1
+	)
+
+	for _, fixture := range []struct {
+		payloadBytes       int
+		markerBytes        int
+		needsReviewability bool
+	}{
+		{allowanceBytes, allowance, false},
+		{firstOverflowBytes, allowance + 1, true},
+		{hardLimitBytes, hardLimit, true},
+		{firstDeniedBytes, hardLimit + 1, false},
+	} {
+		assessment := domain.FileAssessment{
+			Path:                     "example.go",
+			Identity:                 "source",
+			ContentKind:              reviewrules.ContentSource,
+			ContentReviewRequirement: domain.ContentReviewRequired,
+			Action:                   domain.FileActionReview,
+			Reason:                   "Review this edit.",
+			Evidence:                 []string{"file:source"},
+			Reviewed:                 true,
+		}
+
+		payload, err := json.Marshal([]domain.FileAssessment{assessment})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		assessment.Reason += strings.Repeat("a", fixture.payloadBytes-len(payload))
+		assessment.Reviewed = false
+		required, err := projectedAssessmentRequiresReviewability(
+			[]domain.FileAssessment{assessment},
+			allowance,
+		)
+		if fixture.markerBytes > hardLimit {
+			var failure *AssessmentValidationError
+			if !errors.As(err, &failure) || failure.Code != AssessmentPersistenceLimit ||
+				failure.Observed != fixture.markerBytes || failure.Limit != hardLimit {
+				t.Fatalf(
+					"A projected marker of %d bytes must fail at %d bytes: %v",
+					fixture.markerBytes,
+					hardLimit,
+					err,
+				)
+			}
+
+			continue
+		}
+
+		if err != nil || required != fixture.needsReviewability {
+			t.Fatalf(
+				"Projected marker of %d bytes needs reviewability %t, got %t: %v",
+				fixture.markerBytes,
+				fixture.needsReviewability,
+				required,
+				err,
+			)
+		}
 	}
 }

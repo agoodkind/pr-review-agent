@@ -7964,6 +7964,7 @@ type serviceFixtureOptions struct {
 	minimumImportance  int
 	reviewMaxFiles     int
 	reviewMaxChunks    int
+	assessmentLimit    int
 	chunkTimeout       time.Duration
 	failureAppearances config.FailureAppearances
 	// unsetReviewBudgets passes zero budgets to NewService, the way a caller
@@ -8678,6 +8679,11 @@ func newServiceFixture(t *testing.T, options serviceFixtureOptions) *serviceFixt
 		logWriter = io.Discard
 	}
 
+	policy := policytest.Load(t)
+	if options.assessmentLimit > 0 {
+		policy = assessmentPolicyStorageLimit(t, options.assessmentLimit)
+	}
+
 	service := review.NewService(
 		client,
 		collector,
@@ -8694,7 +8700,7 @@ func newServiceFixture(t *testing.T, options serviceFixtureOptions) *serviceFixt
 		slog.New(slog.NewTextHandler(logWriter, nil)),
 		config.MaximumChunkConcurrency,
 		testChunkPromptBytes,
-		policytest.Load(t),
+		policy,
 	)
 
 	return newGitServiceFixture(service, client, state, reconciler, model)

@@ -119,6 +119,7 @@ func TestReviewabilityOnlyRunsAfterAnOrdinaryCap(t *testing.T) {
 						model:           model,
 						reviewMaxFiles:  scenario.files,
 						reviewMaxChunks: scenario.chunks,
+						assessmentLimit: 67000,
 					},
 				)
 				if err := fixture.run(t.Context(), fixture.job()); err != nil {
@@ -149,6 +150,62 @@ func TestReviewabilityOnlyRunsAfterAnOrdinaryCap(t *testing.T) {
 
 				if scenario.files == 150 {
 					assertRepeatedReviewManifest(t, model)
+				}
+			},
+		)
+	}
+}
+
+func TestReviewabilityAfterAssessmentStorageAllowance(t *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		files      int
+		answer     string
+		wantCalls  int
+		conclusion string
+	}{
+		{"Within allowance", 100, `{"reviewable":true,"skip":[]}`, 0, "success"},
+		{"Above allowance", 160, `{"reviewable":true,"skip":[]}`, 1, "success"},
+		{"Declined", 160, `{"reviewable":false,"skip":[]}`, 1, "action_required"},
+		{"Above doubled allowance", 300, `{"reviewable":true,"skip":[]}`, 0, "failure"},
+	} {
+		t.Run(
+			scenario.name,
+			func(t *testing.T) {
+				model := &reviewabilityTestModel{answer: scenario.answer}
+				model.results = make([]domain.ReviewResult, 60)
+				fixture := newServiceFixture(
+					t,
+					serviceFixtureOptions{
+						collector: reviewabilityFileCollector{
+							count:   scenario.files,
+							missing: false,
+						},
+						model:           model,
+						reviewMaxFiles:  300,
+						reviewMaxChunks: 60,
+					},
+				)
+				err := fixture.run(t.Context(), fixture.job())
+				if (err != nil) != (scenario.conclusion == "failure") {
+					t.Fatalf("Review error = %v, want conclusion %s", err, scenario.conclusion)
+				}
+
+				if model.sized != scenario.wantCalls || model.calls != scenario.wantCalls ||
+					fixture.state.lastUpdateCheckRun["conclusion"] != scenario.conclusion {
+					t.Fatalf(
+						"Reviewability calls = %d, sizing calls = %d, check = %v",
+						model.calls,
+						model.sized,
+						fixture.state.lastUpdateCheckRun,
+					)
+				}
+
+				if (model.callCount > 0) != (scenario.conclusion == "success") {
+					t.Fatalf(
+						"Code review calls = %d, want code review only after admission",
+						model.callCount,
+					)
 				}
 			},
 		)

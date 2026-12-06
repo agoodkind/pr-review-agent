@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	fileAssessmentMarkerPrefix    = "<!-- pr-review-agent:file-assessments:v1 "
-	compressedAssessmentPrefix    = "<!-- pr-review-agent:file-assessments:v2 "
-	fileAssessmentMarkerEnd       = " -->"
-	maximumAssessmentDecodedBytes = 4 * 1024 * 1024
+	fileAssessmentMarkerPrefix      = "<!-- pr-review-agent:file-assessments:v1 "
+	compressedAssessmentPrefix      = "<!-- pr-review-agent:file-assessments:v2 "
+	fileAssessmentMarkerEnd         = " -->"
+	maximumAssessmentDecodedBytes   = 4 * 1024 * 1024
+	assessmentMarkerLimitMultiplier = 2
 )
 
 func assessmentPersistenceReason(
@@ -151,15 +152,8 @@ func validateFileAssessmentsDetailed(
 		)
 	}
 
-	completed := slices.Clone(validated)
-	for index := range completed {
-		if completed[index].Action == domain.FileActionReview {
-			completed[index].Reviewed = true
-		}
-	}
-
-	if _, err := marshalFileAssessmentMarker(
-		completed,
+	if _, err := projectedAssessmentRequiresReviewability(
+		validated,
 		policy.FileAssessmentMaximumBytes(),
 	); err != nil {
 		return nil, false, err
@@ -351,6 +345,22 @@ func encodeFileAssessments(assessments []domain.FileAssessment, maximumBytes int
 	return marker
 }
 
+func projectedAssessmentRequiresReviewability(
+	assessments []domain.FileAssessment,
+	maximumBytes int,
+) (bool, error) {
+	completed := slices.Clone(assessments)
+	for index := range completed {
+		if completed[index].Action == domain.FileActionReview {
+			completed[index].Reviewed = true
+		}
+	}
+
+	marker, err := marshalFileAssessmentMarker(completed, maximumBytes)
+
+	return strings.HasPrefix(marker, compressedAssessmentPrefix), err
+}
+
 func marshalFileAssessmentMarker(
 	assessments []domain.FileAssessment,
 	maximumBytes int,
@@ -380,6 +390,14 @@ func marshalFileAssessmentMarker(
 	if plainBytes <= maximumBytes {
 		return fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(encoded) +
 			fileAssessmentMarkerEnd, nil
+	}
+
+	if plainBytes-maximumBytes > maximumBytes {
+		return "", assessmentValidationFailure(
+			AssessmentPersistenceLimit,
+			plainBytes,
+			assessmentMarkerLimitMultiplier*maximumBytes,
+		)
 	}
 
 	if len(encoded) > maximumAssessmentDecodedBytes {
