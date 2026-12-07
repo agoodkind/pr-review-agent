@@ -576,6 +576,21 @@ func TestProviderErrorClassifiesUsageExhaustion(t *testing.T) {
 			want:          true,
 		},
 		{
+			name:          "credit balance code without a message",
+			providerError: openai.ProviderError{Code: "credit_balance_exhausted"},
+			want:          true,
+		},
+		{
+			name: "gateway folded exhausted credits",
+			providerError: openai.ProviderError{
+				StatusCode: 400,
+				Type:       "invalid_request_error",
+				Code:       "upstream_failed",
+				Message:    "upstream call failed: usage credits are exhausted",
+			},
+			want: true,
+		},
+		{
 			name: "plain rate limit",
 			providerError: openai.ProviderError{
 				StatusCode: 429,

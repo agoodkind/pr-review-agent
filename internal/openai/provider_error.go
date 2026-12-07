@@ -9,23 +9,35 @@ import (
 )
 
 // usageExceededPhrases are the provider wordings that report exhausted usage.
-// The gateway flattens every upstream status onto HTTP 400 and keeps the real
-// upstream status and body only inside the message, so the message is the one
-// reliable place to read an exhausted quota from. A bare upstream 429 is
-// deliberately absent: the gateway returns it for plain throttling too.
+// The gateway returns every upstream failure as HTTP 400 and writes the real
+// upstream status and body into the message. UsageExceeded reads exhausted
+// quota from that message. A bare upstream 429 is deliberately absent because
+// the gateway also returns it for plain throttling.
+//
+// UsageExceeded compares these phrases against text that normalizeUsageText
+// lowercased and rewrote with spaces in place of underscores. The phrase
+// "credit balance" matches the code credit_balance_exhausted and the sentence
+// form alike.
 var usageExceededPhrases = []string{
-	"insufficient_quota",
-	"usage_limit_reached",
-	"usage_not_included",
-	"billing_hard_limit_reached",
-	"billing hard limit",
+	"insufficient quota",
 	"usage limit",
+	"usage not included",
+	"billing hard limit",
 	"quota exceeded",
 	"exceeded your current quota",
 	"exceeded your usage",
 	"out of credit",
 	"credit balance",
+	"credits are exhausted",
 	"upstream status 402",
+}
+
+// normalizeUsageText lowercases provider text and replaces underscores with
+// spaces. Providers write one condition either as a code, such as
+// credit_balance_exhausted, or as a sentence, such as "credit balance
+// exhausted".
+func normalizeUsageText(text string) string {
+	return strings.ReplaceAll(strings.ToLower(text), "_", " ")
 }
 
 // StreamError reports that a completion stream ended before the model finished
@@ -304,12 +316,12 @@ func (providerError *ProviderError) UsageExceeded() bool {
 		return true
 	}
 
-	lowered := strings.ToLower(
+	normalized := normalizeUsageText(
 		providerError.Type + " " + providerError.Code + " " + providerError.Message,
 	)
 
 	for _, phrase := range usageExceededPhrases {
-		if strings.Contains(lowered, phrase) {
+		if strings.Contains(normalized, phrase) {
 			return true
 		}
 	}
