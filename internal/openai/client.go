@@ -92,6 +92,8 @@ type Client struct {
 	httpClient              *http.Client
 	now                     clock.Clock
 	maximumRequestBytes     int
+	cooldowns               *providerCooldowns
+	usageCooldown           time.Duration
 }
 
 // NewClient constructs a client for the configured providers.
@@ -103,6 +105,11 @@ type Client struct {
 //
 //	client := NewClient(cfg, http.DefaultClient)
 func NewClient(cfg config.Config, httpClient *http.Client) *Client {
+	return NewClientAt(cfg, httpClient, clock.System)
+}
+
+// NewClientAt constructs a client that reads time from now
+func NewClientAt(cfg config.Config, httpClient *http.Client, now clock.Clock) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
@@ -122,8 +129,10 @@ func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 		budgetReportPolicy:      cfg.BudgetReportPolicy(),
 		usageQueryTimeout:       cfg.UsageQueryTimeout(),
 		httpClient:              httpClient,
-		now:                     clock.System,
+		now:                     now,
 		maximumRequestBytes:     cfg.PromptBytes(),
+		cooldowns:               newProviderCooldowns(),
+		usageCooldown:           cfg.UsageCooldown(),
 	}
 	if cfg.ProviderBudgetURL != nil {
 		client.budgetURL = cfg.ProviderBudgetURL.String()
@@ -576,15 +585,28 @@ func (client *Client) complete(
 			return "", errors.Join(append(failures, parentErr)...)
 		}
 
-		_, model, budget, attemptErr := client.attemptCompletion(
-			ctx,
-			target,
-			prompt,
-			instructions,
-			schemaName,
-			schema,
-			accept,
+		var (
+			model      string
+			budget     budgetSnapshot
+			attemptErr error
 		)
+
+		cooldown, cooling := client.cooldowns.active(index, client.now())
+		if cooling {
+			attemptErr = &providerCooldownError{providerID: target.id, cooldown: cooldown}
+		} else {
+			_, model, budget, attemptErr = client.attemptCompletion(
+				ctx,
+				target,
+				prompt,
+				instructions,
+				schemaName,
+				schema,
+				accept,
+			)
+			client.cooldowns.observe(index, attemptErr, client.now(), client.usageCooldown)
+		}
+
 		if attemptErr == nil {
 			client.recordProviderAttempt(ctx, target, budget, nil, false)
 			return model, nil

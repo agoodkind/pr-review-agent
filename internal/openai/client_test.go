@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/domain"
@@ -587,6 +588,15 @@ func TestProviderErrorClassifiesUsageExhaustion(t *testing.T) {
 				Type:       "invalid_request_error",
 				Code:       "upstream_failed",
 				Message:    "upstream call failed: usage credits are exhausted",
+			},
+			want: true,
+		},
+		{
+			name: "openrouter daily free model cap",
+			providerError: openai.ProviderError{
+				StatusCode: 429,
+				Code:       "429",
+				Message:    "Rate limit exceeded: free-models-per-day-high-balance.",
 			},
 			want: true,
 		},
@@ -1285,7 +1295,7 @@ func TestFallbackAnswersWhenThePrimaryReportsExhaustedUsage(t *testing.T) {
 	}
 }
 
-func TestFallbackAnswersOpenAIQuotaFailureAndReturnsToPrimaryAfterRecovery(t *testing.T) {
+func TestFallbackSkipsExhaustedPrimaryUntilCooldownEnds(t *testing.T) {
 	fixture := newFallbackTestClient(t, true)
 	fixture.primary.statusSequence = []int{http.StatusTooManyRequests}
 	fixture.primary.errorPayload = map[string]any{
@@ -1310,6 +1320,22 @@ func TestFallbackAnswersOpenAIQuotaFailureAndReturnsToPrimaryAfterRecovery(t *te
 
 	completion, err = fixture.client.Review(ctx, "prompt")
 	if err != nil {
+		t.Fatalf("cooldown Review: %v", err)
+	}
+
+	if completion.Model != testFallbackModel || fixture.primary.requestCount != 1 {
+		t.Fatalf(
+			"cooldown model = %q with %d primary requests, want %q without a new primary request",
+			completion.Model,
+			fixture.primary.requestCount,
+			testFallbackModel,
+		)
+	}
+
+	fixture.clock.advance(config.DefaultProviderUsageCooldown)
+
+	completion, err = fixture.client.Review(ctx, "prompt")
+	if err != nil {
 		t.Fatalf("recovered Review: %v", err)
 	}
 
@@ -1317,18 +1343,60 @@ func TestFallbackAnswersOpenAIQuotaFailureAndReturnsToPrimaryAfterRecovery(t *te
 		t.Fatalf("recovered model = %q, want %q", completion.Model, testPrimaryModel)
 	}
 
-	if fixture.primary.requestCount != 2 || fixture.fallback.requestCount != 1 {
+	if fixture.primary.requestCount != 2 || fixture.fallback.requestCount != 2 {
 		t.Fatalf(
-			"requests = primary %d, fallback %d, want 2 and 1",
+			"requests = primary %d, fallback %d, want 2 and 2",
 			fixture.primary.requestCount,
 			fixture.fallback.requestCount,
 		)
 	}
 
-	if recorder.Summary().Requests != 3 {
+	if recorder.Summary().Requests != 4 {
 		t.Fatalf(
-			"recorded requests = %d, want 3 including the quota refusal",
+			"recorded requests = %d, want 4 including the quota refusal",
 			recorder.Summary().Requests,
+		)
+	}
+}
+
+func TestFallbackSkipsExhaustedPrimaryForStatedRetryDelay(t *testing.T) {
+	const statedDelay = 10 * time.Minute
+
+	fixture := newFallbackTestClient(t, false)
+	fixture.primary.statusSequence = []int{http.StatusTooManyRequests}
+	fixture.primary.errorPayload = map[string]any{
+		"message": "You exceeded your current quota. Please retry in 10m0s.",
+		"type":    "insufficient_quota",
+		"code":    "insufficient_quota",
+	}
+
+	if _, err := fixture.client.Review(context.Background(), "prompt"); err != nil {
+		t.Fatalf("quota Review: %v", err)
+	}
+
+	fixture.clock.advance(statedDelay - time.Second)
+
+	if _, err := fixture.client.Review(context.Background(), "prompt"); err != nil {
+		t.Fatalf("cooldown Review: %v", err)
+	}
+
+	if fixture.primary.requestCount != 1 {
+		t.Fatalf("primary request count = %d before the stated delay, want 1", fixture.primary.requestCount)
+	}
+
+	fixture.clock.advance(time.Second)
+
+	completion, err := fixture.client.Review(context.Background(), "prompt")
+	if err != nil {
+		t.Fatalf("recovered Review: %v", err)
+	}
+
+	if completion.Model != testPrimaryModel || fixture.primary.requestCount != 2 {
+		t.Fatalf(
+			"recovered model = %q with %d primary requests, want %q and 2",
+			completion.Model,
+			fixture.primary.requestCount,
+			testPrimaryModel,
 		)
 	}
 }
@@ -1736,6 +1804,23 @@ type fallbackFixture struct {
 	client   *openai.Client
 	primary  *testServerState
 	fallback *testServerState
+	clock    *manualClock
+}
+
+type manualClock struct {
+	current time.Time
+}
+
+func newManualClock() *manualClock {
+	return &manualClock{current: time.Date(2026, time.December, 7, 6, 0, 0, 0, time.UTC)}
+}
+
+func (manual *manualClock) now() time.Time {
+	return manual.current
+}
+
+func (manual *manualClock) advance(duration time.Duration) {
+	manual.current = manual.current.Add(duration)
 }
 
 func newFallbackTestClient(t *testing.T, withAccessHeaders bool) *fallbackFixture {
@@ -1767,10 +1852,13 @@ func newFallbackTestClient(t *testing.T, withAccessHeaders bool) *fallbackFixtur
 		cfg.FallbackCFAccessClientSecret = testCFClientSecretValue() // gitleaks:allow
 	}
 
+	manual := newManualClock()
+
 	return &fallbackFixture{
-		client:   openai.NewClient(cfg, primaryServer.Client()),
+		client:   openai.NewClientAt(cfg, primaryServer.Client(), manual.now),
 		primary:  primaryState,
 		fallback: fallbackState,
+		clock:    manual,
 	}
 }
 

@@ -8,17 +8,9 @@ import (
 	"strings"
 )
 
-// usageExceededPhrases are the provider wordings that report exhausted usage.
-// The gateway returns every upstream failure as HTTP 400 and writes the real
-// upstream status and body into the message. UsageExceeded reads exhausted
-// quota from that message. A bare upstream 429 is deliberately absent because
-// the gateway also returns it for plain throttling.
-//
-// UsageExceeded compares these phrases against text that normalizeUsageText
-// lowercased and rewrote with spaces in place of underscores. The phrase
-// "credit balance" matches the code credit_balance_exhausted and the sentence
-// form alike.
+// Exclude a bare upstream 429 because the gateway also returns it for throttling
 var usageExceededPhrases = []string{
+	"per day",
 	"insufficient quota",
 	"usage limit",
 	"usage not included",
@@ -32,12 +24,10 @@ var usageExceededPhrases = []string{
 	"upstream status 402",
 }
 
-// normalizeUsageText lowercases provider text and replaces underscores with
-// spaces. Providers write one condition either as a code, such as
-// credit_balance_exhausted, or as a sentence, such as "credit balance
-// exhausted".
+var usageTextSeparators = strings.NewReplacer("_", " ", "-", " ")
+
 func normalizeUsageText(text string) string {
-	return strings.ReplaceAll(strings.ToLower(text), "_", " ")
+	return usageTextSeparators.Replace(strings.ToLower(text))
 }
 
 // StreamError reports that a completion stream ended before the model finished
