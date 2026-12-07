@@ -26,6 +26,12 @@ import (
 	"goodkind.io/pr-review-agent/internal/testgit"
 )
 
+const (
+	inspectionFinalInstruction     = "No further supporting evidence is available for this chunk."
+	inspectionBudgetScenario       = "evidence_budget"
+	inspectionPromptBudgetScenario = "prompt_budget"
+)
+
 const inspectionActivationSource = "#!/usr/bin/env bash\nset -euo pipefail\nsysctl --load=/etc/sysctl.d/forwarding.conf\nnetworkctl reload\n"
 
 type inspectionServiceCapture struct {
@@ -38,6 +44,7 @@ type inspectionServiceCapture struct {
 	beforeContinuation func()
 	snapshotDirectory  string
 	repeatInspections  bool
+	inspections        []review.InspectionRequest
 }
 
 func TestServiceInspectionLoadsUnchangedSourceWithoutAddingFindingAnchors(t *testing.T) {
@@ -165,17 +172,12 @@ func TestServiceInspectionContinuesWithCachedMissingSource(t *testing.T) {
 func TestServiceInspectionCountsCachedMissingRequestsAgainstTheLimit(t *testing.T) {
 	fixture, job, capture := newInspectionServiceFixture(t, "missing")
 	capture.repeatInspections = true
-	_ = fixture.run(t.Context(), job)
+	if err := fixture.run(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
 	assertInspectionSnapshotRemoved(t, capture)
-
-	if fixture.state.lastUpdateCheckRun["conclusion"] == "success" {
-		t.Fatal("Repeated cached inspections must stop at the request limit.")
-	}
-
-	state := decodedSummaryState(t, fixture)
-	if state.LastReviewed == job.Head || len(state.Pending) == 0 {
-		t.Fatal("An inspection limit failure must preserve pending source work.")
-	}
+	assertInspectionReviewCompleted(t, fixture, job)
 
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
@@ -188,6 +190,123 @@ func TestServiceInspectionCountsCachedMissingRequestsAgainstTheLimit(t *testing.
 				"- Model requests: %d",
 			maximumRequests,
 			len(capture.reviewRequests),
+		)
+	}
+
+	if last := capture.reviewRequests[len(capture.reviewRequests)-1]; !strings.Contains(
+		last,
+		inspectionFinalInstruction,
+	) ||
+		strings.Count(last, "not_found") != 1 {
+		t.Fatal("The final request did not ask the model to finish with the cached evidence.")
+	}
+}
+
+func TestServiceInspectionContinuesWithinEvidenceByteBudget(t *testing.T) {
+	fixture, job, capture := newInspectionServiceFixture(t, inspectionBudgetScenario)
+	capture.inspections = []review.InspectionRequest{
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			EndLine:   4001,
+			Reason:    "Read the first section.",
+		},
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			StartLine: 1,
+			EndLine:   4001,
+			Reason:    "Read the same section by line.",
+		},
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			StartLine: 4002,
+			Reason:    "Read the second section.",
+		},
+	}
+
+	if err := fixture.run(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
+	assertInspectionReviewCompleted(t, fixture, job)
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+
+	if len(capture.reviewRequests) != 2 {
+		t.Fatalf(
+			"Expected an initial request and one final request, got %d.",
+			len(capture.reviewRequests),
+		)
+	}
+
+	last := capture.reviewRequests[1]
+	if !strings.Contains(last, inspectionFinalInstruction) ||
+		strings.Count(last, "First section marker") != 1 ||
+		strings.Count(last, "first section content") != 4000 ||
+		strings.Contains(last, "Second section marker") {
+		t.Fatal(
+			"The final request did not retain the fitting evidence once and omit the excess evidence.",
+		)
+	}
+}
+
+func TestServiceInspectionContinuesWhenEvidenceExceedsProviderRequestSize(t *testing.T) {
+	fixture, job, capture := newInspectionServiceFixture(t, inspectionPromptBudgetScenario)
+	capture.inspections = []review.InspectionRequest{
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			EndLine:   4001,
+			Reason:    "Read the first section.",
+		},
+	}
+
+	if err := fixture.run(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
+	assertInspectionReviewCompleted(t, fixture, job)
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+
+	if len(capture.reviewRequests) != 2 ||
+		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) ||
+		strings.Contains(capture.reviewRequests[1], "First section marker") {
+		t.Fatal("The final request did not omit evidence that exceeded the provider request limit.")
+	}
+}
+
+func TestServiceInspectionContinuesAfterAnEvidenceReadFails(t *testing.T) {
+	fixture, job, capture := newInspectionServiceFixture(t, "complete")
+	capture.inspections = []review.InspectionRequest{
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			Reason:    "Read the activation script.",
+		},
+		{
+			Operation: review.InspectionReadFile,
+			Target:    inspectionGitActivationPath,
+			Query:     "missing literal",
+			Reason:    "Find the requested command.",
+		},
+	}
+
+	if err := fixture.run(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
+	assertInspectionReviewCompleted(t, fixture, job)
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+
+	if len(capture.reviewRequests) != 2 ||
+		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) ||
+		!strings.Contains(capture.reviewRequests[1], "sysctl --load") {
+		t.Fatal(
+			"The failed read did not leave the earlier evidence available for the final request.",
 		)
 	}
 }
@@ -218,24 +337,33 @@ func TestServiceInspectionCancelsPublicationAfterTheHeadChanges(t *testing.T) {
 	}
 }
 
-func TestServiceInspectionSetupFailureSkipsModelReview(t *testing.T) {
+func TestServiceInspectionContinuesWhenTheSourceIsUnavailable(t *testing.T) {
 	fixture, job, capture := newInspectionServiceFixture(t, "unavailable")
-	_ = fixture.run(t.Context(), job)
+	if err := fixture.run(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+
 	assertInspectionSnapshotRemoved(t, capture)
+	assertInspectionReviewCompleted(t, fixture, job)
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 
-	if len(capture.reviewRequests) != 0 {
-		t.Fatal("The service requested model review after inspection setup failed.")
+	if len(capture.reviewRequests) != 2 ||
+		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) {
+		t.Fatal("The service did not ask the model to finish after the source became unavailable.")
 	}
+}
 
-	if fixture.state.lastUpdateCheckRun["conclusion"] == "success" {
-		t.Fatal("Inspection setup failure satisfied the review check.")
+func assertInspectionReviewCompleted(t *testing.T, fixture *serviceFixture, job domain.ReviewJob) {
+	t.Helper()
+
+	if fixture.state.lastUpdateCheckRun["conclusion"] != "success" {
+		t.Fatal("The completed inspection review did not satisfy the review check.")
 	}
 
 	state := decodedSummaryState(t, fixture)
-	if state.LastReviewed == job.Head || len(state.Pending) == 0 {
-		t.Fatal("Inspection setup failure completed unread source work.")
+	if state.LastReviewed != job.Head || len(state.Pending) != 0 {
+		t.Fatal("The completed inspection review did not save the reviewed source checkpoint.")
 	}
 }
 
@@ -389,6 +517,11 @@ func newInspectionServiceFixture(
 		serviceGitHub = struct{ review.GitHub }{GitHub: github}
 	}
 
+	maximumPromptBytes := config.MaximumPromptBytes
+	if scenario == inspectionPromptBudgetScenario {
+		maximumPromptBytes = 110_000
+	}
+
 	fixture.service = review.NewService(
 		serviceGitHub,
 		diff.NewCollector(github),
@@ -404,7 +537,7 @@ func newInspectionServiceFixture(
 		testClock(8*time.Second),
 		logger,
 		1,
-		config.MaximumPromptBytes,
+		maximumPromptBytes,
 		policy,
 	)
 	job := fixture.job()
@@ -520,6 +653,10 @@ func inspectionServiceProvider(
 					unsupported.EndLine = 3
 					unsupported.Evidence = "sysctl --load=/etc/sysctl.d/forwarding.conf"
 					result.Findings = append(result.Findings, unsupported)
+				}
+
+				if iteration == 1 && capture.inspections != nil {
+					inspections = capture.inspections
 				}
 
 				content, err = json.Marshal(

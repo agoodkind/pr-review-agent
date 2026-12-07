@@ -414,13 +414,15 @@ func reviewChunkObserved(
 	logger := gklog.L(ctx)
 	nothing := chunkAnalysis{Results: nil, Unreadable: nil}
 	required := strings.Join(requiredSupport, "")
+	inspection, _ := ctx.Value(inspectionPromptKey{}).(inspectionPrompt)
+	support := required + inspection.text
 
 	bounded, err := BoundModelReviewChunksWithContext(
 		model,
 		[]diff.Chunk{chunk},
 		files,
 		minimumImportance,
-		required,
+		support,
 		disputes,
 		policy,
 		maximumBytes,
@@ -454,7 +456,7 @@ func reviewChunkObserved(
 		model,
 		chunk,
 		minimumImportance,
-		required,
+		support,
 		disputes,
 		policy,
 		maximumBytes,

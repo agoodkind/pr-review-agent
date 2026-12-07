@@ -5,7 +5,7 @@ The service reviews changed repository content, pull request titles and descript
 
 Each review reads repository content from a temporary snapshot of the exact reviewed commit. The service downloads each required revision once and searches its local files. It deletes the snapshots when the review ends.
 
-During content review, the model can request repository reference searches, supporting files at the reviewed commit, and public documentation or dependency source. The service returns bounded, untrusted evidence and continues the review. The usage report includes each continuation. Supporting files do not create finding targets. A failed required inspection preserves earlier findings and leaves the chunk pending.
+During content review, the model can request repository reference searches, supporting files at the reviewed commit, and public documentation or dependency source. The service returns bounded, untrusted evidence and continues the review. If an inspection fails or exhausts its budget, the service asks the model to finish with the evidence it has. The usage report includes each continuation. Supporting files do not create finding targets.
 
 ## Review lifecycle
 

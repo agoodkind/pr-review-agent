@@ -104,6 +104,14 @@ func inspectionServiceRepository(t *testing.T, scenario string) (string, string,
 		delete(files, inspectionGitActivationPath)
 	}
 
+	if scenario == inspectionBudgetScenario || scenario == inspectionPromptBudgetScenario {
+		files[inspectionGitActivationPath] = "First section marker\n" + strings.Repeat(
+			"first section content\n",
+			4000,
+		) +
+			"Second section marker\n" + strings.Repeat("second section content\n", 2000)
+	}
+
 	base := testgit.Commit(t, directory, "Create host network source", files, nil)
 	files[inspectionGitNetworkPath] = strings.Replace(before, "vmbr1", "uplink", 1)
 	head := testgit.Commit(t, directory, "Rename the upstream bridge", files, nil)

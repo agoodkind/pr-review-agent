@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"goodkind.io/gklog"
@@ -12,15 +13,35 @@ import (
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
-type inspectionContextKey struct{}
+var (
+	errInspectionUnavailable = errors.New(
+		"supporting evidence inspection is unavailable for this review",
+	)
+	errInspectionRequestLimit = errors.New(
+		"supporting evidence exceeds the inspection request limit",
+	)
+	errInspectionByteLimit   = errors.New("supporting evidence exceeds the inspection byte limit")
+	errInspectionReasonLimit = errors.New(
+		"inspection reason exceeds the configured assessment limit",
+	)
+)
+
+type (
+	inspectionContextKey struct{}
+	inspectionPromptKey  struct{}
+)
+
+type inspectionPrompt struct {
+	text  string
+	final bool
+}
 
 type inspectionState struct {
 	inspector Inspector
 	requests  int
 	bytes     int
 	completed map[InspectionRequest]struct{}
-	evidence  strings.Builder
-	support   string
+	evidence  []string
 }
 
 func withInspection(
@@ -37,7 +58,7 @@ func withInspection(
 
 	source, available := github.(InspectionSource)
 	if !available {
-		return ctx, errors.New("this review cannot retrieve required supporting evidence")
+		return ctx, nil
 	}
 
 	inspector, err := NewInspector(
@@ -62,68 +83,107 @@ func withInspection(
 	return context.WithValue(ctx, inspectionContextKey{}, state), nil
 }
 
-func inspectReviewEvidence(
+func (state *inspectionState) collect(
 	ctx context.Context,
 	requests []InspectionRequest,
-	required string,
 	policy reviewrules.Policy,
-) (string, error) {
-	state, available := ctx.Value(inspectionContextKey{}).(*inspectionState)
-	if !available {
-		return "", errors.New("required evidence inspection is unavailable for this review")
+) error {
+	if state == nil {
+		return errInspectionUnavailable
 	}
 
-	if len(requests) > policy.Limits().InspectionRequests-state.requests {
-		return "", errors.New("required evidence exceeds the configured inspection request limit")
-	}
+	logger := gklog.L(ctx)
+	limits := policy.Limits()
 
 	for _, request := range requests {
+		if state.requests >= limits.InspectionRequests {
+			return errInspectionRequestLimit
+		}
+
 		if err := request.Validate(); err != nil {
-			return "", err
+			return err
 		}
 
 		if len(request.Reason) > policy.FileAssessmentMaximumReasonBytes() {
-			return "", errors.New("inspection reason exceeds the configured assessment limit")
+			return errInspectionReasonLimit
 		}
-	}
 
-	for _, request := range requests {
 		state.requests++
 		key := request
-
 		key.Reason = ""
+
 		if _, cached := state.completed[key]; cached {
 			continue
 		}
 
 		result, err := state.inspector.Inspect(ctx, request)
 		if err != nil {
-			logger := gklog.L(ctx)
 			logger.WarnContext(
 				ctx,
-				"Required evidence inspection failed",
+				"Inspect supporting evidence failed",
 				"operation",
 				request.Operation,
 				"err",
 				err,
 			)
 
-			return "", fmt.Errorf("required evidence inspection failed: %w", err)
-		}
-
-		if len(result) > policy.Limits().InspectionBytes-state.bytes {
-			return "", errors.New("required evidence exceeds the configured inspection byte limit")
+			return fmt.Errorf("inspect supporting evidence: %w", err)
 		}
 
 		state.completed[key] = struct{}{}
-		state.bytes += len(result)
-		state.evidence.WriteString(result)
-		state.evidence.WriteByte('\n')
-		gklog.L(ctx).InfoContext(
+
+		if slices.Contains(state.evidence, result) {
+			continue
+		}
+
+		resultBytes := len(result)
+		if len(state.evidence) > 0 {
+			resultBytes++
+		}
+
+		if resultBytes > limits.InspectionBytes-state.bytes {
+			return errInspectionByteLimit
+		}
+
+		state.bytes += resultBytes
+		state.evidence = append(state.evidence, result)
+	}
+
+	return nil
+}
+
+func (attempt *chunkReviewAttempt) prepareInspectionPrompt(
+	ctx context.Context,
+	requests []InspectionRequest,
+) (inspectionPrompt, error) {
+	var prompt inspectionPrompt
+
+	state, _ := ctx.Value(inspectionContextKey{}).(*inspectionState)
+	inspectionErr := state.collect(ctx, requests, attempt.policy)
+	logger := gklog.L(ctx)
+	if err := ctx.Err(); err != nil {
+		logger.WarnContext(ctx, "Supporting evidence inspection was interrupted", "err", err)
+
+		return prompt, fmt.Errorf("finish supporting evidence inspection: %w", err)
+	}
+
+	if inspectionErr != nil {
+		logger.WarnContext(ctx, "Supporting evidence inspection ended", "err", inspectionErr)
+	}
+
+	var (
+		data     reviewrules.PromptData
+		evidence []string
+	)
+
+	limits := attempt.policy.Limits()
+	if state != nil {
+		evidence = state.evidence
+		data.Total = limits.InspectionRequests - state.requests
+		data.ContentBytes = limits.InspectionBytes - state.bytes
+		logger.InfoContext(
 			ctx,
 			"Review supporting evidence inspected",
-			"operation",
-			request.Operation,
 			"inspection_requests",
 			state.requests,
 			"evidence_bytes",
@@ -131,19 +191,47 @@ func inspectReviewEvidence(
 		)
 	}
 
-	var data reviewrules.PromptData
+	prompt.final = inspectionErr != nil || data.Total == 0 || data.ContentBytes == 0
 
-	data.Total = policy.Limits().InspectionRequests - state.requests
-	data.ContentBytes = policy.Limits().InspectionBytes - state.bytes
-	data.Input = policy.WrapUntrusted(policy.EscapeUntrusted(state.evidence.String()))
+	for {
+		if prompt.final {
+			data.Total = 0
+			data.ContentBytes = 0
+		}
 
-	support, err := renderPrompt(policy, "inspection.input", data)
-	if err != nil {
-		return "", err
+		data.Input = attempt.policy.WrapUntrusted(
+			attempt.policy.EscapeUntrusted(strings.Join(evidence, "\n")),
+		)
+
+		text, err := renderPrompt(attempt.policy, "inspection.input", data)
+		if err != nil {
+			return prompt, err
+		}
+
+		_, err = BuildModelReviewPrompt(
+			attempt.model,
+			attempt.chunk,
+			attempt.minimumImportance,
+			attempt.required+text,
+			attempt.disputes,
+			attempt.policy,
+			attempt.maximumBytes,
+		)
+		if err == nil {
+			prompt.text = text
+
+			return prompt, nil
+		}
+
+		if _, oversized := errors.AsType[*diff.PromptSizeError](err); !oversized ||
+			len(evidence) == 0 {
+			return prompt, err
+		}
+
+		if prompt.final {
+			evidence = evidence[:len(evidence)-1]
+		}
+
+		prompt.final = true
 	}
-
-	required = strings.TrimSuffix(required, state.support)
-	state.support = support
-
-	return required + support, nil
 }

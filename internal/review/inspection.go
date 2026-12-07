@@ -472,7 +472,7 @@ func inspectionExcerpt(
 
 	returnedEnd := max(0, startLine-1)
 	for index := startLine; index > 0 && index <= endLine; index++ {
-		line := fmt.Sprintf("%d: %s\n", index, lines[index-1])
+		line := lines[index-1] + "\n"
 
 		metadata := inspectionMetadata(
 			provenance,

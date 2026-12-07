@@ -216,7 +216,7 @@ func TestInspectorVerifiesRepositoryEvidenceAtTheReviewedGitHead(t *testing.T) {
 		},
 	)
 	if err != nil || !strings.Contains(result, "Head: "+head) ||
-		!strings.Contains(result, "2: activate_bridge") ||
+		!strings.Contains(result, "Content:\nactivate_bridge\n") ||
 		!strings.Contains(result, "Lines: 2-3 of 3") ||
 		strings.Contains(result, "uncommitted source") {
 		t.Fatalf(
