@@ -125,7 +125,7 @@
   "limits": {
     "summary_sentences": 2,
     "inspection_requests": 6,
-    "inspection_bytes": 12000
+    "inspection_bytes": 120000
   },
   "provider_details": [
     "provider",
