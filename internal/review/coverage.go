@@ -455,6 +455,22 @@ func (service *Service) decideUnreadableHunks(ctx context.Context, pass *chunkPa
 			continue
 		}
 
+		if file := files[path]; file.Gap == diff.CoverageGapOversized {
+			assessment, err := UnresolvedFileAssessment(file, service.reviewPolicy)
+			if err != nil {
+				return err
+			}
+
+			assessment.Reason, err = renderOutputText(fileGapReason(file.Gap))
+			if err != nil {
+				return err
+			}
+
+			fileDecisions = append(fileDecisions, assessment)
+
+			continue
+		}
+
 		callCtx, cancel := modelRequestContext(ctx, service.model, pass.settings.chunkTimeout)
 		completion, err := AssessFileContent(
 			callCtx,
@@ -830,6 +846,10 @@ func fileGapReason(gap diff.CoverageGap) string {
 		return patchUnreadableReason
 	case diff.CoverageGapContentMissing:
 		return contentMissingReason
+	case diff.CoverageGapDeferredOversized:
+		return "output.oversized-metadata-pending"
+	case diff.CoverageGapOversized:
+		return "output.oversized-comparison-gap"
 	case diff.CoverageGapNone, diff.CoverageGapContentUnavailable:
 		return ""
 	default:
@@ -869,7 +889,8 @@ func (service *Service) concludeStructurallyIncomplete(
 	statuses := failureState.statuses
 
 	disposition := domain.AssessmentDeclined
-	if failureState.cause != nil {
+	if failureState.cause != nil ||
+		(len(state.Pending) > 0 && len(pass.work.oversizedReviewPaths()) > 0) {
 		disposition = domain.AssessmentIncomplete
 	}
 

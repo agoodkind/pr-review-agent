@@ -50,6 +50,7 @@ type PullRequestCommit struct {
 type ChangedFile struct {
 	Path         string
 	PreviousPath string
+	Oversized    *OversizedChange
 	Status       string
 	Patch        string
 	PatchPresent bool

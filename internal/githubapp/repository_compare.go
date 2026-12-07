@@ -20,6 +20,7 @@ const (
 	repositoryPatchBaseLabel = "base"
 	repositoryPatchHeadLabel = "head"
 	repositoryBinaryPatch    = "Binary files base and head differ\n"
+	repositoryBinaryStatus   = "binary"
 )
 
 func (client *Client) compareRepositoryCommits(
@@ -99,19 +100,33 @@ func (client *Client) compareRepositoryCommits(
 		return Comparison{}, repositoryAccessError("compareRepositoryCommits", err)
 	}
 
+	return collectRepositoryChanges(ctx, domain.HeadSHA(mergeBase.Hash.String()), head, changes)
+}
+
+func collectRepositoryChanges(
+	ctx context.Context,
+	base domain.HeadSHA,
+	head domain.HeadSHA,
+	changes object.Changes,
+) (Comparison, error) {
 	comparison := Comparison{
-		MergeBase: domain.HeadSHA(mergeBase.Hash.String()),
+		MergeBase: base,
 		Files:     make([]ChangedFile, 0, len(changes)),
 	}
 	for _, change := range changes {
-		err = ctx.Err()
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return Comparison{}, repositoryAccessError("compareRepositoryCommits", err)
 		}
 
 		file, err := localChangedFile(change)
 		if err != nil {
 			return Comparison{}, repositoryAccessError("compareRepositoryCommits", err)
+		}
+
+		if file.Oversized != nil {
+			file.Oversized.Base = comparison.MergeBase
+			file.Oversized.Head = head
+			file.Oversized.PreviousPath = file.PreviousPath
 		}
 
 		comparison.Files = append(comparison.Files, file)
@@ -235,6 +250,7 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 		PatchPresent:      true,
 		ChangeCountsKnown: true,
 		PreviousPath:      "",
+		Oversized:         nil,
 		Patch:             "",
 		Additions:         0,
 		Deletions:         0,
@@ -253,6 +269,13 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 		return ChangedFile{}, repositoryAccessError("localChangedFile", err)
 	}
 
+	oversized, err := describeOversizedChange(change)
+	if err != nil {
+		return ChangedFile{}, repositoryAccessError("describe oversized change", err)
+	}
+
+	file.Oversized = oversized
+
 	for _, entry := range []object.ChangeEntry{change.From, change.To} {
 		binary, probeError := localChangeIsBinary(entry)
 		if probeError != nil {
@@ -260,10 +283,17 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 		}
 
 		if binary {
-			file.Status, file.Patch = "binary", repositoryBinaryPatch
+			file.Status, file.Patch = repositoryBinaryStatus, repositoryBinaryPatch
 
 			return file, nil
 		}
+	}
+
+	if oversized != nil {
+		file.PatchPresent = false
+		file.ChangeCountsKnown = false
+
+		return file, nil
 	}
 
 	previous, err := localChangeContent(change.From)
@@ -280,22 +310,34 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 
 	currentIsText := utf8.ValidString(current) && !strings.ContainsRune(current, '\x00')
 	if !previousIsText || !currentIsText {
-		file.Status, file.Patch = "binary", repositoryBinaryPatch
+		file.Status, file.Patch = repositoryBinaryStatus, repositoryBinaryPatch
 
 		return file, nil
 	}
 
+	return renderRepositoryPatch(file, previous, udiff.Lines(previous, current))
+}
+
+func renderRepositoryPatch(
+	file ChangedFile,
+	previous string,
+	edits []udiff.Edit,
+) (ChangedFile, error) {
 	patch, err := udiff.ToUnified(
 		repositoryPatchBaseLabel,
 		repositoryPatchHeadLabel,
 		previous,
-		udiff.Lines(previous, current),
+		edits,
 		udiff.DefaultContextLines,
 	)
 	if err != nil {
 		return ChangedFile{}, repositoryAccessError("localChangedFile", err)
 	}
 
+	return summarizeRepositoryPatch(file, patch), nil
+}
+
+func summarizeRepositoryPatch(file ChangedFile, patch string) ChangedFile {
 	file.Patch = patch
 	inHunk := false
 
@@ -319,7 +361,7 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 		}
 	}
 
-	return file, nil
+	return file
 }
 
 func localChangeContent(entry object.ChangeEntry) (string, error) {

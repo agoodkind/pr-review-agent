@@ -41,10 +41,11 @@ type repositorySnapshotResult struct {
 }
 
 type repositorySnapshot struct {
-	root     *os.Root
-	files    []string
-	metadata map[string]string
-	gitlinks map[string]FileContent
+	root      *os.Root
+	files     []string
+	metadata  map[string]string
+	gitlinks  map[string]FileContent
+	oversized map[string]struct{}
 }
 
 // OpenRepositorySnapshot registers private, lazy snapshots for one repository review.
@@ -235,6 +236,10 @@ func (scope *repositorySnapshotScope) read(
 
 	if content, ok := snapshot.gitlinks[filePath]; ok {
 		return content, nil
+	}
+
+	if _, oversized := snapshot.oversized[filePath]; oversized {
+		return FileContent{}, errRepositoryContentLimit
 	}
 
 	if _, exists := slices.BinarySearch(snapshot.files, filePath); !exists {

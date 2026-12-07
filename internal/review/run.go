@@ -387,7 +387,7 @@ func (service *Service) reviewDelta(
 		unread:     work.unread,
 		state:      state,
 	}
-	reviewChunks := work.chunks
+	reviewChunks := pass.oversizedReviewBatch(work.chunks)
 	fatal := service.reviewChunksConcurrently(ctx, job, head, reviewChunks, pass, tracker)
 	// A panic ends the run rather than leaving a chunk pending: it is a defect
 	// here, not a provider having a bad minute, and the next push would hit it

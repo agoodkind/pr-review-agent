@@ -21,6 +21,8 @@ A title or description edit requires reassessment when it changes the saved revi
 
 The service checks the configured file limit before sending model requests. It assesses every changed file before calculating review chunks. Configured exclusions omit generated artifact contents while retaining related source and manifest review. A remaining delta that exceeds its configured limit receives a specific size notice and an `action_required` check. The last reviewed commit does not advance until assessment completes.
 
+The model assesses an oversized file from Git metadata and can request a bounded preview. The service reads the full blobs only when the file still needs review. It uses the configured request size for each chunk and saves progress when a later reassessment needs to finish the review.
+
 Each model request has a separate timeout. The service publishes a chunk's findings before checkpointing that chunk. Interrupted reviews resume pending chunks. A temporary model or publication failure preserves pending work. GitHub's permanent refusal of an inline comment is recorded in the summary without repeatedly posting the refused comment.
 
 Automatic reassessment queues failed reviews, unread chunks, and failed discussion refreshes. The queue persists one record per pull request across container restarts. Each retry reads the current head and metadata before checking that the pull request remains open, unmerged, and ready for review. The retry resumes completed chunk checkpoints without forcing another full review.

@@ -30,6 +30,10 @@ const (
 	CoverageGapBinary          CoverageGap = "binary"
 	CoverageGapPatchAbsent     CoverageGap = "patch_absent"
 	CoverageGapPatchUnreadable CoverageGap = "patch_unreadable"
+	// CoverageGapDeferredOversized awaits metadata assessment before a full read.
+	CoverageGapDeferredOversized CoverageGap = "oversized_deferred"
+	// CoverageGapOversized identifies a file the bounded comparison cannot read.
+	CoverageGapOversized CoverageGap = "oversized"
 	// CoverageGapContentMissing is a file GitHub answered about and refused: it
 	// is not there at this commit, or it may not be served. Every later run asks
 	// the same question and gets the same answer.
@@ -48,9 +52,10 @@ func (gap CoverageGap) Recurs() bool {
 	case CoverageGapBinary,
 		CoverageGapPatchAbsent,
 		CoverageGapPatchUnreadable,
+		CoverageGapOversized,
 		CoverageGapContentMissing:
 		return true
-	case CoverageGapNone, CoverageGapContentUnavailable:
+	case CoverageGapNone, CoverageGapContentUnavailable, CoverageGapDeferredOversized:
 		return false
 	default:
 		return false
@@ -85,6 +90,8 @@ type FileContext struct {
 	Status            string
 	Patch             string
 	CurrentContent    string
+	Oversized         *githubapp.OversizedChange
+	OversizedPreview  string
 	Attributes        map[string]string
 	ChangedRightLines map[int]struct{}
 	ChangedRightHunks map[int]int
@@ -542,6 +549,8 @@ func collectFile(
 		Status:            changedFile.Status,
 		Patch:             changedFile.Patch,
 		CurrentContent:    "",
+		Oversized:         changedFile.Oversized,
+		OversizedPreview:  "",
 		Attributes:        nil,
 		ChangedRightLines: map[int]struct{}{},
 		ChangedRightHunks: map[int]int{},
@@ -552,6 +561,12 @@ func collectFile(
 
 	if fileLooksBinary(changedFile.Status, changedFile.Patch) {
 		fileContext.markGap(CoverageGapBinary)
+		return fileContext, nil
+	}
+
+	if fileContext.Oversized != nil {
+		fileContext.markGap(CoverageGapDeferredOversized)
+
 		return fileContext, nil
 	}
 

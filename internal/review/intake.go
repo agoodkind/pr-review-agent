@@ -104,6 +104,7 @@ func (service *Service) prepareAdmissionPlan(
 
 	contentInput, assessments, assessmentModels, assessmentRequests, err := service.classifyInput(
 		ctx,
+		job.PullRequestRef,
 		admitted.input,
 		admitted.deterministic,
 		admitted.unresolvedFiles,
@@ -119,6 +120,14 @@ func (service *Service) prepareAdmissionPlan(
 			err,
 		)
 	}
+
+	service.resolveOversizedFiles(
+		ctx,
+		job.PullRequestRef,
+		contentInput.Files,
+		admitted.input.Files,
+		assessments,
+	)
 
 	work := deltaWork{
 		AssessmentRequests: assessmentRequests,
@@ -142,18 +151,24 @@ func (service *Service) prepareAdmissionPlan(
 		)
 	}
 
-	chunks, err := diff.ChunkInput(contentInput, settings.maximumPromptBytes)
-	if err != nil {
-		logger.ErrorContext(ctx, "chunk input", slog.String("err", err.Error()))
+	var chunks []diff.Chunk
 
-		return empty, true, service.failCheck(
-			ctx,
-			job,
-			checkRun.ID,
-			progress.summary(service.now()),
-			checkFailureDiff,
-			fmt.Errorf("chunk input: %w", err),
-		)
+	for _, input := range work.admissionInputs(contentInput) {
+		group, err := diff.ChunkInput(input, settings.maximumPromptBytes)
+		if err != nil {
+			logger.ErrorContext(ctx, "chunk input", slog.String("err", err.Error()))
+
+			return empty, true, service.failCheck(
+				ctx,
+				job,
+				checkRun.ID,
+				progress.summary(service.now()),
+				checkFailureDiff,
+				fmt.Errorf("chunk input: %w", err),
+			)
+		}
+
+		chunks = append(chunks, group...)
 	}
 
 	work.Chunks = chunks

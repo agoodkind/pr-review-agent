@@ -23,6 +23,12 @@ func PlanFileAssessments(
 	)
 
 	for _, file := range input.Files {
+		if file.Oversized != nil {
+			unresolved = append(unresolved, file)
+
+			continue
+		}
+
 		kind, reason, excluded := deterministicExclusion(file, policy)
 		if !excluded {
 			if !clearReviewableContent(file, policy) {

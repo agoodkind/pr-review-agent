@@ -4,6 +4,10 @@ import "strings"
 
 // ClassificationContent returns available source text for file classification.
 func (file *FileContext) ClassificationContent() string {
+	if file.Oversized != nil {
+		return file.OversizedPreview
+	}
+
 	if file.Status != "removed" {
 		return file.CurrentContent
 	}

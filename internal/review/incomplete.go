@@ -51,7 +51,8 @@ func (service *Service) concludeIncomplete(
 	body := rendered.capture(
 		RenderIncompleteBody(summary, pending, reason, commentDetail, statuses...),
 	)
-	title := rendered.capture(incompleteCheckTitle(pending, reason))
+	title, checkErr := pendingReviewTitle(pass, pending, reason, unread)
+	rendered.capture(title, checkErr)
 	checkDetail := rendered.capture(incompleteCheckDetail(unread, summary, detail))
 	if rendered.err != nil {
 		return errors.Join(cause, persistErr, rendered.err, dismissErr)
@@ -189,4 +190,22 @@ func incompleteCheckTitle(pending int, reason string) (string, error) {
 			),
 		),
 	)
+}
+
+func pendingReviewTitle(
+	pass *chunkPass,
+	pending int,
+	reason string,
+	unread []chunkFailure,
+) (string, error) {
+	if len(unread) > 0 || len(pass.work.oversizedReviewPaths()) == 0 {
+		return incompleteCheckTitle(pending, reason)
+	}
+
+	chunks, err := chunkCount(pending)
+	if err != nil {
+		return "", err
+	}
+
+	return renderOutputTemplate("output.oversized-batch-pending", reflect.ValueOf(chunks))
 }
