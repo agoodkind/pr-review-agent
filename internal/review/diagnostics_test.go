@@ -8,15 +8,14 @@ import (
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/marker"
-	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/review"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
 func TestFileAssessmentValidationReportsRawResult(t *testing.T) {
-	files := classificationGitSources(t, 168, reviewrules.ContentSource)
+	files := classificationGitSources(t, 1, reviewrules.ContentSource)
 	input := diff.ReviewInput{Files: files}
-	_, _, validationError := review.PlanFileAssessments(input, policytest.Load(t))
+	_, _, validationError := review.PlanFileAssessments(input, assessmentPolicyStorageLimit(t, 128))
 	if validationError == nil {
 		t.Fatal("The assessment record must exceed its configured byte limit.")
 	}

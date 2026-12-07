@@ -1,11 +1,16 @@
 package review
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -14,15 +19,25 @@ import (
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
-const fileAssessmentMarkerPrefix = "<!-- pr-review-agent:file-assessments:v1 "
+const (
+	fileAssessmentMarkerPrefix    = "<!-- pr-review-agent:file-assessments:v1 "
+	compressedAssessmentPrefix    = "<!-- pr-review-agent:file-assessments:v2 "
+	fileAssessmentMarkerEnd       = " -->"
+	maximumAssessmentDecodedBytes = 4 * 1024 * 1024
+)
 
 func assessmentPersistenceReason(
 	assessments []domain.FileAssessment,
 	policy reviewrules.Policy,
 ) (string, error) {
-	if len(assessments) == 0 ||
-		encodeFileAssessments(assessments, policy.FileAssessmentMaximumBytes()) != "" {
+	_, err := marshalFileAssessmentMarker(assessments, policy.FileAssessmentMaximumBytes())
+	if err == nil {
 		return "", nil
+	}
+
+	var failure *AssessmentValidationError
+	if !errors.As(err, &failure) || failure.Code != AssessmentPersistenceLimit {
+		return "", err
 	}
 
 	var data reviewrules.PromptData
@@ -141,22 +156,11 @@ func validateFileAssessmentsDetailed(
 		}
 	}
 
-	if len(completed) > 0 &&
-		encodeFileAssessments(completed, policy.FileAssessmentMaximumBytes()) == "" {
-		payload, err := json.Marshal(completed)
-		if err != nil {
-			return nil, false, assessmentValidationFailure(AssessmentContract, 0, 1)
-		}
-
-		size := len(fileAssessmentMarkerPrefix) + base64.RawURLEncoding.EncodedLen(
-			len(payload),
-		) + len(" -->")
-
-		return nil, false, assessmentValidationFailure(
-			AssessmentPersistenceLimit,
-			size,
-			policy.FileAssessmentMaximumBytes(),
-		)
+	if _, err := marshalFileAssessmentMarker(
+		completed,
+		policy.FileAssessmentMaximumBytes(),
+	); err != nil {
+		return nil, false, err
 	}
 
 	slices.SortFunc(
@@ -339,38 +343,92 @@ func (pass *chunkPass) seedFileAssessments(policy reviewrules.Policy) {
 	pass.mu.Unlock()
 }
 
-func encodeFileAssessments(assessments []domain.FileAssessment, maximumBytes ...int) string {
-	if len(assessments) == 0 || len(maximumBytes) != 1 || maximumBytes[0] <= 0 {
-		return ""
+func encodeFileAssessments(assessments []domain.FileAssessment, maximumBytes int) string {
+	marker, _ := marshalFileAssessmentMarker(assessments, maximumBytes)
+
+	return marker
+}
+
+func marshalFileAssessmentMarker(
+	assessments []domain.FileAssessment,
+	maximumBytes int,
+) (string, error) {
+	if len(assessments) == 0 {
+		return "", nil
 	}
 
 	for _, assessment := range assessments {
-		if assessment.Validate() != nil ||
-			(assessment.Action == domain.FileActionExclude && !assessment.PermitsContentExclusion()) {
-			return ""
+		if err := assessment.Validate(); err != nil {
+			return "", normalizeFileAssessmentError(err)
+		}
+
+		if assessment.Action == domain.FileActionExclude && !assessment.PermitsContentExclusion() {
+			return "", assessmentValidationFailure(AssessmentContract, 0, 1)
 		}
 	}
 
 	encoded, err := json.Marshal(assessments)
 	if err != nil {
-		return ""
+		slog.Warn("Could not encode file assessments", "err", err)
+
+		return "", fmt.Errorf("encode file assessments: %w", err)
 	}
 
-	marker := fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(encoded) + " -->"
-	if len(marker) > maximumBytes[0] {
-		return ""
+	plainBytes := fileAssessmentMarkerBytes(fileAssessmentMarkerPrefix, len(encoded))
+	if len(encoded) > maximumAssessmentDecodedBytes {
+		return "", &AssessmentValidationError{
+			Code:     AssessmentPersistenceLimit,
+			Field:    "decoded_bytes",
+			Observed: len(encoded),
+			Limit:    maximumAssessmentDecodedBytes,
+			cause:    nil,
+		}
 	}
 
-	return marker
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	_, err = writer.Write(encoded)
+	if err := errors.Join(err, writer.Close()); err != nil {
+		slog.Warn("Could not compress file assessments", "err", err)
+
+		return "", fmt.Errorf("compress file assessments: %w", err)
+	}
+
+	compressedBytes := fileAssessmentMarkerBytes(compressedAssessmentPrefix, compressed.Len())
+	if min(plainBytes, compressedBytes) > maximumBytes {
+		return "", assessmentValidationFailure(
+			AssessmentPersistenceLimit,
+			min(plainBytes, compressedBytes),
+			maximumBytes,
+		)
+	}
+
+	if plainBytes <= compressedBytes {
+		return fileAssessmentMarkerPrefix + base64.RawURLEncoding.EncodeToString(encoded) +
+			fileAssessmentMarkerEnd, nil
+	}
+
+	return compressedAssessmentPrefix + base64.RawURLEncoding.EncodeToString(compressed.Bytes()) +
+		fileAssessmentMarkerEnd, nil
+}
+
+func fileAssessmentMarkerBytes(prefix string, payloadBytes int) int {
+	return len(prefix) + base64.RawURLEncoding.EncodedLen(payloadBytes) + len(
+		fileAssessmentMarkerEnd,
+	)
 }
 
 func decodeFileAssessments(body string) []domain.FileAssessment {
-	_, payload, found := strings.Cut(body, fileAssessmentMarkerPrefix)
-	if !found {
-		return nil
+	_, payload, compressed := strings.Cut(body, compressedAssessmentPrefix)
+	if !compressed {
+		var found bool
+		_, payload, found = strings.Cut(body, fileAssessmentMarkerPrefix)
+		if !found {
+			return nil
+		}
 	}
 
-	payload, _, found = strings.Cut(payload, " -->")
+	payload, _, found := strings.Cut(payload, fileAssessmentMarkerEnd)
 	if !found {
 		return nil
 	}
@@ -378,6 +436,13 @@ func decodeFileAssessments(body string) []domain.FileAssessment {
 	decoded, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
 		return nil
+	}
+
+	if compressed {
+		decoded, err = readCompressedFileAssessments(decoded)
+		if err != nil {
+			return nil
+		}
 	}
 
 	var assessments []domain.FileAssessment
@@ -397,6 +462,32 @@ func decodeFileAssessments(body string) []domain.FileAssessment {
 	}
 
 	return assessments
+}
+
+func readCompressedFileAssessments(payload []byte) ([]byte, error) {
+	reader, err := gzip.NewReader(bytes.NewReader(payload))
+	if err != nil {
+		slog.Warn("Could not open compressed file assessments", "err", err)
+
+		return nil, fmt.Errorf("open compressed file assessments: %w", err)
+	}
+
+	decoded, err := io.ReadAll(io.LimitReader(reader, maximumAssessmentDecodedBytes+1))
+	if err := errors.Join(err, reader.Close()); err != nil {
+		slog.Warn("Could not read compressed file assessments", "err", err)
+
+		return nil, fmt.Errorf("read compressed file assessments: %w", err)
+	}
+
+	if len(decoded) > maximumAssessmentDecodedBytes {
+		return nil, assessmentValidationFailure(
+			AssessmentPersistenceLimit,
+			len(decoded),
+			maximumAssessmentDecodedBytes,
+		)
+	}
+
+	return decoded, nil
 }
 
 func assessmentPromptRow(file diff.FileContext, policy reviewrules.Policy) (string, error) {

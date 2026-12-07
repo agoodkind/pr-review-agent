@@ -1,8 +1,11 @@
 package review_test
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -124,7 +127,12 @@ func TestCheckpointPolicySurvivesStorageAndRejectsChangedContext(t *testing.T) {
 
 func assertSavedFileAssessments(t *testing.T, body string, expected []domain.FileAssessment) {
 	t.Helper()
-	_, encoded, found := strings.Cut(body, "<!-- pr-review-agent:file-assessments:v1 ")
+	_, encoded, compressed := strings.Cut(body, "<!-- pr-review-agent:file-assessments:v2 ")
+	found := compressed
+	if !found {
+		_, encoded, found = strings.Cut(body, "<!-- pr-review-agent:file-assessments:v1 ")
+	}
+
 	if len(expected) == 0 {
 		if found {
 			t.Fatal("The summary invented file assessments.")
@@ -141,6 +149,22 @@ func assertSavedFileAssessments(t *testing.T, body string, expected []domain.Fil
 	payload, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	if compressed {
+		reader, err := gzip.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		payload, err = io.ReadAll(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	var restored []domain.FileAssessment

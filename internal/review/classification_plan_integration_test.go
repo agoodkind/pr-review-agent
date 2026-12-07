@@ -1,8 +1,6 @@
 package review_test
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -170,31 +168,7 @@ func TestFileReviewRequirementPreservesNecessaryGitSourceAndSemanticGaps(t *test
 					summary.FileAssessmentsDisplay = reviewrules.FindingsCollapsed
 					body := rendered(t)(review.RenderBody(summary))
 
-					_, encoded, found := strings.Cut(
-						body,
-						"<!-- pr-review-agent:file-assessments:v1 ",
-					)
-					if !found {
-						t.Fatal("The published summary omitted its assessment record.")
-					}
-
-					encoded, _, _ = strings.Cut(encoded, " -->")
-
-					payload, err := base64.RawURLEncoding.DecodeString(encoded)
-					if err != nil {
-						t.Fatal(err)
-					}
-
-					var restored []domain.FileAssessment
-					if err := json.Unmarshal(payload, &restored); err != nil {
-						t.Fatal(err)
-					}
-
-					if len(restored) != 1 ||
-						restored[0].ContentReviewRequirement != requirement ||
-						restored[0].Action != action {
-						t.Fatal("The published scope record lost the required authorization gap.")
-					}
+					assertSavedFileAssessments(t, body, decisions)
 				},
 			)
 		}
