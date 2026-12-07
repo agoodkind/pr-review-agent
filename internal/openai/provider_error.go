@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Exclude a bare upstream 429 because the gateway also returns it for throttling
+// A bare upstream 429 can also mean throttling.
 var usageExceededPhrases = []string{
 	"per day",
 	"insufficient quota",
@@ -25,10 +25,6 @@ var usageExceededPhrases = []string{
 }
 
 var usageTextSeparators = strings.NewReplacer("_", " ", "-", " ")
-
-func normalizeUsageText(text string) string {
-	return usageTextSeparators.Replace(strings.ToLower(text))
-}
 
 // StreamError reports that a completion stream ended before the model finished
 // answering.
@@ -320,8 +316,10 @@ func (providerError *ProviderError) UsageExceeded() bool {
 		return true
 	}
 
-	normalized := normalizeUsageText(
-		providerError.Type + " " + providerError.Code + " " + providerError.Message,
+	normalized := usageTextSeparators.Replace(
+		strings.ToLower(
+			providerError.Type + " " + providerError.Code + " " + providerError.Message,
+		),
 	)
 
 	for _, phrase := range usageExceededPhrases {

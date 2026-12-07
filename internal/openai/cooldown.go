@@ -6,50 +6,61 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"goodkind.io/pr-review-agent/internal/config"
 )
 
-var retryDelayPattern = regexp.MustCompile(`(?i)retry in ([0-9][0-9hms.]*[hms])`)
+var retryDelayPattern = regexp.MustCompile(`(?i)(?:retry|try again) in ([0-9][0-9hms.]*[hms])`)
 
 type providerCooldown struct {
+	mutex sync.Mutex
 	until time.Time
 	cause *ProviderError
 }
 
-type providerCooldowns struct {
-	mutex   sync.Mutex
-	entries map[int]providerCooldown
+func newProviderCooldown() *providerCooldown {
+	return &providerCooldown{mutex: sync.Mutex{}, until: time.Time{}, cause: nil}
 }
 
-func newProviderCooldowns() *providerCooldowns {
-	return &providerCooldowns{
-		mutex:   sync.Mutex{},
-		entries: make(map[int]providerCooldown),
+func usageCooldown(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return config.DefaultProviderUsageCooldown
 	}
+
+	return configured
 }
 
-func (cooldowns *providerCooldowns) active(
-	providerIndex int,
-	now time.Time,
-) (providerCooldown, bool) {
-	cooldowns.mutex.Lock()
-	defer cooldowns.mutex.Unlock()
+func (cooldown *providerCooldown) skip(providerID string, now time.Time) error {
+	cooldown.mutex.Lock()
+	defer cooldown.mutex.Unlock()
 
-	entry, found := cooldowns.entries[providerIndex]
-	if !found {
-		return providerCooldown{until: time.Time{}, cause: nil}, false
+	if !now.Before(cooldown.until) {
+		return nil
 	}
 
-	if !now.Before(entry.until) {
-		delete(cooldowns.entries, providerIndex)
-
-		return providerCooldown{until: time.Time{}, cause: nil}, false
-	}
-
-	return entry, true
+	return &cooldownSkipError{providerID: providerID, until: cooldown.until, cause: cooldown.cause}
 }
 
-func (cooldowns *providerCooldowns) observe(
-	providerIndex int,
+type cooldownSkipError struct {
+	providerID string
+	until      time.Time
+	cause      *ProviderError
+}
+
+func (skipError *cooldownSkipError) Error() string {
+	return fmt.Sprintf(
+		"provider %s skipped until %s after it reported exhausted usage: %s",
+		skipError.providerID,
+		skipError.until.UTC().Format(time.RFC3339),
+		skipError.cause.Error(),
+	)
+}
+
+func (skipError *cooldownSkipError) Unwrap() error {
+	return skipError.cause
+}
+
+func (cooldown *providerCooldown) observe(
 	attemptErr error,
 	now time.Time,
 	fallback time.Duration,
@@ -64,17 +75,11 @@ func (cooldowns *providerCooldowns) observe(
 		delay = fallback
 	}
 
-	if delay <= 0 {
-		return
-	}
+	cooldown.mutex.Lock()
+	defer cooldown.mutex.Unlock()
 
-	cooldowns.mutex.Lock()
-	defer cooldowns.mutex.Unlock()
-
-	cooldowns.entries[providerIndex] = providerCooldown{
-		until: now.Add(delay),
-		cause: providerError,
-	}
+	cooldown.until = now.Add(delay)
+	cooldown.cause = providerError
 }
 
 func statedRetryDelay(message string) (time.Duration, bool) {
@@ -89,22 +94,4 @@ func statedRetryDelay(message string) (time.Duration, bool) {
 	}
 
 	return delay, true
-}
-
-type providerCooldownError struct {
-	providerID string
-	cooldown   providerCooldown
-}
-
-func (cooldownError *providerCooldownError) Error() string {
-	return fmt.Sprintf(
-		"provider %s skipped until %s after it reported exhausted usage: %s",
-		cooldownError.providerID,
-		cooldownError.cooldown.until.UTC().Format(time.RFC3339),
-		cooldownError.cooldown.cause.Error(),
-	)
-}
-
-func (cooldownError *providerCooldownError) Unwrap() error {
-	return cooldownError.cooldown.cause
 }

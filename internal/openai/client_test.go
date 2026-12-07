@@ -1381,7 +1381,10 @@ func TestFallbackSkipsExhaustedPrimaryForStatedRetryDelay(t *testing.T) {
 	}
 
 	if fixture.primary.requestCount != 1 {
-		t.Fatalf("primary request count = %d before the stated delay, want 1", fixture.primary.requestCount)
+		t.Fatalf(
+			"primary request count = %d before the stated delay, want 1",
+			fixture.primary.requestCount,
+		)
 	}
 
 	fixture.clock.advance(time.Second)

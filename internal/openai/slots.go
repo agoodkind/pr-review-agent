@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 
 	"goodkind.io/gklog"
@@ -28,7 +29,8 @@ func (target provider) acquireSlot(ctx context.Context) (func(), error) {
 	default:
 	}
 
-	gklog.L(ctx).InfoContext(
+	logger := gklog.L(ctx)
+	logger.InfoContext(
 		ctx,
 		"Model provider request waits for a free slot",
 		slog.String("provider_id", target.id),
@@ -39,6 +41,13 @@ func (target provider) acquireSlot(ctx context.Context) (func(), error) {
 	case target.slots <- struct{}{}:
 		return release, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		logger.WarnContext(
+			ctx,
+			"Model provider request stopped before a slot freed",
+			slog.String("provider_id", target.id),
+			slog.String("err", ctx.Err().Error()),
+		)
+
+		return nil, fmt.Errorf("wait for provider %s slot: %w", target.id, ctx.Err())
 	}
 }

@@ -20,14 +20,14 @@ const slotWaitMessage = "Model provider request waits for a free slot"
 type messageSignal struct {
 	message string
 	seen    chan struct{}
-	once    *sync.Once
+	once    sync.Once
 }
 
-func (signal messageSignal) Enabled(context.Context, slog.Level) bool {
+func (signal *messageSignal) Enabled(context.Context, slog.Level) bool {
 	return true
 }
 
-func (signal messageSignal) Handle(_ context.Context, record slog.Record) error {
+func (signal *messageSignal) Handle(_ context.Context, record slog.Record) error {
 	if record.Message == signal.message {
 		signal.once.Do(func() { close(signal.seen) })
 	}
@@ -35,15 +35,19 @@ func (signal messageSignal) Handle(_ context.Context, record slog.Record) error 
 	return nil
 }
 
-func (signal messageSignal) WithAttrs([]slog.Attr) slog.Handler {
+func (signal *messageSignal) WithAttrs([]slog.Attr) slog.Handler {
 	return signal
 }
 
-func (signal messageSignal) WithGroup(string) slog.Handler {
+func (signal *messageSignal) WithGroup(string) slog.Handler {
 	return signal
 }
 
-func newLimitedProviderClient(t *testing.T, serverURL string, httpClient *http.Client) *openai.Client {
+func newLimitedProviderClient(
+	t *testing.T,
+	serverURL string,
+	httpClient *http.Client,
+) *openai.Client {
 	t.Helper()
 
 	return openai.NewClient(
@@ -86,7 +90,11 @@ func TestProviderConcurrencyLimitHoldsRequestUntilSlotFrees(t *testing.T) {
 	t.Cleanup(releaseHandlers)
 
 	client := newLimitedProviderClient(t, server.URL, server.Client())
-	waiting := messageSignal{message: slotWaitMessage, seen: make(chan struct{}), once: &sync.Once{}}
+	waiting := &messageSignal{
+		message: slotWaitMessage,
+		seen:    make(chan struct{}),
+		once:    sync.Once{},
+	}
 	ctx := gklog.WithLogger(context.Background(), slog.New(waiting))
 	results := make(chan error, 2)
 

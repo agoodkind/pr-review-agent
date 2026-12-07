@@ -53,6 +53,7 @@ type provider struct {
 	pricingByModel      map[string]config.ModelPricing
 	requestTimeout      time.Duration
 	slots               chan struct{}
+	cooldown            *providerCooldown
 }
 
 type (
@@ -93,7 +94,6 @@ type Client struct {
 	httpClient              *http.Client
 	now                     clock.Clock
 	maximumRequestBytes     int
-	cooldowns               *providerCooldowns
 	usageCooldown           time.Duration
 }
 
@@ -106,11 +106,6 @@ type Client struct {
 //
 //	client := NewClient(cfg, http.DefaultClient)
 func NewClient(cfg config.Config, httpClient *http.Client) *Client {
-	return NewClientAt(cfg, httpClient, clock.System)
-}
-
-// NewClientAt constructs a client that reads time from now
-func NewClientAt(cfg config.Config, httpClient *http.Client, now clock.Clock) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
@@ -130,10 +125,9 @@ func NewClientAt(cfg config.Config, httpClient *http.Client, now clock.Clock) *C
 		budgetReportPolicy:      cfg.BudgetReportPolicy(),
 		usageQueryTimeout:       cfg.UsageQueryTimeout(),
 		httpClient:              httpClient,
-		now:                     now,
+		now:                     clock.System,
 		maximumRequestBytes:     cfg.PromptBytes(),
-		cooldowns:               newProviderCooldowns(),
-		usageCooldown:           cfg.UsageCooldown(),
+		usageCooldown:           usageCooldown(cfg.ProviderUsageCooldown),
 	}
 	if cfg.ProviderBudgetURL != nil {
 		client.budgetURL = cfg.ProviderBudgetURL.String()
@@ -176,6 +170,7 @@ func NewClientAt(cfg config.Config, httpClient *http.Client, now clock.Clock) *C
 				pricingByModel:      cfg.ReviewModelPricing,
 				requestTimeout:      configured.RequestTimeout,
 				slots:               newRequestSlots(configured.MaxConcurrentRequests),
+				cooldown:            newProviderCooldown(),
 			},
 		)
 	}
@@ -192,52 +187,54 @@ func configuredModelProviders(cfg config.Config) ([]config.ProviderConfig, bool)
 
 	providers := []config.ProviderConfig{
 		{
-			ID:                   "primary",
-			BaseURL:              cfg.ClydeBaseURL,
-			APIKey:               cfg.ClydeAPIKey,
-			Model:                cfg.ReviewModel,
-			ReasoningEffort:      "",
-			DailyTokenLimit:      0,
-			DailyTokenTypes:      nil,
-			TokenLimit:           0,
-			TokenTypes:           nil,
-			TokenWindow:          emptyWindow,
-			TokenLimits:          nil,
-			MaxOutputTokens:      0,
-			OmitMaxOutputTokens:  false,
-			OmitTextFormat:       false,
-			AutoRouterCostTier:   "",
-			API:                  "",
-			CFAccessClientID:     cfg.CFAccessClientID,
-			CFAccessClientSecret: cfg.CFAccessClientSecret, // gitleaks:allow
-			Disabled:             false,
-			RequestTimeout:       0,
+			ID:                    "primary",
+			BaseURL:               cfg.ClydeBaseURL,
+			APIKey:                cfg.ClydeAPIKey,
+			Model:                 cfg.ReviewModel,
+			ReasoningEffort:       "",
+			DailyTokenLimit:       0,
+			DailyTokenTypes:       nil,
+			TokenLimit:            0,
+			TokenTypes:            nil,
+			TokenWindow:           emptyWindow,
+			TokenLimits:           nil,
+			MaxOutputTokens:       0,
+			OmitMaxOutputTokens:   false,
+			OmitTextFormat:        false,
+			AutoRouterCostTier:    "",
+			API:                   "",
+			CFAccessClientID:      cfg.CFAccessClientID,
+			CFAccessClientSecret:  cfg.CFAccessClientSecret, // gitleaks:allow
+			Disabled:              false,
+			RequestTimeout:        0,
+			MaxConcurrentRequests: 0,
 		},
 	}
 	if cfg.HasFallback() {
 		providers = append(
 			providers,
 			config.ProviderConfig{
-				ID:                   "fallback",
-				BaseURL:              cfg.FallbackBaseURL,
-				APIKey:               cfg.FallbackAPIKey,
-				Model:                cfg.FallbackModel,
-				ReasoningEffort:      "",
-				DailyTokenLimit:      0,
-				DailyTokenTypes:      nil,
-				TokenLimit:           0,
-				TokenTypes:           nil,
-				TokenWindow:          emptyWindow,
-				TokenLimits:          nil,
-				MaxOutputTokens:      0,
-				OmitMaxOutputTokens:  false,
-				OmitTextFormat:       false,
-				AutoRouterCostTier:   "",
-				API:                  "",
-				CFAccessClientID:     cfg.FallbackCFAccessClientID,
-				CFAccessClientSecret: cfg.FallbackCFAccessClientSecret, // gitleaks:allow
-				Disabled:             false,
-				RequestTimeout:       0,
+				ID:                    "fallback",
+				BaseURL:               cfg.FallbackBaseURL,
+				APIKey:                cfg.FallbackAPIKey,
+				Model:                 cfg.FallbackModel,
+				ReasoningEffort:       "",
+				DailyTokenLimit:       0,
+				DailyTokenTypes:       nil,
+				TokenLimit:            0,
+				TokenTypes:            nil,
+				TokenWindow:           emptyWindow,
+				TokenLimits:           nil,
+				MaxOutputTokens:       0,
+				OmitMaxOutputTokens:   false,
+				OmitTextFormat:        false,
+				AutoRouterCostTier:    "",
+				API:                   "",
+				CFAccessClientID:      cfg.FallbackCFAccessClientID,
+				CFAccessClientSecret:  cfg.FallbackCFAccessClientSecret, // gitleaks:allow
+				Disabled:              false,
+				RequestTimeout:        0,
+				MaxConcurrentRequests: 0,
 			},
 		)
 	}
@@ -587,17 +584,14 @@ func (client *Client) complete(
 			return "", errors.Join(append(failures, parentErr)...)
 		}
 
-		model, budget, attemptErr := client.attemptProvider(
+		_, model, budget, attemptErr := client.attemptCompletion(
 			ctx,
-			index,
 			target,
-			providerRequest{
-				prompt:       prompt,
-				instructions: instructions,
-				schemaName:   schemaName,
-				schema:       schema,
-				accept:       accept,
-			},
+			prompt,
+			instructions,
+			schemaName,
+			schema,
+			accept,
 		)
 		if attemptErr == nil {
 			client.recordProviderAttempt(ctx, target, budget, nil, false)

@@ -331,6 +331,22 @@ func (provider ProviderConfig) HasTokenLimit() bool {
 	return provider.DailyTokenLimit > 0 || provider.TokenLimit > 0 || len(provider.TokenLimits) > 0
 }
 
+var errNegativeConcurrency = errors.New("max_concurrent_requests must not be negative")
+
+func validateProviderConcurrency(definition providerDefinition) error {
+	if definition.MaxConcurrentRequests < 0 {
+		slog.Warn(
+			"invalid provider concurrency limit",
+			slog.String("provider_id", definition.ID),
+			slog.Int("max_concurrent_requests", definition.MaxConcurrentRequests),
+		)
+
+		return fmt.Errorf("provider %q: %w", definition.ID, errNegativeConcurrency)
+	}
+
+	return nil
+}
+
 func validateProviderLimits(definition providerDefinition) (time.Duration, error) {
 	switch definition.ReasoningEffort {
 	case ReasoningNone,
@@ -350,11 +366,8 @@ func validateProviderLimits(definition providerDefinition) (time.Duration, error
 		return 0, err
 	}
 
-	if definition.MaxConcurrentRequests < 0 {
-		return 0, fmt.Errorf(
-			"provider %q max_concurrent_requests must not be negative",
-			definition.ID,
-		)
+	if err := validateProviderConcurrency(definition); err != nil {
+		return 0, err
 	}
 
 	if definition.API != ResponsesAPI && definition.API != ChatCompletionsAPI &&
