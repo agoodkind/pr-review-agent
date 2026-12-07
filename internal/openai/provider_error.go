@@ -114,9 +114,23 @@ func (providerError *ProviderError) ProviderUnavailable() bool {
 		return true
 	}
 
+	if upstreamConnectionFailed(providerError) {
+		return true
+	}
+
 	status, found := upstreamStatus(providerError)
 
 	return found && status >= http.StatusInternalServerError && status <= 599
+}
+
+func upstreamConnectionFailed(providerError *ProviderError) bool {
+	if !strings.EqualFold(providerError.Code, "upstream_failed") {
+		return false
+	}
+
+	message := strings.ToLower(strings.TrimSpace(providerError.Message))
+
+	return strings.HasPrefix(message, "websocket handshake failed")
 }
 
 func upstreamStatus(providerError *ProviderError) (int, bool) {

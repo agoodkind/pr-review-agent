@@ -68,6 +68,28 @@ func TestRequestTextCannotClaimProviderUnavailable(t *testing.T) {
 	}
 }
 
+func TestGatewayWebsocketRefusalIsReportedAsProviderUnavailable(t *testing.T) {
+	const refusal = "websocket handshake failed: status 403: websocket: bad handshake"
+
+	model := &failThenSucceedModel{
+		err: &openai.StreamError{
+			Model:    "test-model",
+			Cause:    errors.New(refusal),
+			Provider: &openai.ProviderError{Code: "upstream_failed", Message: refusal},
+		},
+	}
+	fixture := newServiceFixture(t, serviceFixtureOptions{model: model})
+
+	if err := fixture.run(context.Background(), fixture.job()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	body := failureSummaryComment(t, fixture)
+	if !strings.Contains(body, "provider is unavailable") {
+		t.Fatalf("summary comment = %q, want the provider unavailable class", body)
+	}
+}
+
 func assertProviderUnavailable(t *testing.T, providerError error) {
 	t.Helper()
 
