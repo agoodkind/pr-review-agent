@@ -52,6 +52,7 @@ type provider struct {
 	api                 config.ProviderAPI
 	pricingByModel      map[string]config.ModelPricing
 	requestTimeout      time.Duration
+	slots               chan struct{}
 }
 
 type (
@@ -174,6 +175,7 @@ func NewClientAt(cfg config.Config, httpClient *http.Client, now clock.Clock) *C
 				api:                 config.ResolveProviderAPI(configured.API),
 				pricingByModel:      cfg.ReviewModelPricing,
 				requestTimeout:      configured.RequestTimeout,
+				slots:               newRequestSlots(configured.MaxConcurrentRequests),
 			},
 		)
 	}
@@ -585,28 +587,18 @@ func (client *Client) complete(
 			return "", errors.Join(append(failures, parentErr)...)
 		}
 
-		var (
-			model      string
-			budget     budgetSnapshot
-			attemptErr error
+		model, budget, attemptErr := client.attemptProvider(
+			ctx,
+			index,
+			target,
+			providerRequest{
+				prompt:       prompt,
+				instructions: instructions,
+				schemaName:   schemaName,
+				schema:       schema,
+				accept:       accept,
+			},
 		)
-
-		cooldown, cooling := client.cooldowns.active(index, client.now())
-		if cooling {
-			attemptErr = &providerCooldownError{providerID: target.id, cooldown: cooldown}
-		} else {
-			_, model, budget, attemptErr = client.attemptCompletion(
-				ctx,
-				target,
-				prompt,
-				instructions,
-				schemaName,
-				schema,
-				accept,
-			)
-			client.cooldowns.observe(index, attemptErr, client.now(), client.usageCooldown)
-		}
-
 		if attemptErr == nil {
 			client.recordProviderAttempt(ctx, target, budget, nil, false)
 			return model, nil

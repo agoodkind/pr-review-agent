@@ -75,6 +75,7 @@
       "api_key_binding": "OPENAI_KEY",
       "omit_max_output_tokens": true,
       "omit_text_format": true,
+      "max_concurrent_requests": 8,
       "cf_access_client_id_binding": "CF_ACCESS_CLIENT_ID",
       "cf_access_client_secret_binding": "CF_ACCESS_CLIENT_SECRET"
     }
