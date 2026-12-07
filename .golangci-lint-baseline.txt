@@ -1,4 +1,4 @@
-# golangci-lint: generated_at=2026-11-10T07:57:10Z
+# golangci-lint: generated_at=2026-12-07T07:25:34Z
 internal/app/app_test.go:4296:3: return with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-08T20:41:19Z last_seen=2026-11-10T07:57:10Z
 internal/app/drain.go:41:3: return with no blank line before (nlreturn)	# golangci-lint:first_added=2026-11-08T20:19:25Z last_seen=2026-11-10T07:57:10Z
 internal/app/drain.go:19:68: Magic number: 1024, in <argument> detected (mnd)	# golangci-lint:first_added=2026-11-08T20:19:25Z last_seen=2026-11-10T07:57:10Z
