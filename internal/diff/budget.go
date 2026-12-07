@@ -91,6 +91,10 @@ func boundChunk(
 		return nil, &PromptSizeError{Actual: size, Limit: maximumBytes}
 	}
 
+	if file.Oversized != nil && file.CurrentContent == "" {
+		return boundSplitChunk(chunk, files, maximumBytes, measure)
+	}
+
 	parsed, err := parsePatch(piece.Patch)
 	if err != nil {
 		return nil, err

@@ -285,8 +285,8 @@ func (client *Client) GetFileContent(
 // Compare computes local patches from the verified merge base
 // to the exact head.
 //
-// Compare requests more ancestry only when cached commits cannot establish
-// the merge base.
+// Compare requests more ancestry when cached commits cannot establish
+// the merge base. Review snapshots can defer oversized changes for assessment.
 //
 // Example:
 //
@@ -298,10 +298,24 @@ func (client *Client) Compare(
 	base domain.HeadSHA,
 	head domain.HeadSHA,
 ) (Comparison, error) {
-	_, scopeError := client.repositorySnapshotScope(ctx, installationID, repo)
-	if scopeError != nil {
-		return Comparison{}, scopeError
+	scope, err := client.repositorySnapshotScope(ctx, installationID, repo)
+	if err != nil {
+		return Comparison{}, err
 	}
 
-	return client.compareRepositoryCommits(ctx, installationID, repo, base, head, "")
+	comparison, err := client.compareRepositoryCommits(ctx, installationID, repo, base, head, "")
+	if err != nil || scope != nil {
+		return comparison, err
+	}
+
+	for _, file := range comparison.Files {
+		if file.Oversized != nil && file.Status != repositoryBinaryStatus {
+			return Comparison{}, repositoryAccessError(
+				"compare oversized file outside review",
+				errRepositoryContentLimit,
+			)
+		}
+	}
+
+	return comparison, nil
 }

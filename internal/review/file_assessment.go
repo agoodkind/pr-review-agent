@@ -60,6 +60,25 @@ func assessmentDecisionReason(assessments []domain.FileAssessment) string {
 }
 
 func assessmentIdentity(file diff.FileContext, policy reviewrules.Policy) string {
+	if oversized := file.Oversized; oversized != nil {
+		contents := strings.Join(
+			[]string{
+				policy.Fingerprint(),
+				file.Path,
+				oversized.PreviousPath,
+				string(oversized.Base),
+				string(oversized.Head),
+				oversized.Before.ID,
+				oversized.After.ID,
+				classificationAttributes(file),
+			},
+			"\x00",
+		)
+		digest := sha256.Sum256([]byte(contents))
+
+		return hex.EncodeToString(digest[:])
+	}
+
 	contents := policy.Fingerprint() + "\x00" + file.Path + "\x00" + file.Status +
 		"\x00" + file.Patch + "\x00" + file.CurrentContent + "\x00" +
 		string(file.Gap) + "\x00" + classificationAttributes(file)
@@ -505,7 +524,22 @@ func assessmentPromptRow(file diff.FileContext, policy reviewrules.Policy) (stri
 		policy,
 	)
 
-	return renderPrompt(policy, "classification.file_evidence", data)
+	row, err := renderPrompt(policy, "classification.file_evidence", data)
+	if err != nil {
+		return "", err
+	}
+
+	if oversized := file.Oversized; oversized != nil {
+		row += fmt.Sprintf(
+			"\nBase blob: %s (%d bytes)\nHead blob: %s (%d bytes)\nLine counts: unavailable before comparison.\n",
+			oversized.Before.ID,
+			oversized.Before.Bytes,
+			oversized.After.ID,
+			oversized.After.Bytes,
+		)
+	}
+
+	return row, nil
 }
 
 func classificationAttributes(file diff.FileContext) string {

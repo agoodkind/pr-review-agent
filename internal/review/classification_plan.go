@@ -128,6 +128,17 @@ func exclusionRequiresContentReview(
 	file diff.FileContext,
 	policy reviewrules.Policy,
 ) bool {
+	if file.Oversized != nil &&
+		(file.Gap == diff.CoverageGapDeferredOversized || file.Gap == diff.CoverageGapOversized) {
+		// A pinned file identity and its size cannot justify an exclusion.
+		// Verify the proposed category against the available scope evidence.
+		file.Gap = diff.CoverageGapNone
+		kind, _, supported := deterministicExclusion(file, policy)
+		if !supported || kind != assessment.ContentKind {
+			return true
+		}
+	}
+
 	return !policy.AllowsContentExclusion(assessment.ContentKind) ||
 		policy.RequiresFileContentReview(assessment.Path) ||
 		(file.Attributes["linguist-generated"] == "false" && assessment.ContentKind == reviewrules.ContentGenerated)

@@ -75,10 +75,11 @@ func (client *Client) materializeRepositorySnapshot(
 	}
 
 	snapshot := &repositorySnapshot{
-		root:     root,
-		files:    nil,
-		metadata: make(map[string]string),
-		gitlinks: make(map[string]FileContent),
+		root:      root,
+		files:     nil,
+		metadata:  make(map[string]string),
+		gitlinks:  make(map[string]FileContent),
+		oversized: make(map[string]struct{}),
 	}
 
 	var (
@@ -147,6 +148,12 @@ func (snapshot *repositorySnapshot) writeGitTree(
 			}
 
 			*totalBytes += file.Size
+
+			if file.Size > maxResponseBytes {
+				snapshot.oversized[name] = struct{}{}
+
+				continue
+			}
 
 			err = snapshot.writeGitBlob(file, name)
 			if err != nil {

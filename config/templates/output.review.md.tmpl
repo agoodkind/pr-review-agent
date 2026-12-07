@@ -87,6 +87,9 @@
 {{.Details}}
 {{end}}
 
+{{define "output.oversized-metadata-pending"}}Full file comparison waits for metadata assessment.{{end}}
+{{define "output.oversized-comparison-gap"}}The bounded comparison could not collect this oversized file.{{end}}
+{{define "output.oversized-batch-pending"}}Review has {{.}} remaining after this batch.{{end}}
 {{define "output.incomplete-check-title"}}PR Review Agent could not review {{.Chunks}}.{{if .Daily}} It used its full token budget.{{else if .Mixed}} App and provider usage limits blocked more requests.{{else}} Apply `{{.Label}}` to retry.{{end}}
 {{end}}
 

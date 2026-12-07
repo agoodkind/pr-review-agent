@@ -93,6 +93,8 @@ func BuildInput[FileInput ~File, MetadataInput ~Metadata](
 				Status:            file.Status,
 				Patch:             file.Patch,
 				CurrentContent:    file.CurrentContent,
+				Oversized:         nil,
+				OversizedPreview:  "",
 				Attributes:        nil,
 				ChangedRightLines: lines,
 				ChangedRightHunks: hunks,

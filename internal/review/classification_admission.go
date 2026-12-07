@@ -15,6 +15,7 @@ import (
 
 func (service *Service) classifyInput(
 	ctx context.Context,
+	ref domain.PullRequestRef,
 	input diff.ReviewInput,
 	assessments []domain.FileAssessment,
 	unresolvedFiles []diff.FileContext,
@@ -35,25 +36,23 @@ func (service *Service) classifyInput(
 	requests := 0
 
 	for _, file := range unresolvedFiles {
-		callCtx, cancel := modelRequestContext(ctx, service.model, settings.chunkTimeout)
-		completion, err := AssessFileContent(
-			callCtx,
-			service.model,
-			input.PullRequest,
-			input.Files,
-			file.Path,
-			service.reviewPolicy,
-			settings.maximumPromptBytes,
+		completion, observed, err := service.assessAdmissionFile(
+			ctx,
+			ref,
+			input,
+			file,
+			settings,
 			assessments,
 		)
-
-		cancel()
-
-		if completion.Model != "" {
+		for _, model := range observed {
 			requests++
+			if !slices.Contains(models, model) {
+				models = append(models, model)
+			}
 		}
 
-		if errors.Is(err, ErrAssessmentIncomplete) {
+		if errors.Is(err, ErrAssessmentIncomplete) ||
+			(err != nil && file.Oversized != nil && ctx.Err() == nil) {
 			attributes := []slog.Attr{slog.String("path", file.Path), slog.Any("err", err)}
 
 			var rejection *AssessmentValidationError
@@ -83,10 +82,6 @@ func (service *Service) classifyInput(
 		} else if err != nil {
 			logger.WarnContext(ctx, "File classification failed", "path", file.Path, "err", err)
 			return input, nil, nil, requests, fmt.Errorf("assess file %s: %w", file.Path, err)
-		}
-
-		if completion.Model != "" && !slices.Contains(models, completion.Model) {
-			models = append(models, completion.Model)
 		}
 
 		assessments = append(assessments, completion.Result.FileAssessments...)

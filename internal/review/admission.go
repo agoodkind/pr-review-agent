@@ -190,7 +190,7 @@ func (service *Service) collectAndAdmit(
 		len(plan.contentInput.Files),
 		work.Chunks,
 		settings.maxFiles,
-		settings.maxChunks,
+		work.chunkAdmissionLimit(settings.maxChunks),
 	)
 	if err != nil {
 		return empty, true, service.failCheck(
