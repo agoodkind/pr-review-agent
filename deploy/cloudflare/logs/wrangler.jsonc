@@ -1,0 +1,16 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "pragent-logs",
+  "account_id": "ee7d7ca7d611ef8c2a07885e8362de0c",
+  "main": "worker.js",
+  "compatibility_date": "2026-08-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "pragent-logs.goodkind.io", "custom_domain": true }],
+  "vars": {
+    "ACCOUNT_ID": "ee7d7ca7d611ef8c2a07885e8362de0c",
+    "SCRIPT": "agoodkind-nano-pr-reviewer",
+    "ACCESS_TEAM_DOMAIN": "",
+    "ACCESS_AUD": ""
+  }
+}
