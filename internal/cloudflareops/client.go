@@ -43,6 +43,14 @@ type Client struct {
 
 // NewClient disables redirects because another host must not receive the bearer token.
 func NewClient(baseURL string, token string, httpClient *http.Client) (*Client, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errors.New("cloudflare credential is empty")
+	}
+
+	return newClient(baseURL, strings.TrimSpace(token), httpClient)
+}
+
+func newClient(baseURL string, token string, httpClient *http.Client) (*Client, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" ||
 		parsed.Fragment != "" {
@@ -55,10 +63,6 @@ func NewClient(baseURL string, token string, httpClient *http.Client) (*Client, 
 		return nil, errors.New("cloudflare API URL must use HTTPS or a loopback test server")
 	}
 
-	if strings.TrimSpace(token) == "" {
-		return nil, errors.New("cloudflare credential is empty")
-	}
-
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 45 * time.Second}
 	}
@@ -68,7 +72,7 @@ func NewClient(baseURL string, token string, httpClient *http.Client) (*Client, 
 
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
-		token:      strings.TrimSpace(token),
+		token:      token,
 		httpClient: &copyClient,
 	}, nil
 }
@@ -89,7 +93,10 @@ func (client *Client) request(
 		return envelope{}, 0, errors.New("cloudflare request could not be created")
 	}
 
-	request.Header.Set("Authorization", "Bearer "+client.token)
+	if client.token != "" {
+		request.Header.Set("Authorization", "Bearer "+client.token)
+	}
+
 	request.Header.Set("Content-Type", "application/json")
 
 	response, err := client.httpClient.Do(request)
@@ -245,6 +252,29 @@ type CredentialOptions struct {
 	PermissionNames  []string
 }
 
+// LogProxyURL answers telemetry queries for callers without a token file.
+const LogProxyURL = "https://pragent-logs.goodkind.io"
+
+func logProxyCredentials(apiURL string) (*Credentials, error) {
+	baseURL := LogProxyURL
+	if apiURL != "" && apiURL != APIURL {
+		baseURL = apiURL
+	}
+
+	client, err := newClient(baseURL, "", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Credentials{
+		Client:        client,
+		accountClient: nil,
+		id:            "",
+		directory:     "",
+		Revoked:       false,
+	}, nil
+}
+
 // Credentials retains recovery metadata until revocation and rejection are verified.
 type Credentials struct {
 	Client        *Client
@@ -281,6 +311,11 @@ func AcquireCredentials(
 		"ephemeral",
 		options.AccountTokenFile != "",
 	)
+
+	if options.TokenFile == "" && options.AccountTokenFile == "" &&
+		len(options.PermissionNames) == 0 {
+		return logProxyCredentials(options.APIURL)
+	}
 
 	if (options.TokenFile == "") == (options.AccountTokenFile == "") {
 		return nil, errors.New("provide exactly one scoped token file or account token file")
