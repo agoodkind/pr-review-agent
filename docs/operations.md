@@ -75,7 +75,9 @@ Edit [runtime.json](../runtime.json) to set the models, publication threshold, r
 | `PROVIDERS[].omit_text_format` | Omit JSON schema enforcement for a backend that rejects it; the system prompt still requests JSON matching the schema |
 | `PROVIDERS[].auto_router_cost_tier` | Set the OpenRouter auto router's cost tier; `low` favors inexpensive models |
 | `PROVIDERS[].disabled` | Keep the provider configured without sending it requests |
+| `PROVIDERS[].max_concurrent_requests` | Maximum requests in flight to one provider across all reviews; omit or set `0` for no limit |
 | `PROVIDER_BUDGET_URL` | Worker endpoint that records reported usage after model requests |
+| `PROVIDER_USAGE_COOLDOWN` | Positive duration to skip a provider that ran out of quota and stated no retry delay; defaults to `1h` |
 | `SERVICE_FAILURE_APPEARANCE` | Choose whether each service failure class blocks the check |
 | `SERVICE_FAILURE_VERDICT_POLICY` | `dismiss_latest_block` withdraws the latest bot rejection after an unexpected terminal failure; `preserve` retains that rejection |
 | `REVIEW_MIN_IMPORTANCE` | Minimum published importance from `1` through `10` |

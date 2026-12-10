@@ -8,25 +8,23 @@ import (
 	"strings"
 )
 
-// usageExceededPhrases are the provider wordings that report exhausted usage.
-// The gateway flattens every upstream status onto HTTP 400 and keeps the real
-// upstream status and body only inside the message, so the message is the one
-// reliable place to read an exhausted quota from. A bare upstream 429 is
-// deliberately absent: the gateway returns it for plain throttling too.
+// A bare upstream 429 can also mean throttling.
 var usageExceededPhrases = []string{
-	"insufficient_quota",
-	"usage_limit_reached",
-	"usage_not_included",
-	"billing_hard_limit_reached",
-	"billing hard limit",
+	"per day",
+	"insufficient quota",
 	"usage limit",
+	"usage not included",
+	"billing hard limit",
 	"quota exceeded",
 	"exceeded your current quota",
 	"exceeded your usage",
 	"out of credit",
 	"credit balance",
+	"credits are exhausted",
 	"upstream status 402",
 }
+
+var usageTextSeparators = strings.NewReplacer("_", " ", "-", " ")
 
 // StreamError reports that a completion stream ended before the model finished
 // answering.
@@ -112,9 +110,23 @@ func (providerError *ProviderError) ProviderUnavailable() bool {
 		return true
 	}
 
+	if upstreamConnectionFailed(providerError) {
+		return true
+	}
+
 	status, found := upstreamStatus(providerError)
 
 	return found && status >= http.StatusInternalServerError && status <= 599
+}
+
+func upstreamConnectionFailed(providerError *ProviderError) bool {
+	if !strings.EqualFold(providerError.Code, "upstream_failed") {
+		return false
+	}
+
+	message := strings.ToLower(strings.TrimSpace(providerError.Message))
+
+	return strings.HasPrefix(message, "websocket handshake failed")
 }
 
 func upstreamStatus(providerError *ProviderError) (int, bool) {
@@ -304,12 +316,14 @@ func (providerError *ProviderError) UsageExceeded() bool {
 		return true
 	}
 
-	lowered := strings.ToLower(
-		providerError.Type + " " + providerError.Code + " " + providerError.Message,
+	normalized := usageTextSeparators.Replace(
+		strings.ToLower(
+			providerError.Type + " " + providerError.Code + " " + providerError.Message,
+		),
 	)
 
 	for _, phrase := range usageExceededPhrases {
-		if strings.Contains(lowered, phrase) {
+		if strings.Contains(normalized, phrase) {
 			return true
 		}
 	}

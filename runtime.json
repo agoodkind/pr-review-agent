@@ -75,6 +75,7 @@
       "api_key_binding": "OPENAI_KEY",
       "omit_max_output_tokens": true,
       "omit_text_format": true,
+      "max_concurrent_requests": 8,
       "cf_access_client_id_binding": "CF_ACCESS_CLIENT_ID",
       "cf_access_client_secret_binding": "CF_ACCESS_CLIENT_SECRET"
     }
@@ -83,7 +84,9 @@
   "PROVIDER_FAILURE_POLICY": "any_failure",
   "SERVICE_FAILURE_APPEARANCE": {
     "daily_budget": "pass",
-    "usage_exceeded": "pass"
+    "usage_exceeded": "pass",
+    "rate_limited": "pass",
+    "provider_unavailable": "pass"
   },
   "SERVICE_FAILURE_VERDICT_POLICY": "dismiss_latest_block",
   "PROVIDER_BUDGET_URL": "https://agoodkind-nano-pr-reviewer.alex-ee7.workers.dev/internal/v1/provider_budget",

@@ -117,7 +117,8 @@ type ProviderConfig struct {
 	CFAccessClientID     string
 	CFAccessClientSecret string
 	// Disabled keeps this provider ready for later use without sending it requests.
-	Disabled bool
+	Disabled              bool
+	MaxConcurrentRequests int
 }
 
 type providerDefinition struct {
@@ -141,6 +142,7 @@ type providerDefinition struct {
 	CFAccessClientIDBinding     string             `json:"cf_access_client_id_binding,omitempty"`
 	CFAccessClientSecretBinding string             `json:"cf_access_client_secret_binding,omitempty"`
 	Disabled                    bool               `json:"disabled,omitempty"`
+	MaxConcurrentRequests       int                `json:"max_concurrent_requests,omitempty"`
 }
 
 var providerIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -218,26 +220,27 @@ func LoadProviders(lookup LookupEnv) ([]ProviderConfig, error) {
 		}
 
 		configured[definition.ID] = ProviderConfig{
-			ID:                   definition.ID,
-			BaseURL:              baseURL,
-			Model:                definition.Model,
-			ReasoningEffort:      definition.ReasoningEffort,
-			RequestTimeout:       requestTimeout,
-			APIKey:               apiKey,
-			DailyTokenLimit:      definition.dailyLimit(),
-			DailyTokenTypes:      definition.DailyTokenTypes,
-			TokenLimit:           definition.tokenLimit(),
-			TokenTypes:           definition.TokenTypes,
-			TokenWindow:          definition.tokenWindow(),
-			TokenLimits:          definition.TokenLimits,
-			MaxOutputTokens:      definition.MaxOutputTokens,
-			OmitMaxOutputTokens:  definition.OmitMaxOutputTokens,
-			OmitTextFormat:       definition.OmitTextFormat,
-			AutoRouterCostTier:   definition.AutoRouterCostTier,
-			API:                  definition.API,
-			CFAccessClientID:     clientID,
-			CFAccessClientSecret: clientSecret, // gitleaks:allow
-			Disabled:             definition.Disabled,
+			ID:                    definition.ID,
+			BaseURL:               baseURL,
+			Model:                 definition.Model,
+			ReasoningEffort:       definition.ReasoningEffort,
+			RequestTimeout:        requestTimeout,
+			APIKey:                apiKey,
+			DailyTokenLimit:       definition.dailyLimit(),
+			DailyTokenTypes:       definition.DailyTokenTypes,
+			TokenLimit:            definition.tokenLimit(),
+			TokenTypes:            definition.TokenTypes,
+			TokenWindow:           definition.tokenWindow(),
+			TokenLimits:           definition.TokenLimits,
+			MaxOutputTokens:       definition.MaxOutputTokens,
+			OmitMaxOutputTokens:   definition.OmitMaxOutputTokens,
+			OmitTextFormat:        definition.OmitTextFormat,
+			AutoRouterCostTier:    definition.AutoRouterCostTier,
+			API:                   definition.API,
+			CFAccessClientID:      clientID,
+			CFAccessClientSecret:  clientSecret, // gitleaks:allow
+			Disabled:              definition.Disabled,
+			MaxConcurrentRequests: definition.MaxConcurrentRequests,
 		}
 	}
 
@@ -328,6 +331,22 @@ func (provider ProviderConfig) HasTokenLimit() bool {
 	return provider.DailyTokenLimit > 0 || provider.TokenLimit > 0 || len(provider.TokenLimits) > 0
 }
 
+var errNegativeConcurrency = errors.New("max_concurrent_requests must not be negative")
+
+func validateProviderConcurrency(definition providerDefinition) error {
+	if definition.MaxConcurrentRequests < 0 {
+		slog.Warn(
+			"invalid provider concurrency limit",
+			slog.String("provider_id", definition.ID),
+			slog.Int("max_concurrent_requests", definition.MaxConcurrentRequests),
+		)
+
+		return fmt.Errorf("provider %q: %w", definition.ID, errNegativeConcurrency)
+	}
+
+	return nil
+}
+
 func validateProviderLimits(definition providerDefinition) (time.Duration, error) {
 	switch definition.ReasoningEffort {
 	case ReasoningNone,
@@ -344,6 +363,10 @@ func validateProviderLimits(definition providerDefinition) (time.Duration, error
 	}
 
 	if err := validateProviderQuota(definition); err != nil {
+		return 0, err
+	}
+
+	if err := validateProviderConcurrency(definition); err != nil {
 		return 0, err
 	}
 

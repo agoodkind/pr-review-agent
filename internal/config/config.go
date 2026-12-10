@@ -123,6 +123,7 @@ var runtimeConfigKeys = map[string]struct{}{
 	"PROVIDER_USAGE_MAX_BYTES":          {},
 	"PROVIDER_USAGE_PAGE_BYTES":         {},
 	"PROVIDER_USAGE_QUERY_TIMEOUT":      {},
+	"PROVIDER_USAGE_COOLDOWN":           {},
 	"PROVIDER_USAGE_TOTAL_BUCKET_WIDTH": {},
 	"PROVIDER_USAGE_RETENTION":          {},
 	"SERVICE_FAILURE_APPEARANCE":        {},
@@ -169,6 +170,7 @@ type Config struct {
 	ProviderBudgetURL         *url.URL
 	ProviderBudgetReport      quota.ReportPolicy
 	ProviderUsageQueryTimeout time.Duration
+	ProviderUsageCooldown     time.Duration
 	// ReviewMaxFiles and ReviewMaxChunks bound one run. Admission, not a
 	// timer, is what keeps a review finishable, so these are the only limits
 	// on how much work one invocation accepts.

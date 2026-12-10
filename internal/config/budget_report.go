@@ -95,6 +95,11 @@ func loadDeliveryPolicies(lookup LookupEnv, cfg *Config) error {
 	}
 
 	cfg.ProviderUsageQueryTimeout, err = loadUsageQueryTimeout(lookup)
+	if err != nil {
+		return err
+	}
+
+	cfg.ProviderUsageCooldown, err = loadUsageCooldown(lookup)
 
 	return err
 }

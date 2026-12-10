@@ -52,6 +52,8 @@ type provider struct {
 	api                 config.ProviderAPI
 	pricingByModel      map[string]config.ModelPricing
 	requestTimeout      time.Duration
+	slots               chan struct{}
+	cooldown            *providerCooldown
 }
 
 type (
@@ -92,6 +94,7 @@ type Client struct {
 	httpClient              *http.Client
 	now                     clock.Clock
 	maximumRequestBytes     int
+	usageCooldown           time.Duration
 }
 
 // NewClient constructs a client for the configured providers.
@@ -124,6 +127,7 @@ func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 		httpClient:              httpClient,
 		now:                     clock.System,
 		maximumRequestBytes:     cfg.PromptBytes(),
+		usageCooldown:           usageCooldown(cfg.ProviderUsageCooldown),
 	}
 	if cfg.ProviderBudgetURL != nil {
 		client.budgetURL = cfg.ProviderBudgetURL.String()
@@ -165,6 +169,8 @@ func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 				api:                 config.ResolveProviderAPI(configured.API),
 				pricingByModel:      cfg.ReviewModelPricing,
 				requestTimeout:      configured.RequestTimeout,
+				slots:               newRequestSlots(configured.MaxConcurrentRequests),
+				cooldown:            newProviderCooldown(),
 			},
 		)
 	}
@@ -181,52 +187,54 @@ func configuredModelProviders(cfg config.Config) ([]config.ProviderConfig, bool)
 
 	providers := []config.ProviderConfig{
 		{
-			ID:                   "primary",
-			BaseURL:              cfg.ClydeBaseURL,
-			APIKey:               cfg.ClydeAPIKey,
-			Model:                cfg.ReviewModel,
-			ReasoningEffort:      "",
-			DailyTokenLimit:      0,
-			DailyTokenTypes:      nil,
-			TokenLimit:           0,
-			TokenTypes:           nil,
-			TokenWindow:          emptyWindow,
-			TokenLimits:          nil,
-			MaxOutputTokens:      0,
-			OmitMaxOutputTokens:  false,
-			OmitTextFormat:       false,
-			AutoRouterCostTier:   "",
-			API:                  "",
-			CFAccessClientID:     cfg.CFAccessClientID,
-			CFAccessClientSecret: cfg.CFAccessClientSecret, // gitleaks:allow
-			Disabled:             false,
-			RequestTimeout:       0,
+			ID:                    "primary",
+			BaseURL:               cfg.ClydeBaseURL,
+			APIKey:                cfg.ClydeAPIKey,
+			Model:                 cfg.ReviewModel,
+			ReasoningEffort:       "",
+			DailyTokenLimit:       0,
+			DailyTokenTypes:       nil,
+			TokenLimit:            0,
+			TokenTypes:            nil,
+			TokenWindow:           emptyWindow,
+			TokenLimits:           nil,
+			MaxOutputTokens:       0,
+			OmitMaxOutputTokens:   false,
+			OmitTextFormat:        false,
+			AutoRouterCostTier:    "",
+			API:                   "",
+			CFAccessClientID:      cfg.CFAccessClientID,
+			CFAccessClientSecret:  cfg.CFAccessClientSecret, // gitleaks:allow
+			Disabled:              false,
+			RequestTimeout:        0,
+			MaxConcurrentRequests: 0,
 		},
 	}
 	if cfg.HasFallback() {
 		providers = append(
 			providers,
 			config.ProviderConfig{
-				ID:                   "fallback",
-				BaseURL:              cfg.FallbackBaseURL,
-				APIKey:               cfg.FallbackAPIKey,
-				Model:                cfg.FallbackModel,
-				ReasoningEffort:      "",
-				DailyTokenLimit:      0,
-				DailyTokenTypes:      nil,
-				TokenLimit:           0,
-				TokenTypes:           nil,
-				TokenWindow:          emptyWindow,
-				TokenLimits:          nil,
-				MaxOutputTokens:      0,
-				OmitMaxOutputTokens:  false,
-				OmitTextFormat:       false,
-				AutoRouterCostTier:   "",
-				API:                  "",
-				CFAccessClientID:     cfg.FallbackCFAccessClientID,
-				CFAccessClientSecret: cfg.FallbackCFAccessClientSecret, // gitleaks:allow
-				Disabled:             false,
-				RequestTimeout:       0,
+				ID:                    "fallback",
+				BaseURL:               cfg.FallbackBaseURL,
+				APIKey:                cfg.FallbackAPIKey,
+				Model:                 cfg.FallbackModel,
+				ReasoningEffort:       "",
+				DailyTokenLimit:       0,
+				DailyTokenTypes:       nil,
+				TokenLimit:            0,
+				TokenTypes:            nil,
+				TokenWindow:           emptyWindow,
+				TokenLimits:           nil,
+				MaxOutputTokens:       0,
+				OmitMaxOutputTokens:   false,
+				OmitTextFormat:        false,
+				AutoRouterCostTier:    "",
+				API:                   "",
+				CFAccessClientID:      cfg.FallbackCFAccessClientID,
+				CFAccessClientSecret:  cfg.FallbackCFAccessClientSecret, // gitleaks:allow
+				Disabled:              false,
+				RequestTimeout:        0,
+				MaxConcurrentRequests: 0,
 			},
 		)
 	}

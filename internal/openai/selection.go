@@ -39,6 +39,24 @@ func (client *Client) attemptCompletion(
 	schema json.RawMessage,
 	accept func(string) error,
 ) (content string, model string, budget budgetSnapshot, err error) {
+	if err = target.cooldown.skip(target.id, client.now()); err != nil {
+		return "", "", budget, err
+	}
+
+	release, err := target.acquireSlot(ctx)
+	if err != nil {
+		return "", "", budget, err
+	}
+	defer release()
+
+	if err = target.cooldown.skip(target.id, client.now()); err != nil {
+		return "", "", budget, err
+	}
+
+	defer func() {
+		target.cooldown.observe(err, client.now(), client.usageCooldown)
+	}()
+
 	timeout := target.requestTimeout
 	if timeout == 0 {
 		timeout = modelrequest.Timeout(ctx, client.requestTimeout)
