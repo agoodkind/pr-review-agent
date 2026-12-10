@@ -2,7 +2,7 @@ module goodkind.io/pr-review-agent
 
 go 1.27.1
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/aymanbagabas/go-udiff v0.4.1
