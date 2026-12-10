@@ -168,6 +168,10 @@ func (client *Client) ListPullRequestCommits(
 // Example:
 //
 //	files, err := client.ListChangedFiles(ctx, installationID, repo, number)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(files))
 func (client *Client) ListChangedFiles(
 	ctx context.Context,
 	installationID int64,
@@ -219,6 +223,10 @@ type FileContent struct {
 // Example:
 //
 //	content, err := client.GetFile(ctx, installationID, repo, path, ref)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(content))
 func (client *Client) GetFile(
 	ctx context.Context,
 	installationID int64,
@@ -246,6 +254,10 @@ func (client *Client) GetFile(
 // Example:
 //
 //	content, err := client.GetFileContent(ctx, installationID, repo, path, ref)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(content.Data), content.Metadata)
 func (client *Client) GetFileContent(
 	ctx context.Context,
 	installationID int64,
@@ -291,6 +303,10 @@ func (client *Client) GetFileContent(
 // Example:
 //
 //	comparison, err := client.Compare(ctx, installationID, repo, base, head)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(comparison.Files))
 func (client *Client) Compare(
 	ctx context.Context,
 	installationID int64,

@@ -136,6 +136,7 @@ func normalizeFinding(finding domain.Finding) domain.Finding {
 // For example:
 //
 //	grounded := GroundedFindings(ctx, findings, files, metadata, chunkText)
+//	fmt.Println(len(grounded))
 func GroundedFindings(
 	ctx context.Context,
 	findings []domain.Finding,
@@ -179,6 +180,7 @@ func GroundedFindings(
 //		metadata,
 //		minimumImportance,
 //	)
+//	fmt.Println(len(eligible))
 func EligibleFindings(
 	findings []domain.Finding,
 	fileIndex map[string]diff.FileContext,
@@ -581,6 +583,10 @@ func (set *modelSet) add(name string) {
 // For example:
 //
 //	prompt, err := BuildPrompt(chunk, floor, disputes, policy, maximumBytes)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(prompt))
 func BuildPrompt(
 	chunk diff.Chunk,
 	minimumImportance int,
@@ -615,6 +621,10 @@ func BuildPrompt(
 //		policy,
 //		limit,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(chunks))
 func BoundReviewChunks(
 	chunks []diff.Chunk,
 	files []diff.FileContext,
@@ -709,6 +719,7 @@ func renderChunkPrompt(
 // For example:
 //
 //	index := BuildFileIndex(files)
+//	fmt.Println(len(index))
 func BuildFileIndex(files []diff.FileContext) map[string]diff.FileContext {
 	index := make(map[string]diff.FileContext, len(files))
 	for _, file := range files {

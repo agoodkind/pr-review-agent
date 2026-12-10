@@ -41,7 +41,11 @@ type AdmissionVerdict struct {
 //
 // For example:
 //
-//	verdict := CheckReviewBudget(fileCount, chunks, maxFiles, maxChunks)
+//	verdict, err := CheckReviewBudget(fileCount, chunks, maxFiles, maxChunks)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(verdict.Skip, verdict.ReviewableChunks)
 func CheckReviewBudget(
 	fileCount int,
 	chunks []diff.Chunk,

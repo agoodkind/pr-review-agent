@@ -1881,7 +1881,7 @@ func TestShutdownLeavesInterruptedReviewForReplay(t *testing.T) {
 		clydeResponses: []string{approveReviewContent()},
 	})
 
-	resumedServer := httptest.NewServer(
+	resumedServer := httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			resumedState.handle(writer, request)
 		}),
@@ -1975,7 +1975,7 @@ func TestEndToEndFreshAppInstanceMarkerDedup(t *testing.T) {
 		clydeResponses: []string{approveReviewContent()},
 	})
 
-	clydeServer := httptest.NewServer(
+	clydeServer := httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			clydeState.handle(writer, request)
 		}),
@@ -2516,7 +2516,7 @@ func newAppFixture(t *testing.T, options appFixtureOptions) *appFixture {
 	)
 
 	clydeState := newClydeServerState(options)
-	clydeServer := httptest.NewServer(
+	clydeServer := httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			clydeState.handle(writer, request)
 		}),

@@ -21,6 +21,10 @@ import (
 // For example:
 //
 //	header, err := PolicyHeader(policy, minimumImportance, importance)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(header)
 func PolicyHeader(
 	policy reviewrules.Policy,
 	minimumImportance int,
@@ -72,6 +76,10 @@ func PolicyHeader(
 // For example:
 //
 //	text, err := ClassificationPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicyWithInput(policy, "classification.system", policy.FileReviewInstructions())
 }
@@ -84,6 +92,10 @@ func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
 // For example:
 //
 //	text, err := ReconciliationPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "reconcile.system")
 }
@@ -95,6 +107,10 @@ func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 // For example:
 //
 //	text, err := ReportPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func ReportPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "report.system")
 }
@@ -157,6 +173,7 @@ const truncatedReplyNote = " [reply truncated]"
 // For example:
 //
 //	lines, omitted := FormatReplies(replies, botLogin, budget)
+//	fmt.Println(len(lines), omitted)
 func FormatReplies(replies []domain.ReviewComment, botLogin string, budget int) ([]string, int) {
 	lines := make([]string, 0, len(replies))
 	used := 0
@@ -190,6 +207,7 @@ func FormatReplies(replies []domain.ReviewComment, botLogin string, budget int) 
 // For example:
 //
 //	speaker := ReplySpeaker(reply, botLogin)
+//	fmt.Println(speaker)
 func ReplySpeaker(reply domain.ReviewComment, botLogin string) string {
 	if strings.EqualFold(reply.Author, botLogin) {
 		return reply.Author + " (this service, not a reply from a person)"
@@ -319,7 +337,9 @@ const (
 //
 // For example:
 //
-//	err := request.Validate()
+//	if err := request.Validate(); err != nil {
+//		return err
+//	}
 func (request InspectionRequest) Validate() error {
 	if strings.TrimSpace(request.Reason) == "" || request.StartLine < 0 || request.EndLine < 0 ||
 		(request.EndLine > 0 && request.EndLine < request.StartLine) {
@@ -359,7 +379,9 @@ type Report struct {
 //
 // For example:
 //
-//	err := report.Validate()
+//	if err := report.Validate(); err != nil {
+//		return err
+//	}
 func (report Report) Validate() error {
 	if err := validateFullSentence("report summary", report.Summary); err != nil {
 		return err
@@ -375,6 +397,7 @@ func (report Report) Validate() error {
 // For example:
 //
 //	report = SanitizeReport(report, limits)
+//	fmt.Println(report.Summary)
 func SanitizeReport(report Report, limits reviewrules.FormattingLimits) Report {
 	report.Summary = firstReportSentences(
 		sanitizeReportProse(report.Summary),
@@ -465,6 +488,7 @@ type Analysis struct {
 // For example:
 //
 //	decision := DecisionFor(findings, minimumImportance)
+//	fmt.Println(decision)
 func DecisionFor(findings []domain.Finding, minimumImportance int) domain.ReviewDecision {
 	for _, finding := range findings {
 		if finding.Importance >= minimumImportance {

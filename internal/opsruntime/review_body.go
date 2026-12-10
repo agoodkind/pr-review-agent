@@ -35,9 +35,16 @@ type ReviewBodyRuntime struct {
 
 // ReviewBodySummaryPrefix renders the configured link to a bot summary.
 //
+// The prefix returns an empty string when no summary comment from the bot
+// matches the configured marker.
+//
 // For example:
 //
 //	prefix, err := ReviewBodySummaryPrefix(path, repo, 7, comments, bot)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prefix)
 func ReviewBodySummaryPrefix(
 	runtimePath string,
 	repository domain.Repository,

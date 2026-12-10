@@ -21,9 +21,16 @@ var (
 
 // ReviewBodyIdentity loads the app identity for review body commands.
 //
+// Missing CLI flags fall back to the public runtime JSON file before decoding
+// the GitHub App signing key.
+//
 // For example:
 //
 //	cfg, err := ReviewBodyIdentity(path, appID, bot, keyPath)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(cfg.GitHubAppID)
 func ReviewBodyIdentity(
 	runtimePath string,
 	appIDText string,

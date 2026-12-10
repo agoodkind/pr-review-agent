@@ -16,6 +16,10 @@ import (
 // For example:
 //
 //	schema, err := MarshalReviewSchema(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(schema))
 func MarshalReviewSchema(policy reviewrules.Policy) (json.RawMessage, error) {
 	ids, err := json.Marshal(policy.Catalog().IDs())
 	if err != nil {
@@ -80,6 +84,10 @@ func MarshalReviewSchema(policy reviewrules.Policy) (json.RawMessage, error) {
 // For example:
 //
 //	schema, err := MarshalClassificationSchema(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(schema))
 func MarshalClassificationSchema(policy reviewrules.Policy) (json.RawMessage, error) {
 	schema, err := MarshalReviewSchema(policy)
 	if err != nil {
@@ -189,6 +197,7 @@ func marshalFindingDescriptions(policy reviewrules.Policy) (map[string]json.RawM
 // For example:
 //
 //	schema := MarshalReportSchema(policy)
+//	fmt.Println(string(schema))
 func MarshalReportSchema(_ reviewrules.Policy) json.RawMessage {
 	return json.RawMessage(reportSchemaTemplate)
 }

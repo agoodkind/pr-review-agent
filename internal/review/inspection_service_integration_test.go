@@ -574,7 +574,7 @@ func inspectionServiceProvider(
 ) *httptest.Server {
 	t.Helper()
 
-	server := httptest.NewServer(
+	server := httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			payload, err := io.ReadAll(request.Body)
 			if err != nil {

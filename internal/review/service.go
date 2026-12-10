@@ -253,6 +253,10 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 // For example:
 //
 //	job, admitted, err := service.Admit(ctx, job)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(admitted, job.CheckRunID)
 func (service *Service) Admit(
 	parent context.Context,
 	job domain.ReviewJob,
@@ -301,7 +305,9 @@ func (service *Service) Admit(
 //
 // For example:
 //
-//	err := service.Reject(ctx, job, cause)
+//	if err := service.Reject(ctx, job, cause); err != nil {
+//		return err
+//	}
 func (service *Service) Reject(parent context.Context, job domain.ReviewJob, cause error) error {
 	if job.CheckRunID == 0 || job.CheckRunStatus == "completed" {
 		return nil

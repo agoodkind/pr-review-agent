@@ -41,10 +41,10 @@ jobs:
       run:
         working-directory: deploy/cloudflare
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -59,10 +59,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7.0.0
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -81,9 +81,9 @@ jobs:
             exit 1
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
-      - uses: docker/setup-buildx-action@v4.2.0
+      - uses: docker/setup-buildx-action@v4
       - name: Build container
-        uses: docker/build-push-action@v7.3.0
+        uses: docker/build-push-action@v7
         with:
           build-args: |
             SOURCE_REVISION=${{ github.sha }}
@@ -108,7 +108,7 @@ jobs:
           if docker run --rm --entrypoint /bin/sh pr-review-agent:ci; then
             exit 1
           fi
-      - uses: actions/setup-node@v7.0.0
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -116,7 +116,7 @@ jobs:
       - run: npm ci
         working-directory: deploy/cloudflare
       - name: Expose GitHub cache runtime
-        uses: crazy-max/ghaction-github-runtime@v4.0.0
+        uses: crazy-max/ghaction-github-runtime@v4
       - name: Verify native review service bindings and drain control
         env:
           PRAGENT_SERVICE_TEST_COMPOSE_OVERRIDE: test/compose.ci.yaml
