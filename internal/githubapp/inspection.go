@@ -21,6 +21,10 @@ import (
 //		repo,
 //		"OpenRoot",
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(matches))
 func (client *Client) SearchRepository(
 	ctx context.Context,
 	installationID int64,

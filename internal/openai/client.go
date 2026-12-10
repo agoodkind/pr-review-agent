@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	openaigo "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	openaigo "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 
 	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/clock"
@@ -102,6 +102,11 @@ type Client struct {
 // For example:
 //
 //	client := NewClient(cfg, http.DefaultClient)
+//	completion, err := client.Review(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Model)
 func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
@@ -271,6 +276,10 @@ func newProviderSDK(
 // For example:
 //
 //	completion, err := client.Review(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Model)
 func (client *Client) Review(ctx context.Context, prompt string) (review.Completion, error) {
 	schema, err := MarshalReviewSchema(client.reviewPolicy)
 	if err != nil {
@@ -397,6 +406,10 @@ func inspectionRequests(
 // For example:
 //
 //	completion, err := client.Report(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Report.Summary)
 func (client *Client) Report(ctx context.Context, prompt string) (review.ReportCompletion, error) {
 	policy, err := review.ReportPolicy(client.reviewPolicy)
 	if err != nil {
@@ -445,6 +458,10 @@ func (client *Client) Report(ctx context.Context, prompt string) (review.ReportC
 // For example:
 //
 //	resolutions, err := client.Reconcile(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(resolutions))
 func (client *Client) Reconcile(
 	ctx context.Context,
 	prompt string,
@@ -499,6 +516,10 @@ func (client *Client) Reconcile(
 // For example:
 //
 //	consolidation, err := client.Consolidate(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(consolidation.Groups))
 func (client *Client) Consolidate(
 	ctx context.Context,
 	prompt string,

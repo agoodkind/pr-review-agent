@@ -20,6 +20,10 @@ import (
 //		assessments,
 //		policy,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(selected.Files), len(assessments))
 func PlanFileContentReview(
 	input diff.ReviewInput,
 	assessments []domain.FileAssessment,

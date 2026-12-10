@@ -647,6 +647,10 @@ func (service *Service) decideUnreadableMetadata(
 // For example:
 //
 //	text, err := BuildPullRequestContext(pullRequest, files, policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func BuildPullRequestContext(
 	pullRequest githubapp.PullRequest,
 	files []diff.FileContext,

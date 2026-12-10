@@ -29,6 +29,7 @@ type oversizedSource interface {
 // Example
 //
 //	preview := collector.PreviewOversized(ctx, ref, file, limit)
+//	fmt.Println(len(preview))
 func (collector *Collector) PreviewOversized(
 	ctx context.Context,
 	ref domain.PullRequestRef,
@@ -55,6 +56,7 @@ func (collector *Collector) PreviewOversized(
 // Example
 //
 //	file = collector.ResolveOversized(ctx, ref, file)
+//	fmt.Println(file.Patch)
 func (collector *Collector) ResolveOversized(
 	ctx context.Context,
 	ref domain.PullRequestRef,

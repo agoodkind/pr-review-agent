@@ -72,6 +72,10 @@ var errInspectionBytes = errors.New("inspection source exceeds the configured by
 //		byteLimit,
 //		resultLimit,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(inspector != nil)
 func NewInspector(
 	source InspectionSource,
 	ref domain.PullRequestRef,

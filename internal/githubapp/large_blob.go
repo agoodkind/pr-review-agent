@@ -80,6 +80,10 @@ func describeChangedBlob(entry object.ChangeEntry) (ChangedBlob, error) {
 // Example
 //
 //	preview, err := client.ReadOversizedPreview(ctx, ref, change, limit)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(preview))
 func (client *Client) ReadOversizedPreview(
 	ctx context.Context,
 	ref domain.PullRequestRef,
@@ -130,6 +134,10 @@ func (client *Client) ReadOversizedPreview(
 // Example
 //
 //	patch, err := client.ReadOversizedDiff(ctx, ref, change)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(patch.Patch)
 func (client *Client) ReadOversizedDiff(
 	ctx context.Context,
 	ref domain.PullRequestRef,

@@ -53,9 +53,16 @@ type ProbeRuntime struct {
 
 // ProbeConfig loads one configured provider and its review policy.
 //
+// It resolves the selected provider entry, applies review limits, and loads
+// optional budget reporting credentials.
+//
 // For example:
 //
 //	cfg, err := ProbeConfig(runtime, "provider", credential, signingKeyPath)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(cfg.Providers))
 func ProbeConfig(
 	runtime ProbeRuntime,
 	providerID string,
@@ -152,9 +159,16 @@ func ProbeConfig(
 
 // ReadProbeRuntime reads diagnostic settings and resolves relative paths.
 //
+// Relative policy and template paths are resolved against the runtime file
+// directory.
+//
 // For example:
 //
 //	runtime, err := ReadProbeRuntime("runtime.json")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(runtime.RulesFile)
 func ReadProbeRuntime(path string) (ProbeRuntime, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

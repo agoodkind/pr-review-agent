@@ -144,7 +144,11 @@ func escapeUnreadHunkText(text string) string {
 //
 // For example:
 //
-//	body := RenderUnreadableBody(summary, notice, statuses...)
+//	body, err := RenderUnreadableBody(summary, notice, statuses...)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(body)
 func RenderUnreadableBody(
 	summary Summary,
 	notice string,

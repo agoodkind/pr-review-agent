@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 
 	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/quota"

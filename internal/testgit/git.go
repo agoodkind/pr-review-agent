@@ -21,7 +21,8 @@ import (
 //
 // Example:
 //
-//	Command(t, directory, "status", "--short")
+//	status := Command(t, directory, "status", "--short")
+//	fmt.Println(status)
 func Command(t *testing.T, directory string, arguments ...string) string {
 	t.Helper()
 	slog.Debug("Run temporary repository Git command")
@@ -56,6 +57,7 @@ func Command(t *testing.T, directory string, arguments ...string) string {
 // Example:
 //
 //	directory := New(t)
+//	fmt.Println(directory)
 func New(t *testing.T) string {
 	t.Helper()
 	directory := t.TempDir()
@@ -73,6 +75,7 @@ func New(t *testing.T) string {
 // Example:
 //
 //	head := Commit(t, directory, "Add source", files, gitlinks)
+//	fmt.Println(head)
 func Commit(t *testing.T, directory, subject string, files, gitlinks map[string]string) string {
 	t.Helper()
 	slog.Debug("Create temporary repository Git commit", "subject", subject)
@@ -110,6 +113,8 @@ func Commit(t *testing.T, directory, subject string, files, gitlinks map[string]
 // Example:
 //
 //	gitHandler := Handler(t, directory)
+//	server := httptest.NewServer(gitHandler)
+//	defer server.Close()
 func Handler(t *testing.T, directory string) http.Handler {
 	t.Helper()
 	Command(t, directory, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -173,6 +178,11 @@ func (transport fixtureTransport) RoundTrip(request *http.Request) (*http.Respon
 // Example:
 //
 //	httpClient := Client(t, server)
+//	response, err := httpClient.Get("https://github.com/owner/repo.git/info/refs")
+//	if err != nil {
+//		t.Fatal(err)
+//	}
+//	_ = response.Body.Close()
 func Client(t *testing.T, server *httptest.Server) *http.Client {
 	t.Helper()
 

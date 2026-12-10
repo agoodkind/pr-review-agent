@@ -18,6 +18,7 @@ var hunkCoordinates = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @
 // Example:
 //
 //	before, after := PatchContents(patch)
+//	fmt.Println(before, after)
 func PatchContents(patch string) (string, string) {
 	before, after := make(map[int]string), make(map[int]string)
 	oldLine, newLine := 0, 0
@@ -76,6 +77,7 @@ func renderPatchLines(lines map[int]string) string {
 // Example:
 //
 //	base, head, corrected := CommitReview(t, directory, generation, before, after, corrections)
+//	fmt.Println(base, head, corrected)
 func CommitReview(
 	t *testing.T,
 	directory string,
@@ -113,6 +115,7 @@ func CommitReview(
 // Example:
 //
 //	forbidden := ContentAPIRequest(request)
+//	fmt.Println(forbidden) // true for /contents/ paths
 func ContentAPIRequest(request *http.Request) bool {
 	endpoints := []string{
 		"/contents/",

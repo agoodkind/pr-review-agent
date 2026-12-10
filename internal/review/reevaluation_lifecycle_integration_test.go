@@ -59,7 +59,7 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 					fixture    *serviceFixture
 				)
 
-				provider := httptest.NewServer(
+				provider := httptest.NewTLSServer(
 					http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 						var payload struct {
 							Text struct {

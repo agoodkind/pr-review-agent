@@ -140,9 +140,15 @@ type Policy struct {
 
 // LoadPolicy validates rules, prompts, service settings, and output templates.
 //
+// Any missing file or invalid configuration stops loading with an error.
+//
 // For example:
 //
 //	policy, err := LoadPolicy(rules, prompts, settings, templates)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(policy.Catalog().IDs()))
 func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory string) (Policy, error) {
 	rules, err := decodeFile[catalogFile](catalogPath)
 	if err != nil {
@@ -270,6 +276,7 @@ func policyFingerprint(
 // For example:
 //
 //	fingerprint := policy.Fingerprint()
+//	fmt.Println(fingerprint)
 func (policy Policy) Fingerprint() string { return policy.fingerprint }
 
 // FileAssessmentsDisplay returns the file assessment display setting.
@@ -280,6 +287,7 @@ func (policy Policy) Fingerprint() string { return policy.fingerprint }
 // For example:
 //
 //	display := policy.FileAssessmentsDisplay()
+//	fmt.Println(display)
 func (policy Policy) FileAssessmentsDisplay() FindingDisplay { return policy.fileAssessmentsDisplay }
 
 func validatePromptSettings(
@@ -426,6 +434,7 @@ func validateCatalog(catalog catalogFile) error {
 // For example:
 //
 //	catalog := policy.Catalog()
+//	fmt.Println(len(catalog.IDs()))
 func (policy Policy) Catalog() Catalog { return policy.catalog }
 
 // Render evaluates a loaded prompt template.
@@ -435,6 +444,10 @@ func (policy Policy) Catalog() Catalog { return policy.catalog }
 // For example:
 //
 //	text, err := policy.Render(name, data)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func (policy Policy) Render(name string, data PromptData) (string, error) {
 	return render(policy.templates, name, data, policy.limits)
 }
@@ -468,6 +481,7 @@ func render(
 // For example:
 //
 //	limits := policy.Limits()
+//	fmt.Println(limits.SummarySentences)
 func (policy Policy) Limits() FormattingLimits { return policy.limits }
 
 // ProviderDetails returns the configured provider detail columns.
@@ -477,6 +491,7 @@ func (policy Policy) Limits() FormattingLimits { return policy.limits }
 // For example:
 //
 //	columns := policy.ProviderDetails()
+//	fmt.Println(len(columns))
 func (policy Policy) ProviderDetails() []ProviderDetailColumn {
 	return slices.Clone(policy.providerDetails)
 }
@@ -488,6 +503,7 @@ func (policy Policy) ProviderDetails() []ProviderDetailColumn {
 // For example:
 //
 //	recognized := policy.RecognizesFailureCode(code)
+//	fmt.Println(recognized)
 func (policy Policy) RecognizesFailureCode(code string) bool {
 	return slices.Contains(policy.failureCodes, FailureCode(code))
 }
@@ -499,6 +515,7 @@ func (policy Policy) RecognizesFailureCode(code string) bool {
 // For example:
 //
 //	wrapped := policy.WrapUntrusted(input)
+//	fmt.Println(wrapped)
 func (policy Policy) WrapUntrusted(input string) string {
 	return policy.untrustedMarkers.Begin + "\n" + input + "\n" + policy.untrustedMarkers.End
 }
@@ -511,6 +528,7 @@ func (policy Policy) WrapUntrusted(input string) string {
 // For example:
 //
 //	escaped := policy.EscapeUntrusted(input)
+//	fmt.Println(escaped)
 func (policy Policy) EscapeUntrusted(input string) string {
 	input = strings.ReplaceAll(
 		input,
@@ -532,6 +550,7 @@ func (policy Policy) EscapeUntrusted(input string) string {
 // For example:
 //
 //	ids := catalog.IDs()
+//	fmt.Println(len(ids))
 func (catalog Catalog) IDs() []ID {
 	ids := make([]ID, 0, len(catalog.configuration.Rules))
 	for _, entry := range catalog.configuration.Rules {
@@ -548,7 +567,9 @@ func (catalog Catalog) IDs() []ID {
 //
 // For example:
 //
-//	err := catalog.ValidateImportance(overrides)
+//	if err := catalog.ValidateImportance(overrides); err != nil {
+//		return err
+//	}
 func (catalog Catalog) ValidateImportance(overrides Importance) error {
 	ids := make([]ID, 0, len(overrides))
 	for id := range overrides {
@@ -590,6 +611,10 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 // For example:
 //
 //	score, err := catalog.FindingImportance(id, reported, overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(score)
 func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importance) (int, error) {
 	entry, err := catalog.findRule(id)
 	if err != nil {
@@ -624,6 +649,10 @@ func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importan
 // For example:
 //
 //	prompt, err := catalog.Prompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
 func (catalog Catalog) Prompt(overrides Importance) (string, error) {
 	rules, err := catalog.renderRules(overrides, false)
 	if err != nil {
@@ -646,6 +675,10 @@ func (catalog Catalog) Prompt(overrides Importance) (string, error) {
 // For example:
 //
 //	text, err := catalog.OutputPolicy()
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func (catalog Catalog) OutputPolicy() (string, error) {
 	rules, err := catalog.renderRules(nil, true)
 	if err != nil {

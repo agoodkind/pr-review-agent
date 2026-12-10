@@ -19,6 +19,10 @@ var _ review.FileContentClassifier = (*Client)(nil)
 // For example:
 //
 //	completion, err := client.ClassifyFileContent(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Model)
 func (client *Client) ClassifyFileContent(
 	ctx context.Context,
 	prompt string,
