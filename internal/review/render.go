@@ -31,6 +31,7 @@ type Summary struct {
 	DecisionReason             string
 	ApprovalWithheld           bool
 	Report                     Report
+	ScopeNote                  string
 	OmissionsAccepted          bool
 	// Blocking states what a requesting-changes verdict is waiting on, one
 	// entry per cause. A block that names nothing reads as a silent repeat, so
@@ -48,6 +49,7 @@ type Summary struct {
 	Published               []domain.Finding
 	Fallback                []domain.Finding
 	Metadata                []domain.Finding
+	PRFindings              []domain.Finding
 	metadataForSummary      []domain.Finding
 	metadataCheckpoint      *findingCheckpoint
 	fallbackCheckpoint      *findingCheckpoint
@@ -82,12 +84,16 @@ func (summary Summary) Verdict() (string, error) {
 						Decision          domain.ReviewDecision
 						Metadata          bool
 						MetadataInSummary bool
+						PRFindings        bool
+						HasInline         bool
 					}{
 						Decision: summary.Decision,
 						Metadata: len(
 							unpublishedSummaryFindings(summary, summary.Metadata),
 						) > 0,
 						MetadataInSummary: len(summary.metadataForSummary) > 0,
+						PRFindings:        len(summary.PRFindings) > 0,
+						HasInline:         len(summary.Blocking) > 0 || len(summary.Published) > 0,
 					},
 				),
 			),
@@ -158,6 +164,10 @@ func RenderBody(summary Summary) (string, error) {
 		parts = append(parts, rendering.capture(renderReportSection(summary.Report)))
 	}
 
+	if scopeNote := rendering.capture(renderScopeNoteSection(summary.ScopeNote)); scopeNote != "" {
+		parts = append(parts, scopeNote)
+	}
+
 	if summary.FileAssessmentsDisplay == reviewrules.FindingsExpanded {
 		parts = append(
 			parts,
@@ -208,6 +218,58 @@ func renderReportSection(report Report) (string, error) {
 	)
 }
 
+func renderScopeNoteSection(scopeNote string) (string, error) {
+	var rendering renderState
+
+	value := sanitizeReportText(scopeNote)
+	if value == "" {
+		return rendering.finish("")
+	}
+
+	return rendering.finish(
+		rendering.capture(renderOutputTemplate("output.scope_note", reflect.ValueOf(value))),
+	)
+}
+
+func renderPRFindings(findings []domain.Finding) (string, error) {
+	var rendering renderState
+
+	if len(findings) == 0 {
+		return rendering.finish("")
+	}
+
+	sorted := append([]domain.Finding(nil), findings...)
+	sortFindings(sorted)
+
+	type prFindingDisplay struct {
+		Title string
+		Body  string
+	}
+
+	sections := make([]prFindingDisplay, 0, len(sorted))
+	for _, finding := range sorted {
+		if finding.EffectiveSurface() != domain.FindingPullRequest || finding.Validate() != nil {
+			continue
+		}
+
+		sections = append(
+			sections,
+			prFindingDisplay{
+				Title: sanitizeReportText(finding.Title),
+				Body:  sanitizeReportText(finding.Body),
+			},
+		)
+	}
+
+	if len(sections) == 0 {
+		return rendering.finish("")
+	}
+
+	return rendering.finish(
+		rendering.capture(renderOutputTemplate("output.pr_findings", reflect.ValueOf(sections))),
+	)
+}
+
 func renderReportSummary(report Report) (string, error) {
 	var rendering renderState
 	value := sanitizeReportText(report.Summary)
@@ -241,7 +303,8 @@ const (
 func renderVerdictSection(summary Summary, blockWithdrawn bool) (string, error) {
 	var rendering renderState
 	if summary.Decision == domain.ReviewDecisionApprove &&
-		strings.TrimSpace(summary.Report.Summary) == "" {
+		strings.TrimSpace(summary.Report.Summary) == "" &&
+		len(summary.PRFindings) == 0 {
 		return "", nil
 	}
 

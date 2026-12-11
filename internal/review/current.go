@@ -157,6 +157,7 @@ func (service *Service) refreshedSummary(
 		Report: Report{
 			Summary: "",
 		},
+		ScopeNote:               "",
 		Blocking:                blocking,
 		Models:                  nil,
 		Usage:                   UsageFromContext(ctx),
@@ -170,6 +171,7 @@ func (service *Service) refreshedSummary(
 		Published:               nil,
 		Fallback:                nil,
 		Metadata:                refreshed.metadata,
+		PRFindings:              nil,
 		metadataForSummary:      nil,
 		metadataCheckpoint:      refreshed.metadataCheckpoint,
 		fallbackCheckpoint:      nil,

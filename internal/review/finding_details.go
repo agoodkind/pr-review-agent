@@ -20,6 +20,10 @@ func renderSummaryFindings(summary Summary) (string, error) {
 		}
 	}
 
+	if prFindings := state.capture(renderPRFindings(summary.PRFindings)); prFindings != "" {
+		parts = append(parts, prFindings)
+	}
+
 	if fallback := state.capture(
 		renderFallbackFindings(unpublishedSummaryFindings(summary, summary.Fallback)),
 	); fallback != "" {

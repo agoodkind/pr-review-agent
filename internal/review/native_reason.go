@@ -105,10 +105,20 @@ func (service *Service) nativeBlockingReason(
 
 	var empty reviewrules.PromptData
 
-	candidates := make([]nativeBlockingFinding, 0, len(summary.Metadata))
+	candidates := make([]nativeBlockingFinding, 0, len(summary.Metadata)+len(summary.PRFindings))
 	for _, finding := range summary.Metadata {
-		if finding.EffectiveSurface() == domain.FindingFile || finding.Validate() != nil {
+		if finding.EffectiveSurface() == domain.FindingFile ||
+			finding.EffectiveSurface() == domain.FindingPullRequest ||
+			finding.Validate() != nil {
 			return empty, errors.New("native rejection requires an actionable metadata finding")
+		}
+
+		candidates = append(candidates, nativeBlockingFinding{finding: finding, url: summaryURL})
+	}
+
+	for _, finding := range summary.PRFindings {
+		if finding.EffectiveSurface() != domain.FindingPullRequest || finding.Validate() != nil {
+			return empty, errPRFindingNotActionable
 		}
 
 		candidates = append(candidates, nativeBlockingFinding{finding: finding, url: summaryURL})

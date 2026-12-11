@@ -259,6 +259,7 @@ func (progress *reviewProgress) summary(now time.Time) Summary {
 		Report: Report{
 			Summary: "",
 		},
+		ScopeNote:         "",
 		OmissionsAccepted: false,
 		// A failed run carries no verdict, so there is nothing for it to be
 		// waiting on and nothing to name.
@@ -279,6 +280,7 @@ func (progress *reviewProgress) summary(now time.Time) Summary {
 		Fallback:                   progress.fallback,
 		fallbackCheckpoint:         progress.fallbackCheckpoint,
 		Metadata:                   progress.metadata,
+		PRFindings:                 nil,
 		metadataForSummary:         nil,
 		metadataCheckpoint:         progress.metadataCheckpoint,
 		MetadataRevision:           progress.metadataRevision,

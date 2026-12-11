@@ -207,12 +207,40 @@ func findSummaryComment(
 			continue
 		}
 
-		if marker.HasState(comment.Body) || marker.HasSummary(comment.Body) {
+		if marker.HasState(comment.Body) || marker.HasSummary(comment.Body) ||
+			marker.HasCheckpointV2(comment.Body) {
 			return comment, true
 		}
 	}
 
 	return githubapp.IssueComment{ID: 0, Author: "", Body: ""}, false
+}
+
+// humanIssueComments returns non-bot top-level pull request comments without
+// internal review markers so Stage 3 can weigh author explanations.
+func humanIssueComments(
+	comments []githubapp.IssueComment,
+	botLogin string,
+) []githubapp.IssueComment {
+	filtered := make([]githubapp.IssueComment, 0, len(comments))
+	for _, comment := range comments {
+		if strings.EqualFold(comment.Author, botLogin) {
+			continue
+		}
+
+		if strings.TrimSpace(comment.Body) == "" {
+			continue
+		}
+
+		if marker.HasState(comment.Body) || marker.HasSummary(comment.Body) ||
+			marker.HasCheckpointV2(comment.Body) {
+			continue
+		}
+
+		filtered = append(filtered, comment)
+	}
+
+	return filtered
 }
 
 // readState returns the durable state from the service's comment, and false
