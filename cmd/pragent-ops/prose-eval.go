@@ -226,7 +226,7 @@ func proseEval(ctx context.Context, args []string, stdout io.Writer, stderr io.W
 
 	selected := cfg.Providers[0]
 
-	policyHeader, err := review.PolicyHeader(
+	policyHeader, err := review.ProseAuditPolicy(
 		cfg.ReviewPolicy,
 		cfg.MinimumImportance,
 		cfg.RuleImportance,
@@ -401,18 +401,23 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 		return proseCaseResult{}, err
 	}
 
+	transport := &probeTransport{base: http.DefaultTransport, statuses: make(map[int]int)}
+	client := openai.NewClient(cfg, &http.Client{Transport: transport})
+
 	chunks, err := diff.ChunkInput(input, cfg.PromptBytes())
 	if err != nil {
 		return proseCaseResult{}, err
 	}
 
-	chunks, err = review.BoundReviewChunks(
+	chunks, err = review.BoundProseAuditChunks(
 		chunks,
 		input.Files,
+		"",
 		cfg.MinimumImportance,
 		"",
 		cfg.ReviewPolicy,
 		cfg.PromptBytes(),
+		client,
 	)
 	if err != nil {
 		return proseCaseResult{}, err
@@ -425,8 +430,6 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 	fileIndex := review.BuildFileIndex(input.Files)
 	metadataIndex := review.BuildMetadataIndex(input.Metadata)
 	ctx, recorder := review.WithUsageRecorder(ctx)
-	transport := &probeTransport{base: http.DefaultTransport, statuses: make(map[int]int)}
-	client := openai.NewClient(cfg, &http.Client{Transport: transport})
 	result := proseCaseResult{
 		ID:                scenario.ID,
 		Provenance:        scenario.Provenance,
@@ -452,8 +455,9 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 			return result, errors.New("evaluation input has incomplete hunk coverage")
 		}
 
-		prompt, promptErr := review.BuildPrompt(
+		prompt, promptErr := review.BuildProseAuditPrompt(
 			chunk,
+			"",
 			cfg.MinimumImportance,
 			"",
 			cfg.ReviewPolicy,
@@ -466,7 +470,7 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 		result.PromptSHA256 = append(result.PromptSHA256, proseSHA256([]byte(prompt)))
 		result.PromptBytes = append(result.PromptBytes, len(prompt))
 		requestCtx, cancel := modelrequest.WithTimeout(ctx, client, cfg.ReviewChunkTimeout)
-		completion, requestErr := client.Review(requestCtx, prompt)
+		completion, requestErr := client.AuditProse(requestCtx, prompt)
 
 		cancel()
 
@@ -477,10 +481,10 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 			continue
 		}
 
-		result.RawFindings = append(result.RawFindings, completion.Result.Findings...)
+		result.RawFindings = append(result.RawFindings, completion.Findings...)
 		grounded := review.GroundedFindings(
 			ctx,
-			completion.Result.Findings,
+			completion.Findings,
 			fileIndex,
 			metadataIndex,
 			chunk.Text,
@@ -490,13 +494,6 @@ func evaluateProseCase(ctx context.Context, cfg config.Config, scenario proseCas
 			result.Findings,
 			review.EligibleFindings(grounded, fileIndex, metadataIndex, cfg.MinimumImportance)...,
 		)
-		if len(completion.InspectionRequests) > 0 {
-			result.Completed = false
-			result.Errors = append(
-				result.Errors,
-				"the review requires supporting evidence from the review service",
-			)
-		}
 	}
 
 	result.Usage = recorder.Summary()
