@@ -125,22 +125,21 @@ Edit the `human_review` object in `config/review-service.json` using the rule-ch
 
 ## Configure file review scope
 
-Edit `file_classification` in `config/review-service.json` using the rule-change procedure below to configure deterministic manifest `auto_skip` rules, repository inspection exclusions, and path guidance. Trusted detectors and path exclusions mark generated, vendor, dependency, lockfile, and binary artifacts as advisory `auto_skip` entries in the local Git manifest. Review overrides prevent automatic skipping on matching paths.
+Edit `file_classification` in `config/review-service.json` using the rule-change procedure below to configure deterministic manifest `auto_skip` rules and repository inspection exclusions. Trusted detectors and path exclusions mark generated, vendor, dependency, lockfile, and binary artifacts as advisory `auto_skip` entries in the local Git manifest. Review overrides prevent automatic skipping on matching paths.
 
-Active file scope and guidance settings:
+Active `config/review-service.json` file scope settings:
 
 | Setting | Behavior |
 | --- | --- |
+| `file_classification.allowed_exclusions` | Permits content kinds (`generated`, `encrypted`, `binary`, `dependency`, `data`, `external`) for `trusted_detectors` and `path_exclusions` `auto_skip` entries. |
 | `file_classification.trusted_detectors` | Selects generated, vendor, binary, and repository attribute detectors with an allowed content kind and explanation for deterministic manifest `auto_skip` entries. |
 | `file_classification.header_patterns` | Selects explicit generated declarations in the initial comment header using Go regular expressions. |
 | `file_classification.maximum_header_bytes` | Bounds the initial source bytes inspected by configured header patterns. |
 | `file_classification.path_exclusions` | Selects artifact paths or basenames to mark `auto_skip` with an allowed content kind and explanation. |
 | `file_classification.review_overrides` | Prevents deterministic `auto_skip` flagging on matching paths so normal Stage 1 triage prioritizes them. |
 | `file_classification.uncertain_content_prefixes` | Marks encrypted or opaque file prefixes that `read_file` excludes from repository inspection excerpts. |
-| `file_classification.instructions` | Defines shared scope guidance, including parent-only submodule instructions. |
-| `file_classification.path_instructions` | Adds trusted instructions to prompts for paths matching Go `path.Match` patterns. A star matches within one path component. |
 
-The configuration loader still validates legacy schema fields from earlier releases (`file_classification.allowed_exclusions`, `maximum_evidence_bytes`, `maximum_preview_bytes`, `maximum_direct_review_bytes`, `maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, `file_assessments_display`, `relationship_review.enabled`, and `relationship_review.maximum_pairs`). The hybrid three-stage pipeline no longer runs contextual file classification preflight, persisted file assessment tables, or pairwise relationship gating.
+Prompt-file instructions under `file_classification.instructions` and `file_classification.path_instructions` in `config/review-prompts.json` apply only to legacy metadata-only chunk prompts and do not run during the hybrid three-stage file pipeline. The configuration loader still validates legacy compatibility fields from earlier releases (`file_classification.maximum_evidence_bytes`, `maximum_preview_bytes`, `maximum_direct_review_bytes`, `maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, `file_assessments_display`, `relationship_review.enabled`, and `relationship_review.maximum_pairs`), while the hybrid pipeline does not execute contextual file classification preflight, persisted file assessment tables, or pairwise relationship gating.
 
 ## Configure provider order
 
@@ -164,7 +163,7 @@ The selected appearance changes only the check conclusion. The check title and t
 
 Unread areas stay pending. Automatic reassessment retries those pending areas when enabled. A later push updates the pull request delta and merges pending changes.
 
-The shipped reassessment configuration does not enforce an attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Set `retry_declined` to retry checks that concluded `action_required` because inline comment publication failed or coverage stayed incomplete. A declined review does not count as completed coverage.
+The shipped reassessment configuration does not enforce an attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Unfinished Stage 2 runs record an `incomplete` outcome that retries automatically regardless of `retry_declined`. Set `retry_declined` to retry `declined` checks that concluded `action_required` because inline comment publication fell back to the summary or a verdict refresh stayed withheld. A declined review does not count as completed coverage.
 
 Configure each provider's quota fields using the [quota reference](quotas.md). Select input and output when matching OpenAI's complimentary data-sharing allowance. Keep the quota endpoint and its Durable Object binding configured when any provider has a cap.
 
