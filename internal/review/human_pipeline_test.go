@@ -493,10 +493,6 @@ func (model *humanPipelineModel) Review(_ context.Context, _ string) (Completion
 	return Completion{}, errHumanTestLegacyNotAllowed
 }
 
-func (model *humanPipelineModel) Consolidate(_ context.Context, _ string) (Consolidation, error) {
-	return Consolidation{}, errHumanTestLegacyNotAllowed
-}
-
 func (model *humanPipelineModel) Orient(
 	_ context.Context,
 	prompt string,

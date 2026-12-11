@@ -17,7 +17,6 @@ import (
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/policytest"
-	"goodkind.io/pr-review-agent/internal/review"
 )
 
 // repositorySource reads immutable Git objects and exposes incomplete patch representations.
@@ -229,21 +228,19 @@ func TestCollectorPreservesGitlinkCoordinatesAndRepositoryContext(t *testing.T) 
 
 				policy := policytest.Load(t)
 
-				assessments, unresolved, err := review.PlanFileAssessments(input, policy)
-				if err != nil || len(unresolved) != 0 || len(assessments) != 1 ||
-					assessments[0].Action != domain.FileActionReview ||
-					assessments[0].ContentReviewRequirement != domain.ContentReviewRequired {
+				excluded, reason := diff.ShouldAutoSkipFile(
+					input.Files[0].Path,
+					input.Files[0].Gap == diff.CoverageGapBinary,
+					input.Files[0].IsSubmodule(),
+					input.Files[0].CurrentContent,
+					input.Files[0].Attributes,
+					policy,
+				)
+				if excluded {
 					t.Fatalf(
-						"A vendor path must retain parent gitlink review: assessments=%+v unresolved=%d error=%v",
-						assessments,
-						len(unresolved),
-						err,
+						"A vendor path must retain parent gitlink review, but auto-skip excluded it: %q",
+						reason,
 					)
-				}
-
-				planned, _, err := review.PlanFileContentReview(input, assessments, policy)
-				if err != nil || len(planned.Files) != 1 {
-					t.Fatalf("Content selection must retain the parent pointer change: %v", err)
 				}
 
 				raw := "Subproject commit " + second + "\n"
@@ -251,7 +248,7 @@ func TestCollectorPreservesGitlinkCoordinatesAndRepositoryContext(t *testing.T) 
 					t.Fatal("Repository metadata changed the raw gitlink's line coordinates.")
 				}
 
-				chunks, err := diff.ChunkInput(diff.ReviewInput{Files: planned.Files}, 80000)
+				chunks, err := diff.ChunkInput(diff.ReviewInput{Files: input.Files}, 80000)
 				if err != nil {
 					t.Fatal(err)
 				}

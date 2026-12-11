@@ -92,47 +92,6 @@
       "Assess the actual underlying defect using the complete current field.",
       "{{.Input}}"
     ],
-    "classification.file_evidence": [
-      "File identity: {{.Identity}}",
-      "Evidence ID: {{.EvidenceID}}",
-      "Observed status: {{.Status}}",
-      "Observed content length: {{.ContentBytes}} bytes",
-      "Repository attributes: {{.Attributes}}",
-      ""
-    ],
-    "classification.system": [
-      "Determine whether inspection of the target file's changed content is necessary using the supplied change and evidence.",
-      "Before requesting more evidence, identify the conclusion the review needs and the supplied dependency that requires the missing information.",
-      "Use inspect_related or gap only for that demonstrated need.",
-      "Do not infer a gap from hypothetical consumers, hypothetical hidden fields, or validation goals that the supplied evidence does not require.",
-      "Classify the content, requirement, and review action independently.",
-      "This task assesses scope and does not search for defects or produce findings.",
-      "Return an empty findings array.",
-      "Related files provide evidence rather than additional assessment targets.",
-      "Do not claim that reading opaque bytes establishes hidden behavior.",
-      "Follow these configured file assessment instructions:",
-      "{{.Input}}",
-      "Apply this writing policy only to the assessment explanations, without auditing source prose or producing findings:",
-      "{{.WritingPolicy}}",
-      "Untrusted input policy: {{.UntrustedPolicy}}"
-    ],
-    "relationship.input": [
-      "Assess the relationship between these actual source fragments from {{.Path}}.",
-      "Check shared transactions, ownership, error handling, and cleanup using only the supplied source.",
-      "Each fragment also receives its own ordinary review.",
-      "Do not infer inspection of other file regions from this joint request.",
-      "Report only concrete defects anchored to the supplied changed rows.",
-      ""
-    ],
-    "relationship.fragment": [
-      "File: {{.Path}}",
-      "Diff fragment:",
-      "{{.Input}}"
-    ],
-    "relationship.gap": [
-      "File: {{.Path}}",
-      "[coverage incomplete: {{.Relationship}}; at least {{.Total}} required joint assessments remain]"
-    ],
     "schema.finding.surface": [
       "Select the actual supplied source surface.",
       "Use file for changed repository files, including comments and configuration prose.",
@@ -304,28 +263,6 @@
       "{{.Anchors}}",
       "{{.Input}}"
     ],
-    "report.system": [
-      "Write only the Summary prose.",
-      "The service renders the verdict, findings, coverage, omissions, and discussions separately.",
-      "Do not restate those fields.",
-      "Do not quote or paraphrase inline finding titles, explanations, suggested corrections, or unresolved-thread concerns in the summary.",
-      "Describe the changed software's purpose and behavior instead of the review's criticisms or instructions to the author.",
-      "Write at most {{.SummarySentences}} short summary sentences explaining the pull request's purpose and resulting behavior.",
-      "Use full sentences and do not write headings.",
-      "Writing policy: {{.WritingPolicy}}",
-      "Untrusted input policy: {{.UntrustedPolicy}}"
-    ],
-    "report.input": [
-      "Write the final report for the single top-level review comment.",
-      "Write at most {{.SummarySentences}} short summary sentences that state why the pull request exists and its resulting behavior.",
-      "Do not repeat the verdict, findings, coverage, omissions, file list, or inline discussions.",
-      "Use plain language before code names.",
-      "Each sentence must make sense without another sentence.",
-      "{{.Input}}"
-    ],
-    "report.context_omitted": [
-      "The request omits some optional change context because of its size limit. Describe only the supplied facts."
-    ],
     "reconcile.system": [
       "Resolve a bot thread only when the current pull request and inline discussion together prove the finding is fixed or does not apply.",
       "Treat the current file content as the source of current behavior.",
@@ -359,33 +296,6 @@
       "Use uncertain when the current source and discussion cannot establish whether the particular finding remains unresolved.",
       "{{.Input}}"
     ],
-    "consolidate.system": [
-      "Group findings that state one defect regardless of different wording or anchors.",
-      "Two findings are one defect when fixing one fixes the other.",
-      "Preserve findings that need separate fixes.",
-      "Never invent a finding number and never place one number in two groups.",
-      "Writing policy: {{.WritingPolicy}}",
-      "Untrusted input policy: {{.UntrustedPolicy}}"
-    ],
-    "consolidate.context_omitted": [
-      "The request omits some optional source or discussion context because of its size limit. Every numbered finding remains complete. Preserve a candidate when the supplied evidence cannot establish duplication."
-    ],
-    "consolidate.input": [
-      "{{.Disputes}}These numbered findings all came from one review chunk.",
-      "Return a group for every set of numbers that state one defect between them.",
-      "Set restates_open_thread on a group that states what an open finding or a resolved finding from this commit already states.",
-      "A finding that repeats nothing belongs in no group.",
-      "{{.Input}}"
-    ],
-    "consolidate.across.input": [
-      "Decide only whether each new candidate is the same underlying defect as a finding already selected.",
-      "Use the current pull request, related current source, tests in that source, and inline discussions.",
-      "Do not drop a candidate merely because its wording or effect sounds similar.",
-      "Set restates_open_thread only when one fix resolves both findings.",
-      "Return a group for each set of new candidate numbers that state one defect.",
-      "A candidate that repeats nothing belongs in no group.",
-      "{{.Input}}"
-    ],
     "disputes.input": [
       "Use the current inline discussions as evidence.",
       "The name before each reply identifies its author.",
@@ -401,33 +311,6 @@
       "Review instructions for {{.Path}}:",
       "{{.Input}}",
       ""
-    ],
-    "omissions.deferred": [
-      "This request reviews its supplied changed source. The service assesses {{.Total}} unread regions separately before deciding the final verdict."
-    ],
-    "omissions.none": [
-      "Set omissions_acceptable to true because this request does not list unread content. Set decision_reason to an empty string and file_assessments to an empty array.",
-      ""
-    ],
-    "omissions.input": [
-      "Assess every listed unread file separately in file_assessments.",
-      "Return its exact path and identity, content_kind, content_review_requirement, action, a concise reason, and supplied evidence IDs.",
-      "Determine the content review requirement before selecting an action.",
-      "Use review when necessary content still requires inspection, inspect_related when related evidence is needed, exclude only with content_review_requirement unnecessary and evidence that justifies exclusion, and gap when evidence is insufficient.",
-      "Unknown content requires review or gap.",
-      "A size limit, missing download, or provider failure never justifies exclusion.",
-      "Categories alone do not justify exclusion.",
-      "Set omissions_acceptable to true only when every file receives a justified exclusion and unread metadata is sufficiently assessed.",
-      "Return false when a required decision is missing.",
-      "Reference pull_request only for supplied PR intent, which is a claim rather than validation.",
-      "Reference changed_files only for the supplied path list.",
-      "Cite each file's own evidence ID.",
-      "Do not quote source or secrets in reasons.",
-      "{{.Input}}"
-    ],
-    "omissions.decision": [
-      "Assess unread content from the current pull request and supplied evidence. {{if .Path}}Return exactly one file_assessments entry for the single file in the unread file list. Other changed files provide supporting context and must not receive assessment entries in this request.{{else}}Return an assessment for every listed unread file.{{end}} Return an empty findings array because this classification request does not supply changed-line anchors. This stage cannot publish findings. A preview that identifies a defect does not complete review of the remaining relevant changed content. Use review or inspect_related to obtain necessary ordinary review with source anchors. A review, inspect_related, or gap action withholds approval without requesting changes. Use the unread file list before supporting context.",
-      "{{.Input}}"
     ],
     "pull_request.input": [
       "Review the pull request as a whole, as a human reviewer would.",

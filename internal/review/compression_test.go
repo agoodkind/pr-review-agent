@@ -25,8 +25,7 @@ func TestOversizedCompressedAssessmentWithholdsApproval(t *testing.T) {
 	}
 
 	_, err := readCompressedFileAssessments(compressed.Bytes())
-	var failure *AssessmentValidationError
-	if !errors.As(err, &failure) || failure.Limit != maximumAssessmentDecodedBytes {
+	if !errors.Is(err, errAssessmentPersistenceLimit) {
 		t.Fatalf("Decompression must enforce the decoded byte limit: %v", err)
 	}
 
@@ -140,9 +139,7 @@ func TestFileAssessmentStoragePreservesPublishedRecords(t *testing.T) {
 
 	limit := len(marker) - 1
 	_, err = marshalFileAssessmentMarker(assessments, limit)
-	var failure *AssessmentValidationError
-	if !errors.As(err, &failure) || failure.Code != AssessmentPersistenceLimit ||
-		failure.Observed != len(marker) || failure.Limit != limit {
+	if !errors.Is(err, errAssessmentPersistenceLimit) {
 		t.Fatalf(
 			"A record above the allowance must report its encoded size and limit, got %v.",
 			err,
@@ -189,13 +186,7 @@ func TestCompressedAssessmentStillEnforcesConfiguredAllowance(t *testing.T) {
 
 	for _, allowance := range []int{0, 1, 48000} {
 		stored, err := marshalFileAssessmentMarker(assessments, allowance)
-		var failure *AssessmentValidationError
-		if stored != "" || !errors.As(
-			err,
-			&failure,
-		) || failure.Code != AssessmentPersistenceLimit ||
-			failure.Observed <= allowance ||
-			failure.Limit != allowance {
+		if stored != "" || !errors.Is(err, errAssessmentPersistenceLimit) {
 			t.Fatalf("The assessment must fail at the configured allowance %d: %v", allowance, err)
 		}
 	}

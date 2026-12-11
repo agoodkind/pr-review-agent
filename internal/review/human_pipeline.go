@@ -27,7 +27,11 @@ const (
 	smallPRAreaID                 = "small-pr"
 )
 
-var errHumanWorkerPanic = errors.New("human review worker panicked")
+var (
+	errHumanWorkerPanic         = errors.New("human review worker panicked")
+	errHumanReviewModelRequired = errors.New("review model does not implement HumanReviewModel")
+	errManifestSourceRequired   = errors.New("github client does not implement ManifestSource")
+)
 
 type timedHumanReviewModel struct {
 	base    HumanReviewModel
@@ -192,42 +196,6 @@ type stage2WorkItem struct {
 	index   int
 }
 
-func (service *Service) tryReviewOwedWorkHuman(
-	ctx context.Context,
-	job domain.ReviewJob,
-	checkRun githubapp.CheckRun,
-	pullRequest githubapp.PullRequest,
-	reviews []githubapp.Review,
-	startedAt time.Time,
-	progress *reviewProgress,
-	settings reviewSettings,
-	state marker.State,
-	fromScratch bool,
-) (bool, error) {
-	humanModel, hasHumanModel := service.model.(HumanReviewModel)
-	manifestSource, hasSource := service.github.(diff.ManifestSource)
-	if !hasHumanModel || !hasSource {
-		return false, nil
-	}
-
-	err := service.reviewOwedWorkHuman(
-		ctx,
-		job,
-		checkRun,
-		pullRequest,
-		reviews,
-		startedAt,
-		progress,
-		settings,
-		state,
-		fromScratch,
-		humanModel,
-		manifestSource,
-	)
-
-	return true, err
-}
-
 func (service *Service) reviewOwedWorkHuman(
 	ctx context.Context,
 	job domain.ReviewJob,
@@ -239,9 +207,31 @@ func (service *Service) reviewOwedWorkHuman(
 	settings reviewSettings,
 	state marker.State,
 	fromScratch bool,
-	humanModel HumanReviewModel,
-	manifestSource diff.ManifestSource,
 ) error {
+	humanModel, hasHumanModel := service.model.(HumanReviewModel)
+	if !hasHumanModel {
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureAnalysis,
+			errHumanReviewModelRequired,
+		)
+	}
+
+	manifestSource, hasSource := service.github.(diff.ManifestSource)
+	if !hasSource {
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureDiff,
+			errManifestSourceRequired,
+		)
+	}
+
 	run, err := service.prepareHumanPipelineRun(
 		ctx,
 		job,

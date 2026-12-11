@@ -447,9 +447,7 @@ func (tracker *inspectionTracker) runBatch(
 
 		key := request
 		key.Reason = ""
-		if key.Operation == InspectionReadFile &&
-			key.StartLine == 0 &&
-			(key.Query == "" || key.EndLine > 0) {
+		if key.Operation == InspectionReadFile && key.StartLine == 0 {
 			key.StartLine = 1
 		}
 

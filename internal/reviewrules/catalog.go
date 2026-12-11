@@ -215,16 +215,10 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 		"metadata.reassess.system",
 		"metadata.reassess.input",
 		"schema.file_assessment.reason",
-		"classification.system",
-		"classification.file_evidence",
 	} {
 		if _, exists := compiled[name]; !exists {
 			return Policy{}, fmt.Errorf("required prompt template %q is missing", name)
 		}
-	}
-
-	if err := validateRelationshipTemplates(settings.RelationshipReview, compiled); err != nil {
-		return Policy{}, err
 	}
 
 	if settings.Limits.InspectionRequests > 0 {

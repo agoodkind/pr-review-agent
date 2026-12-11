@@ -582,8 +582,14 @@ func (inspector *repositoryInspector) checkContent(file diff.FileContext) error 
 		)
 	}
 
-	if kind, _, excluded := deterministicExclusion(file, inspector.policy); excluded &&
-		inspector.policy.AllowsContentExclusion(kind) {
+	if excluded, _ := diff.ShouldAutoSkipFile(
+		file.Path,
+		file.Gap == diff.CoverageGapBinary,
+		file.IsSubmodule(),
+		file.CurrentContent,
+		file.Attributes,
+		inspector.policy,
+	); excluded {
 		return errInspectionExcluded
 	}
 

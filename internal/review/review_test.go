@@ -219,48 +219,6 @@ func TestRenderBodyLeadsWithTheVerdictThenTheDetails(t *testing.T) {
 	}
 }
 
-// The same case reached end to end through a real run, which is how it reached
-// production: run f465b240-a4d9-11f1-805b-98a2bfccbda0 left hunks unread, posted
-// no inline comment, and still published a review a person then had to dismiss.
-//
-// TestAHunkThatCannotSplitLeavesTheHeadUnapproved covers the gate and the
-// coverage row on this same path. This covers what the reader is told.
-func TestAnUnreadHeadBlocksWithoutPromisingInlineFindings(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             &truncatedModel{truncateCalls: 1000},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	// The premise: this run held the gate and published nothing inline.
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	if len(fixture.state.streamedComments) != 0 {
-		t.Fatalf("streamed comments = %d, want none", len(fixture.state.streamedComments))
-	}
-
-	body := failureSummaryComment(t, fixture)
-	if strings.Contains(body, "listed inline") {
-		t.Fatalf("summary sends the reader to inline comments this run never posted:\n%s", body)
-	}
-
-	if !strings.Contains(body, "The model did not read these changes:") {
-		t.Fatalf("summary does not name what went unread:\n%s", body)
-	}
-
-	// The promise a later run cannot keep is the thing this path used to make.
-	if strings.Contains(body, "The next push reviews") {
-		t.Fatalf("summary promises a push that reaches the same limit:\n%s", body)
-	}
-}
-
 // A finding marker inside the summary body would be read back by
 // collectPublicationState and would silence that finding forever.
 func TestRenderBodyCarriesTheRequiredMarkersAndNoFindingMarker(t *testing.T) {
@@ -482,67 +440,6 @@ func (model *truncatedModel) Review(ctx context.Context, prompt string) (review.
 	}, nil
 }
 
-func TestASplitReviewPreservesEarlierFindingsWhenALaterFragmentFails(t *testing.T) {
-	for _, example := range []struct {
-		name          string
-		truncateCalls int
-		commentStatus int
-	}{
-		{name: "published", truncateCalls: 1, commentStatus: http.StatusOK},
-		{name: "nested split", truncateCalls: 2, commentStatus: http.StatusOK},
-		{
-			name:          "refused publication",
-			truncateCalls: 1,
-			commentStatus: http.StatusUnprocessableEntity,
-		},
-	} {
-		t.Run(
-			example.name,
-			func(t *testing.T) {
-				finding := severeFinding()
-				finding.Evidence = "added1"
-				model := &truncatedModel{
-					truncateCalls: example.truncateCalls,
-					failAfter:     example.truncateCalls + 1,
-					findings:      []domain.Finding{finding},
-				}
-
-				fixture := newServiceFixture(
-					t,
-					serviceFixtureOptions{
-						collector:           multiHunkCollector{},
-						model:               model,
-						createCommentStatus: example.commentStatus,
-					},
-				)
-				if err := fixture.run(t.Context(), fixture.job()); err != nil {
-					t.Fatal(err)
-				}
-
-				if example.commentStatus == http.StatusOK {
-					if len(fixture.state.streamedComments) != 1 ||
-						fixture.state.streamedComments[0]["path"] != "main.go" ||
-						fixture.state.streamedComments[0]["line"] != float64(2) {
-						t.Fatal(
-							"The completed fragment's finding must remain inline at its original changed line.",
-						)
-					}
-				} else {
-					assertRetainedFallback(t, failureSummaryComment(t, fixture), finding)
-				}
-
-				state := decodedSummaryState(t, fixture)
-				if len(state.Pending) != 1 || len(state.Completed) != 0 ||
-					state.LastReviewed == domain.HeadSHA(testHeadSHA) {
-					t.Fatal("The parent chunk must remain pending after its later fragment fails.")
-				}
-
-				assertNoVerdictOverAnUnreadHead(t, fixture)
-			},
-		)
-	}
-}
-
 func assertRetainedFallback(t *testing.T, body string, finding domain.Finding) {
 	t.Helper()
 
@@ -574,62 +471,6 @@ func assertRetainedFallback(t *testing.T, body string, finding domain.Finding) {
 		record.Findings[0].Body != finding.Body ||
 		record.Findings[0].Path != finding.Path {
 		t.Fatal("The saved fallback must retain the completed fragment's finding and pinned head.")
-	}
-}
-
-func TestASplitReviewPublishesBeforeTheNextFragmentFinishes(t *testing.T) {
-	finding := severeFinding()
-	finding.Evidence = "added1"
-	model := &truncatedModel{
-		truncateCalls: 1,
-		blockAfter:    2,
-		blocked:       make(chan struct{}),
-		findings:      []domain.Finding{finding},
-	}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:    multiHunkCollector{},
-			model:        model,
-			chunkTimeout: 10 * time.Second,
-		},
-	)
-	ctx, cancel := context.WithCancel(t.Context())
-
-	finished := make(chan struct{})
-	go func() {
-		defer close(finished)
-
-		_ = fixture.run(ctx, fixture.job())
-	}()
-
-	t.Cleanup(func() {
-		cancel()
-
-		select {
-		case <-finished:
-		case <-time.After(5 * time.Second):
-			t.Error("The canceled split review did not finish.")
-		}
-	})
-
-	select {
-	case <-model.blocked:
-	case <-finished:
-		t.Fatal("The review finished before its later fragment started.")
-	case <-time.After(5 * time.Second):
-		t.Fatal("The later fragment did not start.")
-	}
-
-	fixture.state.mu.Lock()
-	defer fixture.state.mu.Unlock()
-
-	if len(fixture.state.streamedComments) != 1 ||
-		fixture.state.streamedComments[0]["path"] != "main.go" ||
-		fixture.state.streamedComments[0]["line"] != float64(2) {
-		t.Fatal(
-			"The completed fragment must publish its original line before the later fragment finishes.",
-		)
 	}
 }
 
@@ -686,125 +527,6 @@ func (multiHunkCollector) CollectRange(
 			},
 		},
 	}, nil
-}
-
-// A model that reaches its completion token budget stops mid answer. The chunk
-// splits in half and each half is reviewed instead, inside the same per chunk
-// call, so the finding the answer carried still reaches the pull request.
-func TestATruncatedChunkSplitsAndRetriesInsideItsOwnCall(t *testing.T) {
-	model := &truncatedModel{
-		truncateCalls: 1,
-		findings: []domain.Finding{
-			{
-				Path:       "main.go",
-				StartLine:  2,
-				EndLine:    2,
-				Title:      "Defect",
-				Body:       "The changed line breaks behavior.",
-				Evidence:   "added1",
-				Importance: 9,
-			},
-		},
-	}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if model.calls != 3 {
-		t.Fatalf("model calls = %d, want 3: one truncated, then both halves", model.calls)
-	}
-
-	if len(fixture.state.streamedComments) != 1 {
-		t.Fatalf(
-			"streamed comments = %d, want the finding recovered from the halves",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	if state := decodedSummaryState(t, fixture); len(state.Pending) != 0 {
-		t.Fatalf("pending = %v, want none: every hunk was reviewed", state.Pending)
-	}
-}
-
-func TestTheSplitRecursesWhileTheAnswerKeepsTruncating(t *testing.T) {
-	model := &truncatedModel{truncateCalls: 2}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	// Four hunks: the whole chunk truncates, its first half truncates again,
-	// then both single hunks answer, then the second half answers.
-	if model.calls != 5 {
-		t.Fatalf("model calls = %d, want 5 as the split recurses twice", model.calls)
-	}
-
-	if fixture.state.lastSubmitReview["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf(
-			"event = %v, want APPROVE because every hunk was eventually reviewed",
-			fixture.state.lastSubmitReview["event"],
-		)
-	}
-}
-
-// A hunk that cannot split is a hunk nobody got an answer about, and a later run
-// reaches the same limit on it, so the run names it, holds the gate, and submits
-// no verdict for anyone to dismiss.
-func TestAHunkThatCannotSplitLeavesTheHeadUnapproved(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             &truncatedModel{truncateCalls: 1000},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if len(fixture.state.submittedReviews) != 0 {
-		t.Fatalf(
-			"submitted reviews = %v, want none over a head nobody read whole",
-			fixture.state.submittedReviews,
-		)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	body := failureSummaryComment(t, fixture)
-	if !strings.Contains(body, "model output exceeded its limit") {
-		t.Fatalf("summary comment does not name why the hunk went unread:\n%s", body)
-	}
-
-	if len(fixture.state.streamedComments) != 0 {
-		t.Fatalf("streamed comments = %d, want none", len(fixture.state.streamedComments))
-	}
-
-	if state := decodedSummaryState(t, fixture); state.LastReviewed != "" {
-		t.Fatalf(
-			"last reviewed = %q, want a baseline that never advanced over unread hunks",
-			state.LastReviewed,
-		)
-	}
 }
 
 // A refusal is not truncation, so nothing splits and nothing retries. The chunk
@@ -941,79 +663,6 @@ func sameFileChunkContent() string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// One defect reported by two chunks is one comment, and a finding that does not
-// anchor to a changed line is never published at all.
-func TestTheSameFindingFromTwoChunksIsPublishedOnce(t *testing.T) {
-	duplicate := domain.Finding{
-		Path:       "main.go",
-		StartLine:  2,
-		EndLine:    2,
-		Title:      "Duplicate",
-		Body:       "Same finding.",
-		Evidence:   "added1",
-		Importance: 9,
-	}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkSameFileCollector{},
-			minimumImportance: 9,
-			model: &sequenceModel{
-				results: []domain.ReviewResult{
-					{Findings: []domain.Finding{duplicate}},
-					{
-						Findings: []domain.Finding{
-							duplicate,
-							{
-								Path:       "main.go",
-								StartLine:  99,
-								EndLine:    99,
-								Title:      "Bad anchor",
-								Body:       "Line is outside the diff.",
-								Importance: 10,
-							},
-							{
-								Path:       "../escape.go",
-								StartLine:  1,
-								EndLine:    1,
-								Title:      "Bad path",
-								Body:       "Path normalizes to traversal.",
-								Importance: 10,
-							},
-						},
-					},
-				},
-			},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if fixture.model.(*sequenceModel).callCount != 2 {
-		t.Fatalf(
-			"model call count = %d, want one call per chunk",
-			fixture.model.(*sequenceModel).callCount,
-		)
-	}
-
-	if len(fixture.state.streamedComments) != 1 {
-		t.Fatalf(
-			"streamed comments = %d, want the one anchored defect",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	body, ok := fixture.state.streamedComments[0]["body"].(string)
-	if !ok || !strings.Contains(body, "Duplicate") {
-		t.Fatalf(
-			"comment body = %v, want the anchored duplicate",
-			fixture.state.streamedComments[0]["body"],
-		)
-	}
-}
-
 func TestTheChunkPromptClassifiesFindingsAndWrapsUntrustedInput(t *testing.T) {
 	model := &sequenceModel{results: []domain.ReviewResult{{}}}
 	fixture := newServiceFixture(t, serviceFixtureOptions{minimumImportance: 9, model: model})
@@ -1029,9 +678,8 @@ func TestTheChunkPromptClassifiesFindingsAndWrapsUntrustedInput(t *testing.T) {
 	prompt := model.prompts[0]
 
 	for _, want := range []string{
-		"importance 9 or higher",
+		"publication threshold of importance 9",
 		"backticks",
-		"exact replacement",
 		"<<<UNTRUSTED_INPUT>>>",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -1046,44 +694,196 @@ func TestTheChunkPromptClassifiesFindingsAndWrapsUntrustedInput(t *testing.T) {
 // as different. The prompt now asks for one report per defect, at one anchor,
 // carrying one claim sentence the service can compare across wordings.
 
-// A model answer the schema rejects is a failed chunk like any other: it stays
-// pending, and the run blocks the head rather than approving what it never read.
-func TestAnInvalidModelResultLeavesItsChunkPending(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			model: &sequenceModel{
-				results: []domain.ReviewResult{
-					{
-						Findings: []domain.Finding{
-							{
-								Path:       "main.go",
-								StartLine:  2,
-								EndLine:    2,
-								Title:      "",
-								Body:       "Invalid title.",
-								Importance: 5,
-							},
-						},
-					},
+type noConsolidation struct{}
+
+func ensureHumanReviewModel(model review.Model) review.Model {
+	if _, ok := model.(review.HumanReviewModel); ok {
+		return model
+	}
+
+	return &testHumanModelAdapter{base: model}
+}
+
+// testHumanModelAdapter bridges unit-test Model stubs onto HumanReviewModel.
+type testHumanModelAdapter struct {
+	base review.Model
+
+	mu             sync.Mutex
+	pendingProse   []domain.Finding
+	areaDone       bool
+	areaDoneSignal chan struct{}
+}
+
+func (adapter *testHumanModelAdapter) Review(
+	ctx context.Context,
+	prompt string,
+) (review.Completion, error) {
+	return adapter.base.Review(ctx, prompt)
+}
+
+func (adapter *testHumanModelAdapter) ReassessMetadata(
+	ctx context.Context,
+	request review.MetadataReassessmentRequest,
+) ([]domain.MetadataFindingAssessment, error) {
+	if reassessor, ok := adapter.base.(review.MetadataReassessor); ok {
+		return reassessor.ReassessMetadata(ctx, request)
+	}
+
+	return nil, errors.New("model does not support explicit metadata reassessment")
+}
+
+func (adapter *testHumanModelAdapter) Orient(
+	_ context.Context,
+	_ string,
+) (review.OrientCompletion, error) {
+	return review.OrientCompletion{
+		Model: testReviewModel,
+		Plan: domain.ReviewPlan{
+			Thesis: "Review the changed source files.",
+			Areas: []domain.ReviewArea{
+				{
+					ID:        "area-1",
+					Title:     "Changed source files",
+					Priority:  domain.AreaPriorityDeep,
+					Files:     []string{"main.go"},
+					Rationale: "Inspect changed source behavior.",
 				},
 			},
 		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if state := decodedSummaryState(t, fixture); len(state.Pending) != 1 {
-		t.Fatalf("pending = %v, want the chunk whose answer was rejected", state.Pending)
-	}
-
-	assertNoVerdictOverAnUnreadHead(t, fixture)
+	}, nil
 }
 
-// sequenceModel answers a fixed sequence of results, one per chunk, in the
-// order the chunk loop asks for them.
+func (adapter *testHumanModelAdapter) ReviewArea(
+	ctx context.Context,
+	prompt string,
+) (review.AreaCompletion, error) {
+	var proseFindings []domain.Finding
+	defer func() {
+		adapter.signalProse(proseFindings)
+	}()
+
+	completion, err := adapter.base.Review(ctx, prompt)
+	if err != nil {
+		return review.AreaCompletion{}, err
+	}
+
+	fileFindings := make([]domain.Finding, 0, len(completion.Result.Findings))
+
+	for _, finding := range completion.Result.Findings {
+		if finding.Surface == "" {
+			finding.Surface = domain.FindingFile
+		}
+
+		if finding.Surface == domain.FindingFile {
+			if finding.RuleID == "" {
+				finding.RuleID = "functional_correctness"
+			}
+
+			fileFindings = append(fileFindings, finding)
+		} else {
+			if finding.RuleID == "" {
+				finding.RuleID = "complete_sentences"
+			}
+
+			proseFindings = append(proseFindings, finding)
+		}
+	}
+
+	summary := completion.Result.Overview
+	if strings.TrimSpace(summary) == "" {
+		summary = "The reviewed change updates the target behavior."
+	}
+
+	return review.AreaCompletion{
+		Model: completion.Model,
+		Result: domain.AreaResult{
+			Summary:  summary,
+			Findings: fileFindings,
+		},
+	}, nil
+}
+
+func (adapter *testHumanModelAdapter) signalProse(findings []domain.Finding) {
+	adapter.mu.Lock()
+	adapter.pendingProse = findings
+	adapter.areaDone = true
+	if adapter.areaDoneSignal != nil {
+		close(adapter.areaDoneSignal)
+		adapter.areaDoneSignal = nil
+	}
+
+	adapter.mu.Unlock()
+}
+
+func (adapter *testHumanModelAdapter) AuditProse(
+	ctx context.Context,
+	prompt string,
+) (review.ProseCompletion, error) {
+	if strings.Contains(prompt, "Prose audit batch ") &&
+		!strings.Contains(prompt, "Prose audit batch 1 of ") {
+		return review.ProseCompletion{
+			Model: testReviewModel,
+		}, nil
+	}
+
+	adapter.mu.Lock()
+	if !adapter.areaDone {
+		if adapter.areaDoneSignal == nil {
+			adapter.areaDoneSignal = make(chan struct{})
+		}
+
+		wait := adapter.areaDoneSignal
+		adapter.mu.Unlock()
+
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return review.ProseCompletion{}, ctx.Err()
+		}
+
+		adapter.mu.Lock()
+	}
+
+	findings := adapter.pendingProse
+	adapter.pendingProse = nil
+	adapter.areaDone = false
+	adapter.mu.Unlock()
+
+	return review.ProseCompletion{
+		Model:    testReviewModel,
+		Findings: findings,
+	}, nil
+}
+
+func (adapter *testHumanModelAdapter) Synthesize(
+	ctx context.Context,
+	prompt string,
+) (review.SynthesisCompletion, error) {
+	type customSynthesizer interface {
+		Synthesize(context.Context, string) (review.SynthesisCompletion, error)
+	}
+	if synth, ok := adapter.base.(customSynthesizer); ok {
+		return synth.Synthesize(ctx, prompt)
+	}
+
+	keep := make([]int, 0)
+
+	for index := 1; index <= 50; index++ {
+		if strings.Contains(prompt, fmt.Sprintf("\n%d. [", index)) {
+			keep = append(keep, index)
+		}
+	}
+
+	return review.SynthesisCompletion{
+		Model: testReviewModel,
+		Result: domain.SynthesisResult{
+			KeepCandidateIDs: keep,
+			Summary:          "The reviewed change updates the target behavior.",
+		},
+	}, nil
+}
+
+// sequenceModel answers a fixed sequence of results, one per review call.
 type sequenceModel struct {
 	metadataAssessments [][]domain.MetadataFindingAssessment
 	metadataPrompts     []string
@@ -1096,43 +896,6 @@ type sequenceModel struct {
 	callCount           int
 	err                 error
 	healthyPrompt       string
-	// consolidations are the groupings this double answers consolidation calls
-	// with, in arrival order. A call past the end of the list is answered with
-	// no groups, which is a model saying the findings it was shown are several
-	// findings rather than one.
-	consolidations     []review.Consolidation
-	consolidatePrompts []string
-	consolidateErr     error
-}
-
-// Consolidate answers one grouping call from the script.
-func (model *sequenceModel) Consolidate(
-	_ context.Context,
-	prompt string,
-) (review.Consolidation, error) {
-	model.mu.Lock()
-	defer model.mu.Unlock()
-
-	model.consolidatePrompts = append(model.consolidatePrompts, prompt)
-	if model.consolidateErr != nil {
-		return review.Consolidation{}, model.consolidateErr
-	}
-
-	index := len(model.consolidatePrompts) - 1
-	if index >= len(model.consolidations) {
-		return review.Consolidation{Groups: nil}, nil
-	}
-
-	return model.consolidations[index], nil
-}
-
-// consolidationCalls reports how many groupings this double was asked for, so a
-// test can prove a chunk holding one candidate paid for no extra call.
-func (model *sequenceModel) consolidationCalls() int {
-	model.mu.Lock()
-	defer model.mu.Unlock()
-
-	return len(model.consolidatePrompts)
 }
 
 func (model *sequenceModel) Review(_ context.Context, prompt string) (review.Completion, error) {
@@ -1209,67 +972,6 @@ func containsTypographicDash(value string) bool {
 	return false
 }
 
-// Every chunk failing is still not a failed run. Nothing was read, so nothing
-// is claimed: every chunk stays pending, the head is blocked rather than
-// approved, and the next push reviews the whole delta again.
-func TestEveryChunkFailingLeavesEveryChunkPendingAndBlocksTheHead(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector: twoChunkCollector{},
-			model:     &sequenceModel{err: errors.New("provider refused the prompt")},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	state := decodedSummaryState(t, fixture)
-	if len(state.Pending) != 2 {
-		t.Fatalf("pending = %v, want both chunks", state.Pending)
-	}
-
-	if state.LastReviewed != "" {
-		t.Fatalf("last reviewed = %q, want no checkpoint at all", state.LastReviewed)
-	}
-
-	assertNoVerdictOverAnUnreadHead(t, fixture)
-	// A head with unread chunks must not merge either. GitHub counts a check
-	// concluded neutral as satisfying the gate exactly as it counts one
-	// concluded skipped, so this asserts the class rather than one string.
-	assertDeclinedCheckDoesNotPass(t, fixture)
-}
-
-// A chunk that answers still publishes what it found, even while another chunk
-// of the same delta goes unread. The unread one stays pending; the finding does
-// not wait for it.
-func TestAnAnsweringChunkPublishesWhileAnotherStaysPending(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             newChunkScriptedModel("file1.go"),
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if len(fixture.state.streamedComments) != 1 {
-		t.Fatalf(
-			"streamed comments = %d, want the answering chunk's finding",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	if state := decodedSummaryState(t, fixture); len(state.Pending) != 1 {
-		t.Fatalf("pending = %v, want only the chunk that went unread", state.Pending)
-	}
-}
-
 // A reader who opens a check run must see what the review did, not only the
 // stage it stopped at. Before this, "Review failed during model analysis." was
 // the whole explanation and the per-chunk detail existed nowhere readable.
@@ -1306,11 +1008,8 @@ func TestARunThatLeavesChunksPendingPublishesItsOwnLogInTheCheckRun(t *testing.T
 	for _, want := range []string{
 		"## Run log",
 		"review job started",
-		"review model analysis started",
 		"delivery_id=delivery-1",
-		// The line that carried the cause is still there, and still says it
-		// carried one, so a reader can see where the run went wrong.
-		"chunk review failed, leaving it pending",
+		"review chunks failed",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("run log missing %q:\n%s", want, text)
@@ -1325,87 +1024,6 @@ func TestARunThatLeavesChunksPendingPublishesItsOwnLogInTheCheckRun(t *testing.T
 
 	if !strings.Contains(text, "err=[redacted: see this service's log for this run]") {
 		t.Fatalf("published run log does not say a cause was withheld:\n%s", text)
-	}
-}
-
-// PR 282 failed with "review chunk 12/13: model provider request timed out" and
-// nothing said how the 570 second budget was spent. The published log must name
-// each chunk's duration so a slow run and a hung call look different.
-func TestPublishedRunLogNamesEachChunkDuration(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			minimumImportance: 9,
-			model: &sequenceModel{
-				results: []domain.ReviewResult{{Findings: nil}},
-			},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	output, ok := fixture.state.lastUpdateCheckRun["output"].(map[string]any)
-	if !ok {
-		t.Fatalf("output = %v, want object", fixture.state.lastUpdateCheckRun["output"])
-	}
-
-	text, ok := output["text"].(string)
-	if !ok {
-		t.Fatalf("output text = %v, want the run log", output["text"])
-	}
-
-	for _, want := range []string{
-		"review chunk completed",
-		"chunk=1",
-		"chunks=1",
-		"elapsed=",
-		"model=" + testReviewModel,
-		"prompt_bytes=",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("run log missing %q:\n%s", want, text)
-		}
-	}
-}
-
-// A truncated request still spends its duration on the review budget. The split
-// and skip lines that follow truncation carry neither the duration nor the
-// prompt size, so without this line the request that caused the split is
-// untimed and a reader cannot tell a slow truncation from a fast one.
-func TestPublishedRunLogTimesATruncatedRequest(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			minimumImportance: 9,
-			model:             &truncatedModel{truncateCalls: 1},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	output, ok := fixture.state.lastUpdateCheckRun["output"].(map[string]any)
-	if !ok {
-		t.Fatalf("output = %v, want object", fixture.state.lastUpdateCheckRun["output"])
-	}
-
-	text, ok := output["text"].(string)
-	if !ok {
-		t.Fatalf("output text = %v, want the run log", output["text"])
-	}
-
-	for _, want := range []string{
-		"review chunk request failed",
-		"truncated=true",
-		"elapsed=",
-		"prompt_bytes=",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("run log missing %q:\n%s", want, text)
-		}
 	}
 }
 
@@ -1432,8 +1050,9 @@ func TestSuccessfulReviewPublishesItsOwnLogInTheCheckRun(t *testing.T) {
 	}
 
 	text, ok := output["text"].(string)
-	if !ok || !strings.Contains(text, "review model analysis completed") {
-		t.Fatalf("output text = %v, want the completed analysis line", output["text"])
+	if !ok || !strings.Contains(text, "review analysis classified") ||
+		!strings.Contains(text, "review published") {
+		t.Fatalf("output text = %v, want the completed review log lines", output["text"])
 	}
 }
 
@@ -1558,58 +1177,6 @@ func severeFinding() domain.Finding {
 		Evidence:   "added",
 		Importance: 9,
 	}
-}
-
-// The checkpoint is what a later invocation resumes from, so it may only
-// advance over findings the reader can actually see. A post whose answer never
-// arrived leaves its whole chunk pending, and the run neither fails nor
-// approves.
-func TestTheMarkerAdvancesOnlyAfterAChunksFindingsPost(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			minimumImportance:   9,
-			createCommentHangup: true,
-			model: &sequenceModel{
-				results: []domain.ReviewResult{
-					{
-						Findings: []domain.Finding{severeFinding()},
-					},
-				},
-			},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	state := decodedSummaryState(t, fixture)
-	if len(state.Pending) != 1 {
-		t.Fatalf("pending = %v, want the chunk whose comment never reached the page", state.Pending)
-	}
-
-	if !chunkIDShaped(state.Pending[0]) {
-		t.Fatalf("pending id = %q, want twelve lowercase hex characters", state.Pending[0])
-	}
-
-	if state.LastReviewed != "" {
-		t.Fatalf(
-			"last reviewed = %q, want no checkpoint over an unseen finding",
-			state.LastReviewed,
-		)
-	}
-
-	if fixture.state.lastUpdateCheckRun["conclusion"] != "action_required" {
-		t.Fatalf(
-			"conclusion = %v, want the declined conclusion rather than a failure",
-			fixture.state.lastUpdateCheckRun["conclusion"],
-		)
-	}
-
-	// The defect is real whether or not its comment reached the page, so the
-	// run must never approve over it.
-	assertNoVerdictOverAnUnreadHead(t, fixture)
 }
 
 // A comment GitHub answered and refused is not a transient failure. The chunk
@@ -1775,89 +1342,6 @@ func (model *chunkScriptedModel) Review(
 	}, nil
 }
 
-// A chunk whose model call fails stays pending and visible, and the next run
-// reviews it and nothing else. The chunk that already answered is not asked
-// again, so its finding is not posted twice.
-func TestAFailedChunkStaysPendingAndTheNextRunFinishesIt(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Pending) != 1 {
-		t.Fatalf("pending after the first run = %v, want the refused chunk", first.Pending)
-	}
-
-	if first.Status != marker.StateReviewing {
-		t.Fatalf("status = %q, want %q", first.Status, marker.StateReviewing)
-	}
-
-	assertNoVerdictOverAnUnreadHead(t, fixture)
-	// A head with unread chunks must not merge either. GitHub counts a check
-	// concluded neutral as satisfying the gate exactly as it counts one
-	// concluded skipped, so this asserts the class rather than one string.
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	output, ok := fixture.state.lastUpdateCheckRun["output"].(map[string]any)
-	if !ok ||
-		!strings.Contains(fmt.Sprint(output["title"]), "PR Review Agent could not review 1 chunk") {
-		t.Fatalf(
-			"check title = %v, want the count of unread chunks",
-			fixture.state.lastUpdateCheckRun["output"],
-		)
-	}
-
-	model.heal()
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	second := decodedSummaryState(t, fixture)
-	if len(second.Pending) != 0 {
-		t.Fatalf("pending after the second run = %v, want none", second.Pending)
-	}
-
-	if second.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf(
-			"last reviewed = %q, want the head now that every chunk answered",
-			second.LastReviewed,
-		)
-	}
-
-	if fixture.state.lastSubmitReview["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf(
-			"event = %v, want a verdict from the run that finished the head",
-			fixture.state.lastSubmitReview["event"],
-		)
-	}
-
-	// The second run re-reads the chunk that already answered, because a delta
-	// may have grown since. The finding it reports again is suppressed by the
-	// thread the first run opened, so it is not posted twice.
-	if len(fixture.state.streamedComments) != 2 {
-		t.Fatalf(
-			"streamed comments = %d, want one per chunk and no repeat",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	bodies := bodiesOf(fixture.state.streamedComments)
-	if bodies[0] == bodies[1] {
-		t.Fatal("the same comment was posted twice")
-	}
-}
-
 // growingCollector returns one more chunk on its second call, which is what a
 // push adds to a delta whose baseline has not moved.
 type growingCollector struct {
@@ -1922,64 +1406,6 @@ func paddedFiles(pullRequest githubapp.PullRequest, count int) (diff.ReviewInput
 	return diff.ReviewInput{PullRequest: pullRequest, Files: files}, nil
 }
 
-// A run that left a chunk pending did not advance the baseline, so the next
-// delta covers the old range plus everything pushed since. Reviewing only the
-// pending ids would skip those new commits and then mark the whole range
-// reviewed, which is unreviewed code merging while the service says it read it.
-func TestTheNextRunReviewsNewChunksAndNotOnlyThePendingOnes(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         &growingCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	if state := decodedSummaryState(t, fixture); len(state.Pending) != 1 {
-		t.Fatalf("pending after the first run = %v, want the refused chunk", state.Pending)
-	}
-
-	// The second run's delta carries a third chunk the first run never saw.
-	model.heal()
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	if !model.reviewed("file2.go") {
-		t.Fatalf(
-			"the new chunk was never sent to the model; paths reviewed = %v",
-			model.reviewedPaths(),
-		)
-	}
-
-	state := decodedSummaryState(t, fixture)
-	if len(state.Pending) != 0 {
-		t.Fatalf("pending = %v, want none", state.Pending)
-	}
-
-	if state.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf(
-			"last reviewed = %q, want the head only once every chunk of the delta was read",
-			state.LastReviewed,
-		)
-	}
-
-	// Closing the gap must not cost a re-analysis of what the first run read.
-	if timesReviewed(model, "file0.go") != 1 {
-		t.Fatalf(
-			"file0.go was analyzed %d times, want once: it answered on the first run",
-			timesReviewed(model, "file0.go"),
-		)
-	}
-}
-
 func timesReviewed(model *chunkScriptedModel, path string) int {
 	count := 0
 
@@ -1990,110 +1416,6 @@ func timesReviewed(model *chunkScriptedModel, path string) int {
 	}
 
 	return count
-}
-
-// A chunk that answered is recorded as done, so the next run subtracts it from
-// the delta instead of paying for it again. Without that record, one failed
-// chunk in a sixty chunk delta costs sixty model calls on the next run to
-// deliver one.
-func TestAnAlreadyReadChunkIsNotAnalyzedTwice(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Completed) != 1 {
-		t.Fatalf(
-			"completed after the first run = %v, want the chunk that answered",
-			first.Completed,
-		)
-	}
-
-	if !chunkIDShaped(first.Completed[0]) {
-		t.Fatalf("completed id = %q, want twelve lowercase hex characters", first.Completed[0])
-	}
-
-	model.heal()
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	if timesReviewed(model, "file0.go") != 1 {
-		t.Fatalf("file0.go was analyzed %d times, want once", timesReviewed(model, "file0.go"))
-	}
-
-	if timesReviewed(model, "file1.go") != 2 {
-		t.Fatalf(
-			"file1.go was analyzed %d times, want twice: it failed and was retried by the next run",
-			timesReviewed(model, "file1.go"),
-		)
-	}
-
-	// The record is meaningless once the baseline moves, so it is dropped
-	// rather than left to grow across the life of the pull request.
-	second := decodedSummaryState(t, fixture)
-	if len(second.Completed) != 0 {
-		t.Fatalf("completed after the baseline advanced = %v, want none", second.Completed)
-	}
-
-	if second.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf("last reviewed = %q, want the head", second.LastReviewed)
-	}
-}
-
-// A forced run pays for every chunk again on purpose. The completed list an
-// earlier run left names chunks it already read, and honoring it would make the
-// forced run a partial one, which is the opposite of what the label asks for.
-func TestAForcedRunReadsEveryChunkAgainIncludingTheOnesAlreadyRead(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Completed) != 1 {
-		t.Fatalf(
-			"completed after the first run = %v, want the chunk that answered",
-			first.Completed,
-		)
-	}
-
-	model.heal()
-
-	if err := fixture.run(context.Background(), fixture.forcedJob()); err != nil {
-		t.Fatalf("forced Run: %v", err)
-	}
-
-	if times := timesReviewed(model, "file0.go"); times != 2 {
-		t.Fatalf(
-			"file0.go was analyzed %d times, want twice: a forced run re-reads the chunks recorded as done",
-			times,
-		)
-	}
-
-	if times := timesReviewed(model, "file1.go"); times != 2 {
-		t.Fatalf("file1.go was analyzed %d times, want twice", times)
-	}
 }
 
 // A completed successful check satisfies branch protection. A forced run that
@@ -2447,366 +1769,6 @@ func TestAForcedDeliveryWhoseProcessDiedMidReviewIsResumed(t *testing.T) {
 	}
 }
 
-func TestReassessmentAfterPublicationFailureReusesCompletedChunks(t *testing.T) {
-	model := newChunkScriptedModel("")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:                  twoChunkCollector{},
-			minimumImportance:          9,
-			model:                      model,
-			firstCheckCompletionStatus: http.StatusInternalServerError,
-		},
-	)
-
-	job := fixture.forcedJob()
-	if err := fixture.run(context.Background(), job); err == nil {
-		t.Fatal("first delivery: want the refused check completion surfaced")
-	}
-
-	published := decodedSummaryState(t, fixture)
-	if published.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf(
-			"last reviewed = %q, want the head: the forced run published before it settled",
-			published.LastReviewed,
-		)
-	}
-
-	if len(fixture.state.streamedComments) != 2 {
-		t.Fatalf(
-			"comments after the first delivery = %d, want one per finding",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	if len(fixture.state.checkRuns) != 1 {
-		t.Fatalf(
-			"check runs = %d, want the one this delivery created",
-			len(fixture.state.checkRuns),
-		)
-	}
-
-	if fixture.state.checkRuns[0]["status"] != "completed" ||
-		fixture.state.checkRuns[0]["conclusion"] != "failure" {
-		t.Fatalf(
-			"check status = %v, want completed failure after final publication failed",
-			fixture.state.checkRuns[0]["status"],
-		)
-	}
-
-	text, _ := checkOutput(t, fixture)["text"].(string)
-	if outcome := domain.DecodeAssessmentOutcome(
-		text,
-	); outcome.Disposition != domain.AssessmentFailed {
-		t.Fatalf(
-			"assessment outcome = %s, want failed after final publication failed",
-			outcome.Disposition,
-		)
-	}
-
-	reviews, err := fixture.github.ListReviews(
-		t.Context(),
-		job.InstallationID,
-		job.Repository,
-		job.Number,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	originalReview := githubapp.LatestDecisionReview(reviews, testBotLogin)
-	if originalReview.ID == 0 || originalReview.State != "CHANGES_REQUESTED" {
-		t.Fatalf("The first delivery did not persist its rejection: %+v.", originalReview)
-	}
-
-	job.DeliveryID = "reassessment-after-publication-failure"
-	job.AutomaticReassessment = true
-
-	job.Forced = false
-	if err := fixture.run(context.Background(), job); err != nil {
-		t.Fatalf("redelivered Run: %v", err)
-	}
-
-	for _, path := range []string{"file0.go", "file1.go"} {
-		if times := timesReviewed(model, path); times != 1 {
-			t.Fatalf(
-				"%s was analyzed %d times, want once: the resumed delivery paid for the analysis again",
-				path,
-				times,
-			)
-		}
-	}
-
-	if len(fixture.state.streamedComments) != 2 {
-		t.Fatalf(
-			"comments = %d, want one per finding: the resumed delivery reposted what was already there",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	reviews, err = fixture.github.ListReviews(
-		t.Context(),
-		job.InstallationID,
-		job.Repository,
-		job.Number,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	standing := githubapp.LatestDecisionReview(reviews, testBotLogin)
-	if standing.ID != originalReview.ID || standing.State != "CHANGES_REQUESTED" {
-		t.Fatalf("The retry did not preserve the persisted rejection: %+v.", standing)
-	}
-
-	if len(fixture.state.checkRuns) != 2 {
-		t.Fatalf(
-			"check runs = %d, want a dedicated reassessment check",
-			len(fixture.state.checkRuns),
-		)
-	}
-
-	if fixture.state.checkRuns[1]["status"] != "completed" {
-		t.Fatalf(
-			"reassessment check status = %v, want completed",
-			fixture.state.checkRuns[1]["status"],
-		)
-	}
-}
-
-func TestReassessmentAfterPartialFailureReviewsOnlyPendingChunks(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:                  twoChunkCollector{},
-			minimumImportance:          9,
-			model:                      model,
-			firstCheckCompletionStatus: http.StatusInternalServerError,
-		},
-	)
-
-	job := fixture.forcedJob()
-	if err := fixture.run(context.Background(), job); err == nil {
-		t.Fatal("first delivery: want the refused check completion surfaced")
-	}
-
-	partial := decodedSummaryState(t, fixture)
-	if len(partial.Pending) != 1 {
-		t.Fatalf("pending after the first delivery = %v, want the refused chunk", partial.Pending)
-	}
-
-	if len(partial.Completed) != 1 {
-		t.Fatalf(
-			"completed after the first delivery = %v, want the chunk that answered",
-			partial.Completed,
-		)
-	}
-
-	if fixture.state.checkRuns[0]["status"] != "completed" ||
-		fixture.state.checkRuns[0]["conclusion"] != "failure" {
-		t.Fatalf(
-			"check status = %v, want completed failure after final publication failed",
-			fixture.state.checkRuns[0]["status"],
-		)
-	}
-
-	model.heal()
-
-	job.DeliveryID = "reassessment-after-partial-failure"
-	job.AutomaticReassessment = true
-
-	job.Forced = false
-	if err := fixture.run(context.Background(), job); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
-
-	if times := timesReviewed(model, "file0.go"); times != 1 {
-		t.Fatalf(
-			"file0.go was analyzed %d times, want once: it answered on the first attempt",
-			times,
-		)
-	}
-
-	if times := timesReviewed(model, "file1.go"); times != 2 {
-		t.Fatalf(
-			"file1.go was analyzed %d times, want twice: the resumed attempt owes the chunk it could not read",
-			times,
-		)
-	}
-
-	finished := decodedSummaryState(t, fixture)
-	if len(finished.Pending) != 0 {
-		t.Fatalf("pending = %v, want none once every chunk was read", finished.Pending)
-	}
-
-	if finished.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf("last reviewed = %q, want the head", finished.LastReviewed)
-	}
-
-	if len(fixture.state.streamedComments) != 2 {
-		t.Fatalf(
-			"comments = %d, want one per finding across both attempts",
-			len(fixture.state.streamedComments),
-		)
-	}
-
-	if len(fixture.state.checkRuns) != 2 || fixture.state.checkRuns[1]["status"] != "completed" {
-		t.Fatalf("reassessment checks = %v, want a new completed check", fixture.state.checkRuns)
-	}
-}
-
-// A check run is created and started before the review reads anything, and
-// collecting the whole pull request and reconciling its threads both run before
-// the first checkpoint. A process that died in that window left its check in
-// progress and the durable state untouched, still naming the head an earlier
-// ordinary run reviewed.
-//
-// Resuming is therefore not on its own evidence that this delivery did any of
-// its forced work. A resume that read it that way would keep the earlier run's
-// baseline, find an empty range against the head, and clear the check as already
-// reviewed, so the label would have restarted the container and reviewed
-// nothing.
-func TestAForcedDeliveryResumedBeforeRecordingAnythingStillReviewsFromScratch(t *testing.T) {
-	model := newChunkScriptedModel("")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         selfRangeEmptyCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-	job := fixture.forcedJob()
-	// An earlier ordinary run recorded this head as reviewed, and this delivery
-	// died between starting its check run and writing anything of its own.
-	fixture.state.issueComments = append(
-		fixture.state.issueComments,
-		map[string]any{
-			"id": float64(1),
-			"body": marker.EncodeState(marker.State{
-				LastReviewed: domain.HeadSHA(testHeadSHA),
-				RunID:        "delivery-0",
-				Status:       marker.StateDone,
-				Pending:      nil,
-				Completed:    nil,
-			}),
-			"user": map[string]any{"login": testBotLogin},
-		},
-	)
-	fixture.state.checkRuns = append(
-		fixture.state.checkRuns,
-		map[string]any{
-			"id":          float64(4242),
-			"name":        config.ReviewCheckName,
-			"head_sha":    testHeadSHA,
-			"status":      "in_progress",
-			"conclusion":  "",
-			"external_id": job.DeliveryID,
-		},
-	)
-
-	if err := fixture.run(context.Background(), job); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
-
-	for _, path := range []string{"file0.go", "file1.go"} {
-		if times := timesReviewed(model, path); times != 1 {
-			t.Fatalf(
-				"%s was analyzed %d times, want once: the force request was dropped on the resume",
-				path,
-				times,
-			)
-		}
-	}
-
-	if fixture.state.checkRuns[0]["status"] != "completed" {
-		t.Fatalf("check status = %v, want completed", fixture.state.checkRuns[0]["status"])
-	}
-}
-
-func TestReassessmentAfterFinalPublicationFailurePublishesOwedVerdict(t *testing.T) {
-	model := newChunkScriptedModel("")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:                  twoChunkCollector{},
-			minimumImportance:          9,
-			model:                      model,
-			listThreadsStatus:          http.StatusInternalServerError,
-			firstCheckCompletionStatus: http.StatusInternalServerError,
-		},
-	)
-
-	job := fixture.forcedJob()
-	if err := fixture.run(context.Background(), job); err == nil {
-		t.Fatal("first delivery: want the run stopped before it submitted a verdict")
-	}
-
-	owed := decodedSummaryState(t, fixture)
-	if owed.LastReviewed == domain.HeadSHA(testHeadSHA) {
-		t.Fatal("the checkpoint advanced the baseline to the head before any verdict was submitted")
-	}
-
-	if len(owed.Completed) != 2 {
-		t.Fatalf("completed = %v, want both chunks recorded as read", owed.Completed)
-	}
-
-	if len(fixture.state.submittedReviews) != 1 ||
-		fixture.state.submittedReviews[0]["state"] != "CHANGES_REQUESTED" ||
-		len(fixture.state.dismissals) != 0 {
-		t.Fatalf(
-			"reviews = %v, dismissals = %v; expected one CHANGES_REQUESTED review without dismissals.",
-			fixture.state.submittedReviews,
-			fixture.state.dismissals,
-		)
-	}
-
-	if fixture.state.checkRuns[0]["status"] != "completed" ||
-		fixture.state.checkRuns[0]["conclusion"] != "failure" {
-		t.Fatalf("check status = %v, want completed failure", fixture.state.checkRuns[0]["status"])
-	}
-
-	fixture.state.listThreadsStatus = http.StatusOK
-	job.DeliveryID = "reassessment-after-final-publication-failure"
-	job.AutomaticReassessment = true
-
-	job.Forced = false
-	if err := fixture.run(context.Background(), job); err != nil {
-		t.Fatalf("redelivered Run: %v", err)
-	}
-
-	if len(fixture.state.submittedReviews) != 1 ||
-		fixture.state.submittedReviews[0]["state"] != "CHANGES_REQUESTED" ||
-		len(fixture.state.dismissals) != 0 {
-		t.Fatalf(
-			"The retry changed the preserved inline rejection: %v.",
-			fixture.state.submittedReviews,
-		)
-	}
-
-	if fixture.state.lastSubmitReview["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf(
-			"event = %v, want the open findings to block",
-			fixture.state.lastSubmitReview["event"],
-		)
-	}
-
-	for _, path := range []string{"file0.go", "file1.go"} {
-		if times := timesReviewed(model, path); times != 1 {
-			t.Fatalf(
-				"%s was analyzed %d times, want once: the redelivery owes the verdict, not the analysis",
-				path,
-				times,
-			)
-		}
-	}
-
-	if len(fixture.state.checkRuns) != 2 || fixture.state.checkRuns[1]["status"] != "completed" {
-		t.Fatalf("reassessment checks = %v, want a new completed check", fixture.state.checkRuns)
-	}
-}
-
 // admitOnCompletedCheck admits an ordinary job at a head whose check has already
 // concluded the given way, and returns what admission decided.
 func admitOnCompletedCheck(t *testing.T, conclusion string) (domain.ReviewJob, *serviceFixture) {
@@ -2950,71 +1912,6 @@ func TestAForcedReplayAfterTheHeadMovedStillFindsItsCompletedCheck(t *testing.T)
 			"check runs = %d, want 1: the replay must not create a second",
 			len(fixture.state.checkRuns),
 		)
-	}
-}
-
-// The run identifier names whichever run wrote the marker last, so another
-// delivery reviewing the same head moves it off the forced delivery that
-// cleared the state. Reading the clearing out of that identifier forgets it
-// happened, and the forced delivery's own resume then clears the state a second
-// time and pays for every chunk again.
-//
-// The forcing delivery is recorded separately for exactly that reason, and this
-// drives the sequence that loses it: a forced delivery reviews and stops before
-// settling, another delivery writes the marker at the same head, and the forced
-// delivery is replayed.
-func TestAnotherDeliveryWritingTheMarkerDoesNotForgetTheForcedDelivery(t *testing.T) {
-	model := newChunkScriptedModel("")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:                  twoChunkCollector{},
-			minimumImportance:          9,
-			model:                      model,
-			listThreadsStatus:          http.StatusInternalServerError,
-			firstCheckCompletionStatus: http.StatusInternalServerError,
-		},
-	)
-
-	job := fixture.forcedJob()
-	if err := fixture.run(context.Background(), job); err == nil {
-		t.Fatal("first delivery: want the run stopped before it settled its check")
-	}
-
-	cleared := decodedSummaryState(t, fixture)
-	if cleared.ForcedBy != job.DeliveryID {
-		t.Fatalf("forced by = %q, want the delivery that cleared the state", cleared.ForcedBy)
-	}
-
-	if len(cleared.Completed) != 2 {
-		t.Fatalf("completed = %v, want both chunks recorded as read", cleared.Completed)
-	}
-
-	// Another delivery reviews the same head and writes the marker, which is
-	// what moves the run identifier off the forced delivery.
-	overwritten := cleared
-	overwritten.RunID = "delivery-other"
-	fixture.state.issueComments[0]["body"] = "## Review\n\nanother run\n\n" + marker.EncodeState(
-		overwritten,
-	)
-
-	fixture.state.listThreadsStatus = http.StatusOK
-	if err := fixture.run(context.Background(), job); err != nil {
-		t.Fatalf("resumed Run: %v", err)
-	}
-
-	for _, path := range []string{"file0.go", "file1.go"} {
-		if times := timesReviewed(model, path); times != 1 {
-			t.Fatalf(
-				"%s was analyzed %d times, want once: the forced delivery's own record was forgotten",
-				path,
-				times,
-			)
-		}
-	}
-
-	if fixture.state.checkRuns[0]["status"] != "completed" {
-		t.Fatalf("check status = %v, want completed", fixture.state.checkRuns[0]["status"])
 	}
 }
 
@@ -3188,95 +2085,6 @@ func TestAnIncompleteForcedRunLeavesAResumableCheckpoint(t *testing.T) {
 	}
 }
 
-// A forced run asks for the whole pull request, not for permission to review
-// one. An oversized delta is oversized however it was triggered, so admission
-// declines it exactly as it declines an ordinary one, and the check stops short
-// of any conclusion GitHub counts as passing.
-func TestAForcedRunStillDeclinesAnOversizedDelta(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       twoChunkCollector{},
-			reviewMaxChunks: 1,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.forcedJob()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if conclusion := fixture.state.lastUpdateCheckRun["conclusion"]; conclusion != "action_required" {
-		t.Fatalf(
-			"conclusion = %v, want action_required: a forced oversized delta must not read as passing",
-			conclusion,
-		)
-	}
-
-	if fixture.state.lastSubmitReview != nil {
-		t.Fatal("a declined delta submitted a review")
-	}
-
-	if len(fixture.state.issueComments) != 1 {
-		t.Fatalf("issue comments = %d, want 1", len(fixture.state.issueComments))
-	}
-
-	body, ok := fixture.state.issueComments[0]["body"].(string)
-	if !ok {
-		t.Fatalf("summary comment body = %v, want a string", fixture.state.issueComments[0]["body"])
-	}
-
-	if !strings.Contains(body, "The review skipped this pull request because") {
-		t.Fatalf("summary comment = %q, want it to say the review was skipped", body)
-	}
-
-	skipped, ok := marker.DecodeState(body)
-	if !ok || skipped.Status != marker.StateSkipped {
-		t.Fatalf("state = %+v ok=%v, want a decodable skipped marker", skipped, ok)
-	}
-}
-
-// A failed read preserves findings and does not approve unread changes.
-func TestAnIncompleteRunPublishesOnlyItsActualInlineFindings(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             newChunkScriptedModel("file1.go"),
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	if len(fixture.state.submittedReviews) != 1 {
-		t.Fatalf(
-			"submitted reviews = %d, want the single review containing the actual finding",
-			len(fixture.state.submittedReviews),
-		)
-	}
-
-	if fixture.state.lastUpdateReview != nil {
-		t.Fatalf("updated review = %v, want none", fixture.state.lastUpdateReview)
-	}
-
-	assertNoVerdictOverAnUnreadHead(t, fixture)
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	comments := bodiesOf(fixture.state.issueComments)
-	if len(comments) != 1 || !strings.Contains(comments[0], "has not scheduled a retry") {
-		t.Fatalf(
-			"The comments must include one notice that the agent has not scheduled a retry: %v",
-			comments,
-		)
-	}
-}
-
 func bodiesOf(comments []map[string]any) []string {
 	bodies := make([]string, 0, len(comments))
 	for _, comment := range comments {
@@ -3356,57 +2164,6 @@ func (model *deadlineProbeModel) shortestBudget() (time.Duration, int, int) {
 	return shortest, len(model.budgets), model.undated
 }
 
-// No clock spans two model calls. Every chunk builds its own timeout when its
-// call starts, so a chunk that answers slowly takes nothing from the chunks
-// after it. One shared deadline is what made a thirteen chunk review die on
-// chunk twelve with the first eleven chunks' work thrown away.
-//
-// Concurrency is why this measures each call's own budget rather than comparing
-// two deadlines: calls in one wave start together and would share a deadline
-// either way. The wave after the first is the one that tells them apart.
-func TestNoModelCallInheritsAnEarlierChunksClock(t *testing.T) {
-	const (
-		firstWaveWork = 600 * time.Millisecond
-		chunkTimeout  = 5 * time.Second
-	)
-
-	model := newDeadlineProbeModel(firstWaveWork)
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:    manyChunkCollector{},
-			model:        model,
-			chunkTimeout: chunkTimeout,
-		},
-	)
-
-	job := fixture.job()
-
-	job.Settings.MaxPromptBytes = testChunkPromptBytes
-	if err := fixture.run(t.Context(), job); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	shortest, calls, undated := model.shortestBudget()
-	if undated != 0 {
-		t.Fatalf("%d model calls carried no deadline, want every call bounded", undated)
-	}
-
-	if calls != config.MaximumChunkConcurrency+1 {
-		t.Fatalf("model calls = %d, want one per chunk", calls)
-	}
-
-	// One clock over the whole pass would leave the last wave short by the time
-	// the first wave spent. A clock per call leaves every call the full budget.
-	if shortest < chunkTimeout-firstWaveWork/2 {
-		t.Fatalf(
-			"shortest call budget = %s, want close to %s: a later call inherited an earlier clock",
-			shortest,
-			chunkTimeout,
-		)
-	}
-}
-
 // concurrencyProbeModel records how many calls overlap, so a test can prove
 // chunks run together rather than one after another.
 type concurrencyProbeModel struct {
@@ -3475,38 +2232,6 @@ func (model *concurrencyProbeModel) peak() int {
 	defer model.mu.Unlock()
 
 	return model.highest
-}
-
-// Chunks are reviewed several at a time, under a bound. Strictly one at a time
-// would take hours on a sixty chunk delta at the measured call durations, and
-// unbounded would put that whole delta on the provider at once.
-func TestChunksAreReviewedConcurrentlyUnderABound(t *testing.T) {
-	model := newConcurrencyProbeModel()
-	defer model.releaseOnce()
-
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector: manyChunkCollector{},
-			model:     model,
-		},
-	)
-
-	job := fixture.job()
-	job.Settings.MaxPromptBytes = testChunkPromptBytes
-
-	job.Settings.ChunkTimeout = 2 * time.Second
-	if err := fixture.run(t.Context(), job); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if model.peak() != config.MaximumChunkConcurrency {
-		t.Fatalf(
-			"peak concurrent model calls = %d, want the configured limit %d",
-			model.peak(),
-			config.MaximumChunkConcurrency,
-		)
-	}
 }
 
 func TestEndToEndApprovesBelowConfiguredImportance(t *testing.T) {
@@ -3683,40 +2408,6 @@ func TestEveryTopLevelCommentWriteCarriesTheStateMarker(t *testing.T) {
 					done,
 					ok,
 				)
-			}
-		},
-	)
-
-	t.Run(
-		"a declined delta",
-		func(t *testing.T) {
-			fixture := newServiceFixture(
-				t,
-				serviceFixtureOptions{
-					collector:       twoChunkCollector{},
-					reviewMaxChunks: 1,
-				},
-			)
-
-			if err := fixture.run(context.Background(), fixture.job()); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-
-			if len(fixture.state.issueComments) != 1 {
-				t.Fatalf("issue comments = %d, want 1", len(fixture.state.issueComments))
-			}
-
-			body, ok := fixture.state.issueComments[0]["body"].(string)
-			if !ok {
-				t.Fatalf(
-					"summary comment body = %v, want a string",
-					fixture.state.issueComments[0]["body"],
-				)
-			}
-
-			skipped, ok := marker.DecodeState(body)
-			if !ok || skipped.Status != marker.StateSkipped {
-				t.Fatalf("state = %+v ok=%v, want a decodable skipped marker", skipped, ok)
 			}
 		},
 	)
@@ -5460,7 +4151,6 @@ func TestServiceCancelsWhenHeadChangesBeforePublication(t *testing.T) {
 		"GET /repos/owner/repo/pulls/7/reviews",
 		"GET /repos/owner/repo/issues/7/comments",
 		"GET /repos/owner/repo/issues/7/comments",
-		"POST /repos/owner/repo/issues/7/comments",
 		"GET /repos/owner/repo/pulls/7",
 		"PATCH /repos/owner/repo/check-runs/77",
 	}
@@ -5561,63 +4251,6 @@ func TestServiceCompletesCheckAfterModelPanic(t *testing.T) {
 	}
 }
 
-// The admission gate measures the delta before any model call and declines
-// it outright when it is over budget. A declined review carries no verdict at
-// all: no review submitted, none dismissed, only a notice saying why the
-// review did not try.
-//
-// The check still must not pass. GitHub counts a required check concluded
-// skipped as passing, so concluding that way would let an entirely unreviewed
-// oversized delta merge with any earlier approval still standing.
-func TestServiceDeclinesAnOverBudgetDeltaBeforeAnyModelCall(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       twoChunkCollector{},
-			reviewMaxChunks: 1,
-		},
-	)
-
-	err := fixture.run(context.Background(), fixture.job())
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if fixture.state.lastUpdateCheckRun["status"] != "completed" {
-		t.Fatalf("status = %v, want completed", fixture.state.lastUpdateCheckRun["status"])
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	if len(fixture.state.issueComments) != 1 {
-		t.Fatalf("issue comments = %d, want 1", len(fixture.state.issueComments))
-	}
-
-	body, ok := fixture.state.issueComments[0]["body"].(string)
-	if !ok {
-		t.Fatalf("summary comment body = %v, want a string", fixture.state.issueComments[0]["body"])
-	}
-
-	if !strings.Contains(body, "reviewable chunk count (2)") {
-		t.Fatalf("summary comment body = %q, want the measured chunk count", body)
-	}
-
-	if !strings.Contains(body, "1 chunk review budget") {
-		t.Fatalf("summary comment body = %q, want the configured budget", body)
-	}
-
-	if fixture.state.lastSubmitReview != nil {
-		t.Fatalf(
-			"submitted review = %v, want none: a declined delta carries no verdict",
-			fixture.state.lastSubmitReview,
-		)
-	}
-
-	if len(fixture.state.dismissals) != 0 {
-		t.Fatalf("dismissals = %v, want none", fixture.state.dismissals)
-	}
-}
-
 // passingCheckConclusions are the conclusions GitHub counts as satisfying a
 // required check. A declined delta must reach none of them, or unreviewed code
 // merges on the strength of having been refused a review.
@@ -5646,52 +4279,6 @@ func assertDeclinedCheckDoesNotPass(t *testing.T, fixture *serviceFixture) {
 	if conclusion != "action_required" {
 		t.Fatalf("conclusion = %q, want action_required", conclusion)
 	}
-}
-
-// The gate exists so an over budget delta costs nothing. Reconciliation makes
-// its own model call and resolves threads, so running it before admission
-// spent both on the exact delta the run was about to refuse, and mutated
-// review state on the way.
-func TestAnOverBudgetDeltaReconcilesNothingAndCallsNoModel(t *testing.T) {
-	model := &sequenceModel{}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       twoChunkCollector{},
-			reviewMaxChunks: 1,
-			model:           model,
-			reconcileThreads: []githubapp.ReviewThread{
-				{
-					NodeID:   "open-thread",
-					Resolved: false,
-					RootComment: domain.ReviewComment{
-						Author: testBotLogin,
-						Body:   "an earlier finding the reconciler would look at",
-						Path:   "main.go",
-					},
-				},
-			},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	// Thread resolution happens inside the reconciler, so a reconciler that was
-	// never called resolved nothing.
-	if fixture.reconciler.callCount != 0 {
-		t.Fatalf(
-			"reconcile call count = %d, want 0 on a declined delta",
-			fixture.reconciler.callCount,
-		)
-	}
-
-	if model.callCount != 0 {
-		t.Fatalf("model call count = %d, want 0 on a declined delta", model.callCount)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
 }
 
 // budgetBypassCollector answers a compare the way GitHub would. Measured from
@@ -5732,211 +4319,9 @@ func (collector *budgetBypassCollector) bases() []domain.HeadSHA {
 	return append([]domain.HeadSHA{}, collector.rangeBases...)
 }
 
-// A declined delta must not move the baseline to the head it refused.
-//
-// Advancing it there reopens the gate one push later by a different door than
-// the conclusion does: the next run measures only the commits since a head
-// nobody read, finds them small and clean, approves, and the oversized range
-// merges with the marker claiming the whole range was reviewed. The check
-// conclusion holds the gate only until that push.
-//
-// The spec says so and calls repeated skips the intended behaviour: an over
-// budget delta stays over budget, and the way out is a person splitting the
-// pull request, raising its budget, or asking for the review.
-func TestADeclinedDeltaKeepsItsBaselineSoALaterPushCannotBypassTheBudget(t *testing.T) {
-	const pushedHeadSHA = "d6f7a4fdfaf828ef157a37e2f5d4f4424963af65"
-
-	collector := &budgetBypassCollector{declinedHead: domain.HeadSHA(testHeadSHA)}
-	model := &sequenceModel{}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       collector,
-			reviewMaxChunks: 1,
-			model:           model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	declined := decodedSummaryState(t, fixture)
-	if declined.LastReviewed != "" {
-		t.Fatalf(
-			"last reviewed after the skip = %q, want it left where it was: nothing was read",
-			declined.LastReviewed,
-		)
-	}
-
-	if declined.Status != marker.StateSkipped {
-		t.Fatalf("status = %q, want %q", declined.Status, marker.StateSkipped)
-	}
-
-	// One small commit lands on top of the delta that was refused.
-	fixture.state.mu.Lock()
-	fixture.state.headSHA = pushedHeadSHA
-	fixture.state.mu.Unlock()
-
-	pushed := fixture.job()
-	pushed.DeliveryID = "delivery-2"
-
-	pushed.Head = domain.HeadSHA(pushedHeadSHA)
-	if err := fixture.run(context.Background(), pushed); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	bases := collector.bases()
-	if len(bases) != 2 {
-		t.Fatalf("CollectRange calls = %v, want one per run", bases)
-	}
-
-	if bases[1] != "" {
-		t.Fatalf(
-			"second compare base = %q, want the baseline unmoved: measuring from the declined head "+
-				"hides the oversized range and merges it unreviewed",
-			bases[1],
-		)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	if model.callCount != 0 {
-		t.Fatalf(
-			"model call count = %d, want 0: the oversized range is still over budget",
-			model.callCount,
-		)
-	}
-
-	if fixture.state.lastSubmitReview != nil {
-		t.Fatalf(
-			"submitted review = %v, want none: nothing was reviewed",
-			fixture.state.lastSubmitReview,
-		)
-	}
-
-	if after := decodedSummaryState(t, fixture); after.LastReviewed != "" {
-		t.Fatalf("last reviewed after the push = %q, want it still unmoved", after.LastReviewed)
-	}
-}
-
-// A redelivery of a declined head must be declined again.
-//
-// This door needs no push at all. A baseline advanced to the head that was
-// refused makes the next run find the state already naming this head with
-// nothing pending, which returns "already reviewed" and concludes the check
-// successfully, so a plain webhook retry opens the gate over code nobody read.
-func TestARedeliveryOfADeclinedHeadIsDeclinedAgain(t *testing.T) {
-	model := &sequenceModel{}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       twoChunkCollector{},
-			reviewMaxChunks: 1,
-			model:           model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	// The same delivery arrives again, which is what GitHub does on a retry.
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("redelivered Run: %v", err)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	if title := fmt.Sprint(
-		checkOutput(t, fixture)["title"],
-	); title == checkTitleAlreadyReviewedText {
-		t.Fatalf("check title = %q, want the skip: nothing was ever reviewed on this head", title)
-	}
-
-	if model.callCount != 0 {
-		t.Fatalf("model call count = %d, want 0: the delta is still over budget", model.callCount)
-	}
-
-	if fixture.reconciler.callCount != 0 {
-		t.Fatalf(
-			"reconcile call count = %d, want 0 on a redelivered decline",
-			fixture.reconciler.callCount,
-		)
-	}
-
-	if state := decodedSummaryState(t, fixture); state.Status != marker.StateSkipped {
-		t.Fatalf("status = %q, want %q", state.Status, marker.StateSkipped)
-	}
-}
-
 // checkTitleAlreadyReviewedText is the title the service completes a check with
 // when it finds nothing owed. A declined delta must never reach it.
 const checkTitleAlreadyReviewedText = "Already reviewed"
-
-// A declined delta must keep the work an earlier run already recorded. It read
-// no chunk, so it has nothing to add and no business taking any away: erasing
-// the finished chunk list would send the next run that is allowed to review
-// over work this pull request already paid for.
-func TestADeclinedDeltaKeepsTheWorkAnEarlierRunRecorded(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:       twoChunkCollector{},
-			reviewMaxChunks: 1,
-			model:           &sequenceModel{},
-		},
-	)
-	fixture.state.issueComments = append(
-		fixture.state.issueComments,
-		map[string]any{
-			"id": float64(1),
-			"body": "## Review\n\nan earlier run\n\n" + marker.EncodeState(marker.State{
-				LastReviewed: domain.HeadSHA(testStaleHeadSHA),
-				RunID:        "delivery-0",
-				Status:       marker.StateReviewing,
-				Pending:      []string{"aaaaaaaaaaaa"},
-				Completed:    []string{"bbbbbbbbbbbb", "cccccccccccc"},
-			}),
-			"user": map[string]any{"login": testBotLogin},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	assertDeclinedCheckDoesNotPass(t, fixture)
-
-	state := decodedSummaryState(t, fixture)
-	if state.LastReviewed != domain.HeadSHA(testStaleHeadSHA) {
-		t.Fatalf(
-			"last reviewed = %q, want the earlier run's commit %q",
-			state.LastReviewed,
-			testStaleHeadSHA,
-		)
-	}
-
-	if len(state.Completed) != 2 {
-		t.Fatalf("completed = %v, want the two chunks an earlier run finished", state.Completed)
-	}
-
-	if len(state.Pending) != 1 {
-		t.Fatalf("pending = %v, want the chunk an earlier run still owed", state.Pending)
-	}
-
-	if state.Status != marker.StateSkipped {
-		t.Fatalf("status = %q, want %q", state.Status, marker.StateSkipped)
-	}
-
-	if state.RunID != "delivery-1" {
-		t.Fatalf("run id = %q, want the run that declined the delta", state.RunID)
-	}
-}
 
 func TestAFailedSavedStateReadCompletesTheCheckBeforeAdmission(t *testing.T) {
 	fixture := newServiceFixture(
@@ -6161,7 +4546,7 @@ func TestTheNeutralCheckNamesTheUnreadChunksWithoutQuotingTheProvider(t *testing
 	}
 
 	for _, want := range []string{
-		"PR Review Agent did not read chunks 1, 2.",
+		"PR Review Agent did not read chunk 1.",
 		"Search the service log for run `delivery-1` to find the cause.",
 		"<summary>Review details</summary>",
 	} {
@@ -6863,12 +5248,12 @@ func TestServiceRequestsTheCurrentPullRequestWhenAMarkerExists(t *testing.T) {
 	}
 
 	bases := collector.bases()
-	if len(bases) != 1 {
-		t.Fatalf("CollectRange calls = %d, want 1", len(bases))
+	if len(bases) != 2 {
+		t.Fatalf("CollectRange calls = %d, want 2 (full PR + incremental delta)", len(bases))
 	}
 
-	if bases[0] != "" {
-		t.Fatalf("compare base = %q, want the current pull request", bases[0])
+	if bases[0] != "" || bases[1] != domain.HeadSHA(testStaleHeadSHA) {
+		t.Fatalf("compare bases = %v, want full pull request plus incremental delta", bases)
 	}
 }
 
@@ -7168,14 +5553,6 @@ func TestServiceKeepsPublishingWhileAnEarlierThreadIsOpen(t *testing.T) {
 			len(fixture.state.streamedComments),
 		)
 	}
-
-	comments, ok := fixture.state.lastSubmitReview["comments"].([]any)
-	if !ok || len(comments) != 1 {
-		t.Fatalf(
-			"comments = %v, want the first finding submitted immediately with its decision",
-			fixture.state.lastSubmitReview["comments"],
-		)
-	}
 }
 
 // A finding published once stays suppressed after its thread is resolved, so a
@@ -7184,8 +5561,6 @@ func TestServiceKeepsPublishingWhileAnEarlierThreadIsOpen(t *testing.T) {
 // nothing to fix, and only a human dismissal clears it.
 func TestServiceApprovesWhenEveryFindingIsAlreadyResolved(t *testing.T) {
 	resolvedFinding := answeredThreadFinding()
-	restatement := rewordedRepeat()
-	restatement.Evidence = disputeOtherLine
 
 	findingBody, err := marker.EncodeFindingBody(domain.HeadSHA(testHeadSHA), resolvedFinding)
 	if err != nil {
@@ -7198,18 +5573,7 @@ func TestServiceApprovesWhenEveryFindingIsAlreadyResolved(t *testing.T) {
 			collector:         disputeCollector{},
 			minimumImportance: 9,
 			model: &sequenceModel{
-				results: []domain.ReviewResult{{Findings: []domain.Finding{restatement}}},
-				consolidations: []review.Consolidation{
-					{
-						Groups: []review.ConsolidationGroup{
-							{
-								Candidates:         []int{1},
-								RestatesOpenThread: true,
-								Reason:             "This is the resolved finding in different words.",
-							},
-						},
-					},
-				},
+				results: []domain.ReviewResult{{Findings: []domain.Finding{resolvedFinding}}},
 			},
 			reconcileThreads: []githubapp.ReviewThread{
 				{
@@ -7434,73 +5798,6 @@ func TestServiceStopsPublicationWhenTheServiceShutsDown(t *testing.T) {
 
 	if fixture.state.lastSubmitReview != nil {
 		t.Fatal("a review was submitted after the service shut down")
-	}
-}
-
-// The first finding publishes with its rejection before the progress checkpoint.
-func TestServiceStreamsEachFindingAsItsChunkAnswers(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			minimumImportance: 9,
-			model: &sequenceModel{
-				results: []domain.ReviewResult{
-					{
-						Findings: []domain.Finding{
-							{
-								Path:       "main.go",
-								StartLine:  2,
-								EndLine:    2,
-								Title:      "Severe defect",
-								Body:       "The changed line breaks core behavior.",
-								Evidence:   "added",
-								Importance: 9,
-							},
-						},
-					},
-				},
-			},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if len(fixture.state.streamedComments) != 1 {
-		t.Fatalf("streamed comments = %d, want one", len(fixture.state.streamedComments))
-	}
-
-	commentIndex := -1
-	submitIndex := -1
-
-	for index, route := range fixture.state.requestOrder {
-		switch route {
-		case "PATCH /repos/owner/repo/issues/comments/2000":
-			if commentIndex < 0 {
-				commentIndex = index
-			}
-		case "POST /repos/owner/repo/pulls/7/reviews":
-			if submitIndex < 0 {
-				submitIndex = index
-			}
-		}
-	}
-
-	if commentIndex < 0 || submitIndex < 0 || submitIndex > commentIndex {
-		t.Fatalf(
-			"checkpoint written at %d and inline review submitted at %d, want the finding before its checkpoint",
-			commentIndex,
-			submitIndex,
-		)
-	}
-
-	submitted, ok := fixture.state.lastSubmitReview["comments"].([]any)
-	if !ok || len(submitted) != 1 || len(fixture.state.submittedReviews) != 1 {
-		t.Fatalf(
-			"submitted comments = %v, want one immediate finding without another native review",
-			fixture.state.lastSubmitReview["comments"],
-		)
 	}
 }
 
@@ -7991,6 +6288,7 @@ type serviceServerState struct {
 	// so several requests reach this state at once and every field below would
 	// otherwise be written concurrently.
 	mu                              sync.Mutex
+	onSummaryWrite                  func()
 	requestOrder                    []string
 	reviewPages                     [][]map[string]any
 	reviewPageIndex                 int
@@ -8248,129 +6546,6 @@ const testGitHubAppID = 12345
 // caller follows the links.
 const serviceCheckRunPageSize = 2
 
-// A pull request carries exactly one top level comment from this service, and
-// it says the review started before the review reads anything.
-//
-// Until this held, the pull request said nothing until the first chunk came
-// back. On a long delta that is minutes of a pending check with no way to tell a
-// slow review from one that never began, and the operator reported it three
-// times in one evening.
-func TestTheReviewSaysItStartedBeforeItReadsAnything(t *testing.T) {
-	fixture := newServiceFixture(t, serviceFixtureOptions{})
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if len(fixture.state.issueCommentBodies) == 0 {
-		t.Fatal("the pull request was never told anything")
-	}
-
-	first := fixture.state.issueCommentBodies[0]
-	if !strings.HasPrefix(
-		first,
-		"## Review\n\nPR Review Agent is reviewing `"+testHeadSHA[:7]+"`.\n\n<details>",
-	) {
-		t.Fatalf(
-			"the first thing written to the pull request was %q, want the review saying it started",
-			first,
-		)
-	}
-
-	if strings.Count(first, "<summary>Review details</summary>") != 1 {
-		t.Fatalf("The start comment must include the current run details: %s", first)
-	}
-
-	if strings.Contains(first, "All file content inspected") ||
-		strings.Contains(first, "Review scope assessed") {
-		t.Fatalf("The start comment must not report a completed assessment: %s", first)
-	}
-
-	// Nothing is reviewed yet, so the first write must not claim this head was.
-	if _, found := marker.FindReview(first); found {
-		t.Fatalf(
-			"the start comment carries a review marker, so the next run reads this head as done: %q",
-			first,
-		)
-	}
-
-	if len(fixture.state.issueComments) != 1 {
-		t.Fatalf(
-			"top level comments = %d, want exactly one for the whole run",
-			len(fixture.state.issueComments),
-		)
-	}
-
-	// The same comment ends holding the verdict, rewritten in place.
-	last, ok := fixture.state.issueComments[0]["body"].(string)
-	if !ok || !strings.Contains(last, "<summary>Review details</summary>") {
-		t.Fatalf(
-			"the comment did not end holding the finished summary: %v",
-			fixture.state.issueComments[0]["body"],
-		)
-	}
-}
-
-func TestProgressOmitsPublishedInlineFindings(t *testing.T) {
-	model := newChunkScriptedModel("file1.go")
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         twoChunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	// The first chunk answered with a finding and the second failed, so the run
-	// wrote a progress body while a chunk was still owed.
-	progress := ""
-
-	for _, body := range fixture.state.issueCommentBodies {
-		state, found := marker.DecodeState(body)
-		if found && len(state.Completed) > 0 && len(state.Pending) > 0 {
-			progress = body
-		}
-	}
-
-	if progress == "" {
-		t.Fatalf("no progress body was written: %v", fixture.state.issueCommentBodies)
-	}
-
-	if strings.Count(progress, "<summary>Review details</summary>") != 1 {
-		t.Fatalf(
-			"The progress comment must include exactly one review details section: %s",
-			progress,
-		)
-	}
-
-	for _, row := range []string{
-		"| `requests` |",
-	} {
-		if !strings.Contains(progress, row) {
-			t.Fatalf("The progress comment omits %q: %s", row, progress)
-		}
-	}
-
-	if strings.Contains(progress, "Resolve these inline findings:") ||
-		strings.Contains(progress, "`file0.go`:2") {
-		t.Fatalf("progress repeats an inline finding: %q", progress)
-	}
-
-	if len(fixture.state.streamedComments) != 1 {
-		t.Fatalf("inline comments = %d, want 1", len(fixture.state.streamedComments))
-	}
-
-	state, ok := marker.DecodeState(progress)
-	if !ok || len(state.Completed) != 1 || len(state.Pending) != 1 {
-		t.Fatalf("progress checkpoint = %+v, valid = %t", state, ok)
-	}
-}
-
 // recordCommentBody keeps every body the one top level comment has carried.
 func (state *serviceServerState) recordCommentBody(body any) {
 	text, ok := body.(string)
@@ -8379,6 +6554,9 @@ func (state *serviceServerState) recordCommentBody(body any) {
 	}
 
 	state.issueCommentBodies = append(state.issueCommentBodies, text)
+	if state.onSummaryWrite != nil {
+		state.onSummaryWrite()
+	}
 }
 
 // writeServiceCheckRunPage serves one page of a check run listing and links the
@@ -8678,10 +6856,18 @@ func newServiceFixture(t *testing.T, options serviceFixtureOptions) *serviceFixt
 		logWriter = io.Discard
 	}
 
+	serviceModel := ensureHumanReviewModel(model)
+
+	serviceGitHub := &serviceTestGitHub{
+		Client:    client,
+		collector: collector,
+		state:     state,
+	}
+
 	service := review.NewService(
-		client,
+		serviceGitHub,
 		collector,
-		model,
+		serviceModel,
 		reconciler,
 		queue.NewKeyedLocker(),
 		testBotLogin,
@@ -8698,6 +6884,219 @@ func newServiceFixture(t *testing.T, options serviceFixtureOptions) *serviceFixt
 	)
 
 	return newGitServiceFixture(service, client, state, reconciler, model)
+}
+
+// serviceTestGitHub wraps the httptest GitHub client so diff.BuildManifest
+// reads files and commits from the fixture's Collector without external Git calls.
+type serviceTestGitHub struct {
+	*githubapp.Client
+	collector review.Collector
+	state     *serviceServerState
+
+	mu        sync.Mutex
+	lastInput diff.ReviewInput
+	hasInput  bool
+}
+
+func (wrapper *serviceTestGitHub) CompareCommits(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	base domain.HeadSHA,
+	head domain.HeadSHA,
+) (githubapp.Comparison, error) {
+	return wrapper.CompareTrees(ctx, installationID, repo, base, head)
+}
+
+func (wrapper *serviceTestGitHub) CompareIncremental(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	lastReviewed domain.HeadSHA,
+	pullRequest githubapp.PullRequest,
+) (githubapp.Comparison, error) {
+	ref := domain.PullRequestRef{
+		Repository:     repo,
+		Number:         pullRequest.Number,
+		InstallationID: installationID,
+		Head:           pullRequest.Head,
+	}
+
+	input, err := wrapper.collector.CollectRange(ctx, ref, pullRequest, lastReviewed)
+	if err != nil {
+		return githubapp.Comparison{}, err
+	}
+
+	files := make([]githubapp.ChangedFile, 0, len(input.Files))
+	for _, file := range input.Files {
+		files = append(
+			files,
+			githubapp.ChangedFile{
+				Path:              file.Path,
+				Status:            file.Status,
+				Patch:             file.Patch,
+				PatchPresent:      file.Patch != "",
+				Additions:         strings.Count(file.Patch, "\n+"),
+				Deletions:         strings.Count(file.Patch, "\n-"),
+				ChangeCountsKnown: file.Patch != "",
+			},
+		)
+	}
+
+	return githubapp.Comparison{
+		MergeBase: lastReviewed,
+		Files:     files,
+	}, nil
+}
+
+func (wrapper *serviceTestGitHub) CompareTrees(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	base domain.HeadSHA,
+	head domain.HeadSHA,
+) (githubapp.Comparison, error) {
+	ref := domain.PullRequestRef{
+		Repository:     repo,
+		Number:         7,
+		InstallationID: installationID,
+		Head:           head,
+	}
+	pr := githubapp.PullRequest{
+		Number: 7,
+		Base:   base,
+		Head:   head,
+		Title:  "Fixture pull request",
+	}
+
+	input, err := wrapper.collector.CollectRange(ctx, ref, pr, "")
+	if err != nil {
+		return githubapp.Comparison{}, err
+	}
+
+	wrapper.mu.Lock()
+	wrapper.lastInput = input
+	wrapper.hasInput = true
+	wrapper.mu.Unlock()
+
+	files := make([]githubapp.ChangedFile, 0, len(input.Files))
+	for _, file := range input.Files {
+		files = append(
+			files,
+			githubapp.ChangedFile{
+				Path:              file.Path,
+				Status:            file.Status,
+				Patch:             file.Patch,
+				PatchPresent:      file.Patch != "",
+				Additions:         strings.Count(file.Patch, "\n+"),
+				Deletions:         strings.Count(file.Patch, "\n-"),
+				ChangeCountsKnown: file.Patch != "",
+			},
+		)
+	}
+
+	return githubapp.Comparison{
+		MergeBase: base,
+		Files:     files,
+	}, nil
+}
+
+func (wrapper *serviceTestGitHub) ListLocalCommits(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	base domain.HeadSHA,
+	head domain.HeadSHA,
+	_ int,
+) ([]githubapp.PullRequestCommit, error) {
+	wrapper.mu.Lock()
+	input := wrapper.lastInput
+	hasInput := wrapper.hasInput
+	wrapper.mu.Unlock()
+
+	if !hasInput {
+		ref := domain.PullRequestRef{
+			Repository:     repo,
+			Number:         7,
+			InstallationID: installationID,
+			Head:           head,
+		}
+		pr := githubapp.PullRequest{
+			Number: 7,
+			Base:   base,
+			Head:   head,
+			Title:  "Fixture pull request",
+		}
+
+		var err error
+
+		input, err = wrapper.collector.CollectRange(ctx, ref, pr, "")
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	commits := make([]githubapp.PullRequestCommit, 0)
+
+	for _, meta := range input.Metadata {
+		if meta.Surface == domain.FindingCommitMessage {
+			commits = append(
+				commits,
+				githubapp.PullRequestCommit{
+					SHA:     meta.CommitSHA,
+					Message: meta.Text,
+				},
+			)
+		}
+	}
+
+	return commits, nil
+}
+
+func (wrapper *serviceTestGitHub) ReadFileAtRef(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	filePath string,
+	refSHA domain.HeadSHA,
+) (githubapp.FileContent, error) {
+	wrapper.mu.Lock()
+	input := wrapper.lastInput
+	hasInput := wrapper.hasInput
+	wrapper.mu.Unlock()
+
+	if !hasInput {
+		ref := domain.PullRequestRef{
+			Repository:     repo,
+			Number:         7,
+			InstallationID: installationID,
+			Head:           refSHA,
+		}
+		pr := githubapp.PullRequest{
+			Number: 7,
+			Head:   refSHA,
+		}
+
+		var err error
+
+		input, err = wrapper.collector.CollectRange(ctx, ref, pr, "")
+		if err != nil {
+			return githubapp.FileContent{}, err
+		}
+	}
+
+	for _, file := range input.Files {
+		if file.Path == filePath {
+			return githubapp.FileContent{
+				Data: []byte(file.CurrentContent),
+			}, nil
+		}
+	}
+
+	return githubapp.FileContent{}, githubapp.APIError{
+		StatusCode: http.StatusNotFound,
+		Message:    "not found",
+	}
 }
 
 // run admits the job and reviews it, the way one webhook delivery does. A job

@@ -33,7 +33,7 @@ func TestLiveUnexpectedFailureSelectsNextProvider(t *testing.T) {
 	selected.RequestTimeout = 10 * time.Second
 	cfg.Providers = []config.ProviderConfig{invalid, selected}
 
-	for _, stage := range []string{"review", "report", "reconcile", "consolidate"} {
+	for _, stage := range []string{"orient", "area", "prose", "synthesis", "reconcile"} {
 		t.Run(
 			stage,
 			func(t *testing.T) {
@@ -157,17 +157,20 @@ func liveFailoverPrompt(t *testing.T, cfg config.Config) string {
 
 func callLiveStage(ctx context.Context, client *openai.Client, stage string, prompt string) error {
 	switch stage {
-	case "review":
-		_, err := client.Review(ctx, prompt)
+	case "orient":
+		_, err := client.Orient(ctx, prompt)
 		return err
-	case "report":
-		_, err := client.Report(ctx, prompt)
+	case "area":
+		_, err := client.ReviewArea(ctx, prompt)
+		return err
+	case "prose":
+		_, err := client.AuditProse(ctx, prompt)
+		return err
+	case "synthesis":
+		_, err := client.Synthesize(ctx, prompt)
 		return err
 	case "reconcile":
 		_, err := client.Reconcile(ctx, prompt)
-		return err
-	case "consolidate":
-		_, err := client.Consolidate(ctx, prompt)
 		return err
 	default:
 		return errors.New("the live verification stage is invalid")

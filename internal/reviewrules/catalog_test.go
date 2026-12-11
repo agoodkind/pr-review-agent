@@ -141,9 +141,8 @@ func assertProsePromptSplit(
 	}
 
 	for _, id := range technicalIDs {
-		marker := "[" + string(id) + "]"
-		if strings.Contains(prompt, marker) {
-			t.Fatalf("ProsePrompt contains technical rule %s", marker)
+		if strings.Contains(prompt, string(id)) {
+			t.Fatalf("ProsePrompt contains technical rule ID %q", id)
 		}
 	}
 }

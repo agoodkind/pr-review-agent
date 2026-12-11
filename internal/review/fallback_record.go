@@ -4,67 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
-	"slices"
 	"strings"
 
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
-
-func (pass *chunkPass) fallbackSnapshot() ([]domain.Finding, *findingCheckpoint) {
-	pass.mu.Lock()
-	defer pass.mu.Unlock()
-
-	return pass.fallbackSnapshotLocked()
-}
-
-func (pass *chunkPass) fallbackSnapshotLocked() ([]domain.Finding, *findingCheckpoint) {
-	findings := slices.Clone(pass.fallback)
-	checkpoint := &findingCheckpoint{Prior: nil}
-
-	seen := make(map[string]bool, len(findings))
-	for _, finding := range findings {
-		id, _ := marker.FindingID(finding)
-		seen[id] = true
-	}
-
-	for _, finding := range pass.retainedFallback {
-		if pass.fileSourceReassessed(finding.Path) {
-			continue
-		}
-
-		id, err := marker.FindingID(finding)
-		if err != nil || seen[id] {
-			continue
-		}
-
-		seen[id] = true
-
-		checkpoint.Prior = append(checkpoint.Prior, len(findings))
-		findings = append(findings, finding)
-	}
-
-	return findings, checkpoint
-}
-
-func (pass *chunkPass) fileSourceReassessed(path string) bool {
-	found := false
-
-	for _, chunk := range pass.work.Chunks {
-		if chunk.RelationshipReview || !slices.Contains(chunk.Paths, path) {
-			continue
-		}
-
-		found = true
-
-		if !chunk.CoverageComplete || !pass.reassessedChunks[chunkID(chunk)] {
-			return false
-		}
-	}
-
-	return found
-}
 
 const fallbackRecordPrefix = "<!-- pr-review-agent:fallback-record:v1 "
 

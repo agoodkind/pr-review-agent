@@ -97,34 +97,6 @@ func changedMetadataFeedback(previous []domain.Finding, summary Summary) []domai
 	return changed
 }
 
-func (pass *chunkPass) metadataSnapshot() ([]domain.Finding, *findingCheckpoint) {
-	pass.mu.Lock()
-	defer pass.mu.Unlock()
-
-	findings := slices.Clone(pass.metadata)
-	checkpoint := &findingCheckpoint{Prior: nil}
-
-	seen := make(map[string]struct{}, len(findings))
-	for _, finding := range findings {
-		seen[metadataFindingKey(finding)] = struct{}{}
-	}
-
-	for _, finding := range pass.retainedMetadata {
-		key := metadataFindingKey(finding)
-		if _, found := seen[key]; found ||
-			containsReassessedMetadataFinding(pass.metadata, finding) {
-			continue
-		}
-
-		seen[key] = struct{}{}
-
-		checkpoint.Prior = append(checkpoint.Prior, len(findings))
-		findings = append(findings, finding)
-	}
-
-	return findings, checkpoint
-}
-
 func metadataFindingKey(finding domain.Finding) string {
 	if finding.Deduplication == reviewrules.DeduplicateLocation {
 		return fmt.Sprintf(

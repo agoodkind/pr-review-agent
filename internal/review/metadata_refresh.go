@@ -56,19 +56,11 @@ func (service *Service) reviewCurrentMetadata(
 	}
 
 	record := metadataReviewRecord{
-		Head:       pullRequest.Head,
-		Revision:   diff.PullRequestRevision(pullRequest),
-		Findings:   nil,
-		Checkpoint: nil,
-		Omissions: classifyStructuralShortfall(deltaWork{
-			AssessmentRequests: 0,
-			FileAssessments:    nil,
-			AssessmentModels:   nil,
-			PullRequest:        pullRequest,
-			Files:              nil,
-			Metadata:           input.Metadata,
-			Chunks:             chunks,
-		}).Hunks,
+		Head:              pullRequest.Head,
+		Revision:          diff.PullRequestRevision(pullRequest),
+		Findings:          nil,
+		Checkpoint:        nil,
+		Omissions:         classifyMetadataShortfall(chunks),
 		OmissionsAccepted: true,
 		DecisionReason:    "",
 	}

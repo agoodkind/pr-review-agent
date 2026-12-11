@@ -126,35 +126,6 @@ func RenderDetails(summary Summary, statuses ...ProviderStatus) (string, error) 
 	return rendering.finish(rendering.capture(renderRawDetails(summary)))
 }
 
-func acceptedFileScope(summary Summary) bool {
-	if !summary.OmissionsAccepted || summary.Failed {
-		return false
-	}
-
-	excluded := false
-
-	for _, assessment := range summary.FileAssessments {
-		switch assessment.Action {
-		case domain.FileActionExclude:
-			if !assessment.PermitsContentExclusion() {
-				return false
-			}
-
-			excluded = true
-		case domain.FileActionReview:
-			if !assessment.Reviewed {
-				return false
-			}
-		case domain.FileActionInspectRelated, domain.FileActionGap:
-			return false
-		default:
-			return false
-		}
-	}
-
-	return excluded
-}
-
 // RenderBody renders the single visible GitHub review summary.
 func RenderBody(summary Summary) (string, error) {
 	var rendering renderState
@@ -758,17 +729,6 @@ func renderFailureNotice(outcome domain.AssessmentOutcome) (string, error) {
 	return renderOutputTemplate("output.failure_notice", reflect.ValueOf(data))
 }
 
-// RenderSkipBody renders the notice when admission declines a delta.
-// The notice omits the review marker because the admission gate declines the
-// delta before any model call and does not operate on review objects.
-func RenderSkipBody(reason string) (string, error) {
-	var rendering renderState
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.skipped", reflect.ValueOf(reason))),
-	)
-}
-
 // RenderProgressBody shows the commit under review.
 func RenderProgressBody(head domain.HeadSHA, _ int) (string, error) {
 	return RenderStartedBody(head)
@@ -828,17 +788,6 @@ func RenderIncompleteBody(
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.review_body", reflect.ValueOf(parts))),
 	)
-}
-
-func replaceBlockingReason(reasons []string, oldReason string, newReason string) []string {
-	replaced := append([]string{}, reasons...)
-	for index, reason := range replaced {
-		if reason == oldReason {
-			replaced[index] = newReason
-		}
-	}
-
-	return replaced
 }
 
 // chunkCount names a number of chunks without the plural mismatch a bare

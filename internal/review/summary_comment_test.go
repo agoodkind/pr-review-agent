@@ -71,6 +71,8 @@ func (github *summaryCommentGitHub) UpdateIssueComment(
 	return githubapp.IssueComment{ID: 0, Author: "", Body: ""}, errors.New("comment not found")
 }
 
+const internalTestHeadSHA = "a3c4f1cac7f595bc824704b9d2a1f1191630dc32"
+
 func summaryCommentTestJob() domain.ReviewJob {
 	return domain.ReviewJob{
 		DeliveryID: "delivery-1",

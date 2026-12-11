@@ -12,7 +12,6 @@ import (
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
-	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
@@ -42,7 +41,12 @@ func encodeMetadataRecord(record metadataReviewRecord) string {
 		return ""
 	}
 
-	record.DecisionReason = scopeDecisionReason(record.DecisionReason, record.Omissions, nil)
+	if len(record.Omissions) > 0 {
+		record.DecisionReason = sanitizeDecisionReason(record.DecisionReason)
+	} else {
+		record.DecisionReason = ""
+	}
+
 	modes := make(map[reviewrules.ID]reviewrules.Deduplication)
 	identities := make(map[int]domain.FindingIdentity)
 
@@ -147,59 +151,6 @@ func (service *Service) readMetadataRecord(
 	}
 
 	return decodeMetadataRecord(existing.Body)
-}
-
-func (service *Service) restoreFindingCheckpoints(
-	ctx context.Context,
-	job domain.ReviewJob,
-	pullRequest githubapp.PullRequest,
-	chunks []diff.Chunk,
-	completed []string,
-) (metadataReviewRecord, fallbackReviewRecord, []string, error) {
-	var (
-		record   metadataReviewRecord
-		fallback fallbackReviewRecord
-	)
-
-	comments, err := service.github.ListIssueComments(
-		ctx,
-		job.InstallationID,
-		job.Repository,
-		job.Number,
-	)
-	if err != nil {
-		slog.WarnContext(ctx, "Read saved findings failed", slog.String("err", err.Error()))
-		return record, fallback, completed, fmt.Errorf("read saved findings: %w", err)
-	}
-
-	existing, found := findSummaryComment(comments, service.botLogin)
-	if !found {
-		return record, fallback, completed, nil
-	}
-
-	record, found, err = decodeMetadataRecord(existing.Body)
-	if err != nil {
-		return record, fallback, completed, err
-	}
-
-	revision := diff.PullRequestRevision(pullRequest)
-	if !found || record.Head != job.Head || record.Revision != revision {
-		// Retain historical findings until explicit current-source assessment.
-		record.Checkpoint = nil
-
-		for _, chunk := range chunks {
-			if len(chunk.Metadata) > 0 {
-				completed = removeChunkID(completed, chunkID(chunk))
-			}
-		}
-	}
-
-	if saved, valid := readFallbackRecord(existing.Body, job.Head); valid &&
-		(saved.Revision == "" || saved.Revision == revision) {
-		fallback = saved
-	}
-
-	return record, fallback, completed, nil
 }
 
 func renderMetadataFindings(findings []domain.Finding) (string, error) {
