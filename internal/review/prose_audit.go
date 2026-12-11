@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -154,8 +155,6 @@ func BoundProseAuditChunks(
 		},
 	)
 	if err != nil {
-		slog.Warn("Prose audit input budget preparation failed", "err", err)
-
 		return nil, fmt.Errorf("prepare bounded prose audit input: %w", err)
 	}
 
@@ -185,11 +184,11 @@ func runProseAudit(
 		return nil, nil, 0, nil
 	}
 
-	reviewInput := proseReviewInput(manifest, inputs)
+	reviewInput := proseReviewInput(ctx, manifest, inputs)
 
 	chunks, err := diff.ChunkInput(reviewInput, maxPromptBytes)
 	if err != nil {
-		slog.WarnContext(ctx, "Prose audit chunking failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Prose audit chunking failed", "err", err)
 
 		return nil, nil, 0, fmt.Errorf("chunk prose audit input: %w", err)
 	}
@@ -211,6 +210,8 @@ func runProseAudit(
 		sizer,
 	)
 	if err != nil {
+		gklog.L(ctx).WarnContext(ctx, "Prose audit chunk bounding failed", "err", err)
+
 		return nil, nil, 0, err
 	}
 
@@ -218,7 +219,7 @@ func runProseAudit(
 		ctx,
 		model,
 		sizer,
-		manifest,
+		reviewInput.Files,
 		inputs.Metadata,
 		chunks,
 		thesis,
@@ -233,7 +234,7 @@ func executeProseAuditBatches(
 	ctx context.Context,
 	model HumanReviewModel,
 	sizer HumanReviewSizer,
-	manifest diff.Manifest,
+	proseFiles []diff.FileContext,
 	metadata []diff.MetadataSource,
 	chunks []diff.Chunk,
 	thesis string,
@@ -242,7 +243,7 @@ func executeProseAuditBatches(
 	maxPromptBytes int,
 	minImportance int,
 ) ([]domain.Finding, []string, int, error) {
-	fileIndex := buildManifestFileIndex(manifest)
+	fileIndex := buildProseFileIndex(proseFiles)
 	metadataIndex := BuildMetadataIndex(metadata)
 	models := new(modelSet)
 	requestCount := 0
@@ -250,13 +251,39 @@ func executeProseAuditBatches(
 	seen := make(map[string]struct{})
 
 	for _, chunk := range chunks {
+		if !chunk.CoverageComplete {
+			gklog.L(ctx).WarnContext(
+				ctx,
+				"Skipping oversized incomplete prose audit batch",
+				slog.Int("batch", chunk.Index),
+			)
+
+			continue
+		}
+
 		prompt, err := renderProseAuditPrompt(chunk, thesis, minImportance, disputes, policy)
 		if err != nil {
+			gklog.L(ctx).WarnContext(
+				ctx,
+				"Prose audit prompt rendering failed",
+				slog.Int("batch", chunk.Index),
+				"err",
+				err,
+			)
+
 			return nil, models.names, requestCount, err
 		}
 
 		size, err := measureProsePromptBytes(prompt, sizer)
 		if err != nil {
+			gklog.L(ctx).WarnContext(
+				ctx,
+				"Prose audit prompt measurement failed",
+				slog.Int("batch", chunk.Index),
+				"err",
+				err,
+			)
+
 			return nil, models.names, requestCount, err
 		}
 
@@ -271,7 +298,7 @@ func executeProseAuditBatches(
 
 		completion, callErr := model.AuditProse(ctx, prompt)
 		if callErr != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Stage 2 prose audit model request failed",
 				"batch",
@@ -304,7 +331,20 @@ func executeProseAuditBatches(
 	return findings, models.names, requestCount, nil
 }
 
-func proseReviewInput(manifest diff.Manifest, inputs proseAuditInputs) diff.ReviewInput {
+func buildProseFileIndex(files []diff.FileContext) map[string]diff.FileContext {
+	index := make(map[string]diff.FileContext, len(files))
+	for _, file := range files {
+		index[file.Path] = file
+	}
+
+	return index
+}
+
+func proseReviewInput(
+	ctx context.Context,
+	manifest diff.Manifest,
+	inputs proseAuditInputs,
+) diff.ReviewInput {
 	files := make([]diff.FileContext, 0, len(inputs.Files))
 
 	for _, file := range inputs.Files {
@@ -315,7 +355,7 @@ func proseReviewInput(manifest diff.Manifest, inputs proseAuditInputs) diff.Revi
 
 		changedLines, changedHunks := file.ChangedRightLines, file.ChangedRightHunks
 		if len(changedLines) == 0 && !file.IsBinary && strings.TrimSpace(file.Patch) != "" {
-			changedLines, changedHunks = manifestFileDiffCoordinates(file.Patch)
+			changedLines, changedHunks = manifestFileDiffCoordinates(ctx, file.Patch)
 		}
 
 		files = append(
@@ -353,8 +393,6 @@ func renderProseAuditPrompt(
 ) (string, error) {
 	rows, err := diff.ChangedSourceRows(chunk)
 	if err != nil {
-		slog.Warn("Prose audit changed source row preparation failed", "err", err)
-
 		return "", fmt.Errorf("prepare prose changed source rows: %w", err)
 	}
 
@@ -362,8 +400,6 @@ func renderProseAuditPrompt(
 	if len(rows) > 0 {
 		encoded, marshalErr := json.Marshal(rows)
 		if marshalErr != nil {
-			slog.Warn("Prose audit changed source row encoding failed", "err", marshalErr)
-
 			return "", fmt.Errorf("encode prose changed source rows: %w", marshalErr)
 		}
 
@@ -403,8 +439,6 @@ func measureProsePromptBytes(prompt string, sizer HumanReviewSizer) (int, error)
 
 	size, err := sizer.ProseRequestBytes(prompt)
 	if err != nil {
-		slog.Warn("Prose audit request measurement failed", "err", err)
-
 		return 0, fmt.Errorf("measure prose request: %w", err)
 	}
 
@@ -424,7 +458,7 @@ func groundProseFindings(
 
 	for _, finding := range grounded {
 		if !isAnchored(finding, fileIndex, metadataIndex) {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Prose finding discarded because anchor is outside changed rows",
 				slog.String("surface", string(finding.EffectiveSurface())),
@@ -502,8 +536,8 @@ func patchHasAddedProse(patch string) bool {
 }
 
 func isPatchHeaderOrDeletion(line string) bool {
-	return strings.HasPrefix(line, "+++") ||
-		strings.HasPrefix(line, "---") ||
+	return strings.HasPrefix(line, "+++ ") ||
+		strings.HasPrefix(line, "--- ") ||
 		strings.HasPrefix(line, "diff ") ||
 		strings.HasPrefix(line, "index ") ||
 		strings.HasPrefix(line, "-")
@@ -520,10 +554,16 @@ func addedLineHasProse(line string, inBlockComment bool, inBacktick bool) bool {
 	}
 
 	if inBacktick {
-		segment, _, _ := strings.Cut(line, "`")
+		segment, after, closed := strings.Cut(line, "`")
 		if isUserFacingProseString(segment) {
 			return true
 		}
+
+		if !closed {
+			return false
+		}
+
+		line = after
 	}
 
 	if lineHasCommentToken(line) {

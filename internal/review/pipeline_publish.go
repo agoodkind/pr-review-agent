@@ -181,7 +181,12 @@ func (run *humanPipelineRun) concludeIncomplete(
 		statuses,
 	)
 	if renderErr != nil {
-		slog.WarnContext(pubCtx, "Render incomplete human review outputs failed", "err", renderErr)
+		gklog.L(pubCtx).WarnContext(
+			pubCtx,
+			"Render incomplete human review outputs failed",
+			"err",
+			renderErr,
+		)
 
 		return errors.Join(cause, persistErr, renderErr, dismissErr)
 	}
@@ -605,7 +610,7 @@ func (run *humanPipelineRun) publishInlineFindings(
 			run.job.Head,
 			comment,
 		); err != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"publish human review inline finding failed",
 				"path",
@@ -665,7 +670,7 @@ func (service *Service) reevaluatePRFindings(
 		service.reviewPolicy,
 	)
 	if err != nil {
-		slog.WarnContext(
+		gklog.L(ctx).WarnContext(
 			ctx,
 			"Build manifest for pull request finding reevaluation failed",
 			"err",
@@ -678,7 +683,7 @@ func (service *Service) reevaluatePRFindings(
 		)
 	}
 
-	builtInspector, err := service.newHumanInspector(job.PullRequestRef, manifest, settings)
+	builtInspector, err := service.newHumanInspector(ctx, job.PullRequestRef, manifest, settings)
 	if err != nil {
 		return priorPRFindings, false, err
 	}

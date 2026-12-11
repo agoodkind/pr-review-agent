@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -78,7 +78,7 @@ func runAreaAgent(
 		return empty, nil, 0, err
 	}
 
-	fileIndex := buildManifestFileIndex(manifest)
+	fileIndex := buildManifestFileIndex(ctx, manifest)
 	models := new(modelSet)
 	requestCount := 0
 	tracker := newInspectionTracker(inspector, settings.MaxAreaEvidenceBytes)
@@ -88,6 +88,7 @@ func runAreaAgent(
 		finalTurn := inspector == nil || turn == prepared.maxTurns || remainingEvidence == 0
 
 		prompt, buildErr := buildAreaPrompt(
+			ctx,
 			model,
 			maxPromptBytes,
 			tracker.evidence,
@@ -117,7 +118,7 @@ func runAreaAgent(
 
 		completion, callErr := model.ReviewArea(ctx, prompt)
 		if callErr != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Stage 2 area review model request failed",
 				"area_id",
@@ -177,7 +178,7 @@ func validateAreaAgentInputs(
 	}
 
 	if err := area.Validate(); err != nil {
-		slog.WarnContext(
+		gklog.L(ctx).WarnContext(
 			ctx,
 			"Stage 2 review area validation failed",
 			"area_id",
@@ -302,7 +303,7 @@ func collectAreaInlinedDiffs(
 	for _, file := range areaFiles {
 		diffText, fileRows, err := diff.ReadFileDiff(manifest, file.Path, 0, 0, 0)
 		if err != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Read manifest diff for area review failed",
 				"path",
@@ -371,6 +372,7 @@ func finalizeAreaResult(
 }
 
 func buildAreaPrompt(
+	ctx context.Context,
 	model HumanReviewModel,
 	maxPromptBytes int,
 	evidence []inspectionEvidenceEntry,
@@ -396,6 +398,7 @@ func buildAreaPrompt(
 			}
 
 			size, err := measureStageRequestBytes(
+				ctx,
 				model,
 				prompt,
 				"area",

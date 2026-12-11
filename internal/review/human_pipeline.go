@@ -50,7 +50,7 @@ func (wrapped timedHumanReviewModel) Orient(
 
 	completion, err := wrapped.base.Orient(callCtx, prompt)
 	if err != nil {
-		slog.WarnContext(ctx, "Stage 1 timed orient call failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 1 timed orient call failed", "err", err)
 
 		return OrientCompletion{}, fmt.Errorf("timed orient call: %w", err)
 	}
@@ -67,7 +67,7 @@ func (wrapped timedHumanReviewModel) ReviewArea(
 
 	completion, err := wrapped.base.ReviewArea(callCtx, prompt)
 	if err != nil {
-		slog.WarnContext(ctx, "Stage 2 timed area call failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 2 timed area call failed", "err", err)
 
 		return AreaCompletion{}, fmt.Errorf("timed area call: %w", err)
 	}
@@ -84,7 +84,7 @@ func (wrapped timedHumanReviewModel) AuditProse(
 
 	completion, err := wrapped.base.AuditProse(callCtx, prompt)
 	if err != nil {
-		slog.WarnContext(ctx, "Stage 2 timed prose call failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 2 timed prose call failed", "err", err)
 
 		return ProseCompletion{}, fmt.Errorf("timed prose call: %w", err)
 	}
@@ -101,7 +101,7 @@ func (wrapped timedHumanReviewModel) Synthesize(
 
 	completion, err := wrapped.base.Synthesize(callCtx, prompt)
 	if err != nil {
-		slog.WarnContext(ctx, "Stage 3 timed synthesis call failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 3 timed synthesis call failed", "err", err)
 
 		return SynthesisCompletion{}, fmt.Errorf("timed synthesis call: %w", err)
 	}
@@ -137,8 +137,6 @@ func (wrapped timedHumanReviewModel) measureWith(
 
 	size, err := measure(sizer, prompt)
 	if err != nil {
-		slog.Warn("Measure human review prompt failed", "stage", stage, "err", err)
-
 		return 0, fmt.Errorf("measure %s prompt: %w", stage, err)
 	}
 
@@ -395,7 +393,7 @@ func (service *Service) loadHumanManifestAndInspector(
 		)
 	}
 
-	builtInspector, err := service.newHumanInspector(job.PullRequestRef, manifest, settings)
+	builtInspector, err := service.newHumanInspector(ctx, job.PullRequestRef, manifest, settings)
 	if err != nil {
 		return emptyManifest, nil, service.failCheck(
 			ctx,
@@ -411,6 +409,7 @@ func (service *Service) loadHumanManifestAndInspector(
 }
 
 func (service *Service) newHumanInspector(
+	ctx context.Context,
 	ref domain.PullRequestRef,
 	manifest diff.Manifest,
 	settings reviewSettings,
@@ -442,7 +441,7 @@ func (service *Service) newHumanInspector(
 		maxResults,
 	)
 	if err != nil {
-		slog.Warn("Create manifest inspector failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Create manifest inspector failed", "err", err)
 
 		return nil, fmt.Errorf("create manifest inspector: %w", err)
 	}
@@ -495,7 +494,7 @@ func (run *humanPipelineRun) executeSmallPR(ctx context.Context) error {
 		defer group.Done()
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(
+				gklog.L(ctx).ErrorContext(
 					ctx,
 					"Small pull request review panicked",
 					"panic",
@@ -523,7 +522,7 @@ func (run *humanPipelineRun) executeSmallPR(ctx context.Context) error {
 		defer group.Done()
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				slog.ErrorContext(
+				gklog.L(ctx).ErrorContext(
 					ctx,
 					"Small pull request prose audit panicked",
 					"panic",
@@ -838,7 +837,7 @@ func (run *humanPipelineRun) runStage2Parallel(ctx context.Context) []chunkFailu
 			defer group.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					slog.ErrorContext(
+					gklog.L(ctx).ErrorContext(
 						ctx,
 						"Stage 2 worker panicked",
 						"panic",

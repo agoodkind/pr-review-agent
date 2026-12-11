@@ -581,3 +581,183 @@ func TestBuildProseAuditPromptCompatibleWithEvalDataset(t *testing.T) {
 		}
 	}
 }
+
+func TestProseAuditHandlesPatchEdgeCasesAndSkipsIncompleteBatches(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	proseID := policy.Catalog().ProseIDs()[0]
+
+	logicPatch := strings.Join(
+		[]string{
+			"diff --git a/internal/math/calc.go b/internal/math/calc.go",
+			"--- a/internal/math/calc.go",
+			"+++ b/internal/math/calc.go",
+			"@@ -1,2 +1,3 @@",
+			" package math",
+			"+count := 0",
+			"+++count",
+		},
+		"\n",
+	)
+	if patchHasAddedProse(logicPatch) {
+		t.Fatal("patchHasAddedProse flagged pure logic ++count diff as prose")
+	}
+
+	if isPatchHeaderOrDeletion("+++count") {
+		t.Fatal("isPatchHeaderOrDeletion treated added line +++count as a diff header")
+	}
+
+	if !isPatchHeaderOrDeletion("+++ b/internal/math/calc.go") {
+		t.Fatal("isPatchHeaderOrDeletion failed to recognize file header")
+	}
+
+	backtickCommentPatch := strings.Join(
+		[]string{
+			"diff --git a/internal/raw/template.go b/internal/raw/template.go",
+			"--- a/internal/raw/template.go",
+			"+++ b/internal/raw/template.go",
+			"@@ -1,3 +1,4 @@",
+			" package raw",
+			" var x = `line1",
+			"+end` // Documents how closing delimiter behavior works.",
+		},
+		"\n",
+	)
+	if !patchHasAddedProse(backtickCommentPatch) {
+		t.Fatal("patchHasAddedProse missed trailing comment after closing multiline backtick")
+	}
+
+	prosePatch := strings.Join(
+		[]string{
+			"diff --git a/docs/guide.md b/docs/guide.md",
+			"--- a/docs/guide.md",
+			"+++ b/docs/guide.md",
+			"@@ -1,1 +1,2 @@",
+			" # Guide",
+			"+The worker handles one queue item.",
+		},
+		"\n",
+	)
+	manifest := diff.Manifest{
+		Files: []diff.ManifestFile{
+			{
+				Path:              "internal/math/calc.go",
+				Status:            "modified",
+				InDelta:           true,
+				Patch:             logicPatch,
+				ChangedRightLines: map[int]struct{}{2: {}, 3: {}},
+			},
+			{
+				Path:              "docs/guide.md",
+				Status:            "modified",
+				InDelta:           true,
+				Patch:             prosePatch,
+				ChangedRightLines: map[int]struct{}{2: {}},
+			},
+		},
+	}
+
+	reviewInput := proseReviewInput(t.Context(), manifest, extractProseTargets(manifest))
+	if len(reviewInput.Files) != 1 || reviewInput.Files[0].Path != "docs/guide.md" {
+		t.Fatalf("reviewInput.Files = %+v, want only docs/guide.md", reviewInput.Files)
+	}
+
+	chunks := []diff.Chunk{
+		{
+			Index:            1,
+			Total:            2,
+			CoverageComplete: false,
+			Paths:            []string{"docs/guide.md"},
+			Pieces: []diff.Piece{
+				{
+					Path:             "docs/guide.md",
+					Text:             "--- oversized placeholder ---",
+					Oversized:        true,
+					CoverageComplete: false,
+				},
+			},
+			Text: "--- oversized placeholder ---",
+		},
+		{
+			Index:            2,
+			Total:            2,
+			CoverageComplete: true,
+			Paths:            []string{"docs/guide.md"},
+			Pieces: []diff.Piece{
+				{
+					Path:             "docs/guide.md",
+					Patch:            prosePatch,
+					Text:             prosePatch,
+					CoverageComplete: true,
+				},
+			},
+			Text: prosePatch + "\n+++count",
+		},
+	}
+
+	model := &fakeProseAuditModel{
+		handler: func(_ int, prompt string) (ProseCompletion, error) {
+			if strings.Contains(prompt, "oversized placeholder") {
+				t.Fatal("executeProseAuditBatches called model on incomplete placeholder chunk")
+			}
+
+			return ProseCompletion{
+				Findings: []domain.Finding{
+					{
+						Surface:          domain.FindingFile,
+						RuleID:           proseID,
+						Path:             "internal/math/calc.go",
+						StartLine:        3,
+						EndLine:          3,
+						Title:            "Off-target logic finding",
+						Body:             "Non-prose file outside prose scope must be rejected.",
+						Evidence:         "++count",
+						Claim:            "Off-target claim.",
+						CorrectionAction: domain.CorrectionNone,
+						Importance:       10,
+					},
+					{
+						Surface:          domain.FindingFile,
+						RuleID:           proseID,
+						Path:             "docs/guide.md",
+						StartLine:        2,
+						EndLine:          2,
+						Title:            "Clarify queue worker wording",
+						Body:             "State whether the worker stops on failure.",
+						Evidence:         "The worker handles one queue item.",
+						Claim:            "Worker prose omission.",
+						CorrectionAction: domain.CorrectionNone,
+						Importance:       9,
+					},
+				},
+				Model: "test-prose-model",
+			}, nil
+		},
+	}
+
+	findings, _, requests, err := executeProseAuditBatches(
+		t.Context(),
+		model,
+		nil,
+		reviewInput.Files,
+		nil,
+		chunks,
+		"Clarify guide.",
+		"",
+		policy,
+		64*1024,
+		7,
+	)
+	if err != nil {
+		t.Fatalf("executeProseAuditBatches failed: %v", err)
+	}
+
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1 (skipped incomplete placeholder chunk)", requests)
+	}
+
+	if len(findings) != 1 || findings[0].Path != "docs/guide.md" {
+		t.Fatalf("findings = %+v, want only docs/guide.md finding", findings)
+	}
+}

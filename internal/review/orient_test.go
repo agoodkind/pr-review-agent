@@ -781,7 +781,7 @@ func TestNormalizeReviewPlanPreventsSkippingAllSourceFiles(t *testing.T) {
 		},
 	}
 
-	normalized, err := normalizeReviewPlan(allSkipPlan, manifest, policy.HumanReview())
+	normalized, err := normalizeReviewPlan(t.Context(), allSkipPlan, manifest, policy.HumanReview())
 	if err != nil {
 		t.Fatalf("normalizeReviewPlan failed: %v", err)
 	}
@@ -895,7 +895,7 @@ func TestNormalizeReviewPlanAssignsOmittedFilesToFallbackSkim(t *testing.T) {
 		},
 	}
 
-	normalized, err := normalizeReviewPlan(plan, manifest, policy.HumanReview())
+	normalized, err := normalizeReviewPlan(t.Context(), plan, manifest, policy.HumanReview())
 	if err != nil {
 		t.Fatalf("normalizeReviewPlan failed: %v", err)
 	}
@@ -980,7 +980,7 @@ func TestNormalizeReviewPlanEnforcesAreaCaps(t *testing.T) {
 		Areas:             areas,
 	}
 
-	normalized, err := normalizeReviewPlan(plan, manifest, settings)
+	normalized, err := normalizeReviewPlan(t.Context(), plan, manifest, settings)
 	if err != nil {
 		t.Fatalf("normalizeReviewPlan failed: %v", err)
 	}
@@ -1735,7 +1735,7 @@ func TestNormalizeReviewPlanPromotesOmittedDeltaWhenNonDeltaAreasFillCap(t *test
 		},
 	}
 
-	normalized, err := normalizeReviewPlan(plan, manifest, settings)
+	normalized, err := normalizeReviewPlan(t.Context(), plan, manifest, settings)
 	if err != nil {
 		t.Fatalf("normalizeReviewPlan failed: %v", err)
 	}

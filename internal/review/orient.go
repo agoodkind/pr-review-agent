@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -121,6 +121,7 @@ func orientPullRequest(
 			tracker.evidenceBytes >= settings.MaxAreaEvidenceBytes
 
 		prompt, err := buildOrientPrompt(
+			ctx,
 			model,
 			manifest,
 			disputes,
@@ -138,7 +139,7 @@ func orientPullRequest(
 
 		completion, err := model.Orient(ctx, prompt)
 		if err != nil {
-			slog.WarnContext(ctx, "Stage 1 orientation model request failed", "err", err)
+			gklog.L(ctx).WarnContext(ctx, "Stage 1 orientation model request failed", "err", err)
 
 			return emptyPlan, models.names, requestCount, fmt.Errorf("orient pull request: %w", err)
 		}
@@ -175,14 +176,14 @@ func finalizeOrientPlan(
 	var emptyPlan domain.ReviewPlan
 
 	if err := plan.Validate(); err != nil {
-		slog.WarnContext(ctx, "Stage 1 orientation returned an invalid plan", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 1 orientation returned an invalid plan", "err", err)
 
 		return emptyPlan, fmt.Errorf("%w: %w", errOrientPlanIncomplete, err)
 	}
 
-	normalized, err := normalizeReviewPlan(plan, manifest, settings)
+	normalized, err := normalizeReviewPlan(ctx, plan, manifest, settings)
 	if err != nil {
-		slog.WarnContext(ctx, "Stage 1 plan normalization failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 1 plan normalization failed", "err", err)
 
 		return emptyPlan, fmt.Errorf("normalize review plan: %w", err)
 	}
@@ -191,6 +192,7 @@ func finalizeOrientPlan(
 }
 
 func normalizeReviewPlan(
+	ctx context.Context,
 	plan domain.ReviewPlan,
 	manifest diff.Manifest,
 	settings reviewrules.HumanReviewSettings,
@@ -205,7 +207,7 @@ func normalizeReviewPlan(
 	resolved := effectiveHumanReviewSettings(settings)
 	manifestByPath, orderedPaths := indexManifestFiles(manifest)
 
-	areas, assigned, usedIDs, err := filterPlanAreas(plan.Areas, manifestByPath)
+	areas, assigned, usedIDs, err := filterPlanAreas(ctx, plan.Areas, manifestByPath)
 	if err != nil {
 		return emptyPlan, err
 	}
@@ -257,7 +259,7 @@ func normalizeReviewPlan(
 	}
 
 	if err := normalized.Validate(); err != nil {
-		slog.Warn("Normalized review plan validation failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Normalized review plan validation failed", "err", err)
 
 		return emptyPlan, fmt.Errorf("validate normalized review plan: %w", err)
 	}
@@ -291,6 +293,7 @@ func indexManifestFiles(manifest diff.Manifest) (map[string]diff.ManifestFile, [
 }
 
 func filterPlanAreas(
+	ctx context.Context,
 	areas []domain.ReviewArea,
 	manifestByPath map[string]diff.ManifestFile,
 ) ([]domain.ReviewArea, map[string]struct{}, map[string]struct{}, error) {
@@ -306,7 +309,14 @@ func filterPlanAreas(
 		}
 
 		if err := area.Priority.Validate(); err != nil {
-			slog.Warn("Review area priority validation failed", "area_id", areaID, "err", err)
+			gklog.L(ctx).WarnContext(
+				ctx,
+				"Review area priority validation failed",
+				"area_id",
+				areaID,
+				"err",
+				err,
+			)
 
 			return nil, nil, nil, fmt.Errorf("validate review area priority: %w", err)
 		}
@@ -631,6 +641,7 @@ func cleanNonEmptyStrings(values []string) []string {
 }
 
 func buildOrientPrompt(
+	ctx context.Context,
 	model HumanReviewModel,
 	manifest diff.Manifest,
 	disputes string,
@@ -662,6 +673,7 @@ func buildOrientPrompt(
 			}
 
 			size, err := measureStageRequestBytes(
+				ctx,
 				model,
 				prompt,
 				"orient",

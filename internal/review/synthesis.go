@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
@@ -117,7 +118,7 @@ func synthesizeReview(
 
 	settings := effectiveHumanReviewSettings(policy.HumanReview())
 	maxVerify := positiveOrDefault(settings.MaxSynthesisRequests, defaultMaxSynthesisRequests)
-	grounding := newSynthesisGroundingContext(manifest)
+	grounding := newSynthesisGroundingContext(ctx, manifest)
 	disputes := collectDisputes(threads, botLogin, manifest.PullRequest.Head)
 
 	disputeText, err := disputes.promptSection(policy)
@@ -195,6 +196,7 @@ func (session *synthesisSession) call(ctx context.Context) (SynthesisCompletion,
 	var empty SynthesisCompletion
 
 	prompt, err := buildSynthesisPrompt(
+		ctx,
 		session.model,
 		session.input,
 		session.tracker.evidence,
@@ -208,7 +210,7 @@ func (session *synthesisSession) call(ctx context.Context) (SynthesisCompletion,
 
 	completion, callErr := session.model.Synthesize(ctx, prompt)
 	if callErr != nil {
-		slog.WarnContext(ctx, "Stage 3 synthesis model request failed", "err", callErr)
+		gklog.L(ctx).WarnContext(ctx, "Stage 3 synthesis model request failed", "err", callErr)
 
 		return empty, fmt.Errorf("synthesize review: %w", callErr)
 	}
@@ -218,7 +220,10 @@ func (session *synthesisSession) call(ctx context.Context) (SynthesisCompletion,
 	return completion, nil
 }
 
-func newSynthesisGroundingContext(manifest diff.Manifest) synthesisGroundingContext {
+func newSynthesisGroundingContext(
+	ctx context.Context,
+	manifest diff.Manifest,
+) synthesisGroundingContext {
 	diffParts := make([]string, 0, len(manifest.Files))
 	for _, file := range manifest.Files {
 		if !file.IsBinary && strings.TrimSpace(file.Patch) != "" {
@@ -253,7 +258,7 @@ func newSynthesisGroundingContext(manifest diff.Manifest) synthesisGroundingCont
 	prParts = append(prParts, metaParts...)
 
 	return synthesisGroundingContext{
-		fileIndex:      buildManifestFileIndex(manifest),
+		fileIndex:      buildManifestFileIndex(ctx, manifest),
 		metadataIndex:  BuildMetadataIndex(manifest.Metadata),
 		diffCorpus:     strings.Join(diffParts, "\n"),
 		metadataCorpus: strings.Join(metaParts, "\n"),
@@ -430,6 +435,7 @@ func normalizeSpacesLower(value string) string {
 }
 
 func buildSynthesisPrompt(
+	ctx context.Context,
 	model HumanReviewModel,
 	input synthesisPromptInput,
 	evidence []inspectionEvidenceEntry,
@@ -455,6 +461,7 @@ func buildSynthesisPrompt(
 			}
 
 			size, err := measureStageRequestBytes(
+				ctx,
 				model,
 				prompt,
 				"synthesis",
@@ -816,7 +823,7 @@ func (session *synthesisSession) finalize(
 	var empty synthesizedOutcome
 
 	if err := result.Validate(); err != nil {
-		slog.WarnContext(ctx, "Stage 3 synthesis returned an invalid result", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Stage 3 synthesis returned an invalid result", "err", err)
 
 		return empty, fmt.Errorf("%w: %w", errSynthesisResultInvalid, err)
 	}
@@ -828,11 +835,7 @@ func (session *synthesisSession) finalize(
 	)
 	inspectedCorpus := buildSuccessfulInspectionCorpus(session.tracker)
 	fileCorpus := combineEvidenceCorpora(session.grounding.diffCorpus, inspectedCorpus)
-	prCorpus := combineEvidenceCorpora(
-		session.grounding.prTextCorpus,
-		session.grounding.diffCorpus,
-		inspectedCorpus,
-	)
+	nonDiffPRCorpus := combineEvidenceCorpora(session.grounding.prTextCorpus, inspectedCorpus)
 
 	extraFindings := make([]domain.Finding, 0, len(result.MergedFindings)+len(result.NewFindings))
 	extraFindings = append(extraFindings, result.MergedFindings...)
@@ -843,7 +846,8 @@ func (session *synthesisSession) finalize(
 		extraFindings,
 		session.grounding,
 		fileCorpus,
-		prCorpus,
+		session.grounding.diffCorpus,
+		nonDiffPRCorpus,
 		session.minImportance,
 	)
 	fileFindings = append(fileFindings, extraFiles...)
@@ -895,7 +899,7 @@ func selectKeptSynthesisCandidates(
 	for _, candidateID := range keepIDs {
 		finding, found := byID[candidateID]
 		if !found {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Stage 3 synthesis referenced an unknown candidate identifier",
 				slog.Int("candidate_id", candidateID),
@@ -919,7 +923,8 @@ func classifyAndValidateSynthesisFindings(
 	findings []domain.Finding,
 	grounding synthesisGroundingContext,
 	fileCorpus string,
-	prCorpus string,
+	prDiffCorpus string,
+	prNonDiffCorpus string,
 	minImportance int,
 ) ([]domain.Finding, []domain.Finding, []domain.Finding) {
 	fileRaw := make([]domain.Finding, 0)
@@ -938,7 +943,8 @@ func classifyAndValidateSynthesisFindings(
 			if validated, ok := validatePullRequestFinding(
 				ctx,
 				finding,
-				prCorpus,
+				prDiffCorpus,
+				prNonDiffCorpus,
 				minImportance,
 			); ok {
 				prFindings = append(prFindings, validated)
@@ -972,7 +978,8 @@ func classifyAndValidateSynthesisFindings(
 func validatePullRequestFinding(
 	ctx context.Context,
 	finding domain.Finding,
-	evidenceCorpus string,
+	diffCorpus string,
+	nonDiffCorpus string,
 	minImportance int,
 ) (domain.Finding, bool) {
 	var empty domain.Finding
@@ -984,7 +991,7 @@ func validatePullRequestFinding(
 	}
 
 	if err := sanitized.Validate(); err != nil {
-		slog.WarnContext(
+		gklog.L(ctx).WarnContext(
 			ctx,
 			"Pull request finding discarded during synthesis validation",
 			slog.String("title", sanitized.Title),
@@ -994,8 +1001,9 @@ func validatePullRequestFinding(
 		return empty, false
 	}
 
-	if !matchesDiffLine(evidenceCorpus, sanitized.Evidence) {
-		slog.WarnContext(
+	if !matchesDiffLine(diffCorpus, sanitized.Evidence) &&
+		!matchesFileLine(nonDiffCorpus, sanitized.Evidence) {
+		gklog.L(ctx).WarnContext(
 			ctx,
 			"Pull request finding discarded because evidence is not grounded in manifest or snapshot reads",
 			slog.String("title", sanitized.Title),
@@ -1135,13 +1143,15 @@ func samePRFinding(left domain.Finding, right domain.Finding) bool {
 	if left.RuleID == right.RuleID {
 		leftClaim, leftErr := marker.ClaimTextKey(left.Claim)
 		rightClaim, rightErr := marker.ClaimTextKey(right.Claim)
-		if leftErr == nil && rightErr == nil && leftClaim == rightClaim {
-			return true
-		}
-
-		leftEvidence := normalizeSpaces(left.Evidence)
-		if leftEvidence != "" && leftEvidence == normalizeSpaces(right.Evidence) {
-			return true
+		if leftErr == nil && rightErr == nil {
+			if leftClaim == rightClaim {
+				return true
+			}
+		} else {
+			leftEvidence := normalizeSpaces(left.Evidence)
+			if leftEvidence != "" && leftEvidence == normalizeSpaces(right.Evidence) {
+				return true
+			}
 		}
 	}
 

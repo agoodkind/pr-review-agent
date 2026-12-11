@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
@@ -112,7 +113,7 @@ func reviewSmallPullRequest(
 		return empty, err
 	}
 
-	fileIndex := buildManifestFileIndex(manifest)
+	fileIndex := buildManifestFileIndex(ctx, manifest)
 	fileList := formatManifestDirectoryIndex(manifest.Files)
 	models := new(modelSet)
 	requestCount := 0
@@ -123,6 +124,7 @@ func reviewSmallPullRequest(
 		finalTurn := inspector == nil || turn == settings.MaxDeepTurns || remainingEvidence == 0
 
 		prompt, buildErr := buildSmallPRPrompt(
+			ctx,
 			model,
 			maxPromptBytes,
 			tracker.evidence,
@@ -148,7 +150,7 @@ func reviewSmallPullRequest(
 
 		completion, callErr := model.ReviewArea(ctx, prompt)
 		if callErr != nil {
-			slog.WarnContext(ctx, "Small pull request review call failed", "err", callErr)
+			gklog.L(ctx).WarnContext(ctx, "Small pull request review call failed", "err", callErr)
 
 			return empty, fmt.Errorf("review small pull request: %w", callErr)
 		}
@@ -233,7 +235,7 @@ func collectSmallPRInlinedDiffs(
 
 		diffText, fileRows, err := diff.ReadFileDiff(manifest, file.Path, 0, 0, 0)
 		if err != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Read manifest diff for small pull request failed",
 				"path",
@@ -273,7 +275,7 @@ func encodeChangedRowsAnchor(
 
 	encoded, err := json.Marshal(rows)
 	if err != nil {
-		slog.WarnContext(ctx, "Encode changed source rows failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Encode changed source rows failed", "err", err)
 
 		return "", fmt.Errorf("encode changed source rows: %w", err)
 	}
@@ -281,7 +283,10 @@ func encodeChangedRowsAnchor(
 	return policy.WrapUntrusted(policy.EscapeUntrusted(string(encoded))), nil
 }
 
-func buildManifestFileIndex(manifest diff.Manifest) map[string]diff.FileContext {
+func buildManifestFileIndex(
+	ctx context.Context,
+	manifest diff.Manifest,
+) map[string]diff.FileContext {
 	index := make(map[string]diff.FileContext, len(manifest.Files))
 
 	for _, file := range manifest.Files {
@@ -292,7 +297,7 @@ func buildManifestFileIndex(manifest diff.Manifest) map[string]diff.FileContext 
 
 		changedLines, changedHunks := file.ChangedRightLines, file.ChangedRightHunks
 		if len(changedLines) == 0 && !file.IsBinary && strings.TrimSpace(file.Patch) != "" {
-			changedLines, changedHunks = manifestFileDiffCoordinates(file.Patch)
+			changedLines, changedHunks = manifestFileDiffCoordinates(ctx, file.Patch)
 		}
 
 		index[normalizedPath] = diff.FileContext{
@@ -313,10 +318,13 @@ func buildManifestFileIndex(manifest diff.Manifest) map[string]diff.FileContext 
 	return index
 }
 
-func manifestFileDiffCoordinates(patch string) (map[int]struct{}, map[int]int) {
+func manifestFileDiffCoordinates(
+	ctx context.Context,
+	patch string,
+) (map[int]struct{}, map[int]int) {
 	changedLines, changedHunks, err := diff.ChangedRightLines(patch)
 	if err != nil {
-		slog.Warn("Parse manifest patch coordinates failed", "err", err)
+		gklog.L(ctx).WarnContext(ctx, "Parse manifest patch coordinates failed", "err", err)
 
 		return nil, nil
 	}
@@ -341,7 +349,7 @@ func groundSmallPRFindings(
 		}
 
 		if !isAnchored(finding, fileIndex, emptyMetadata) {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Finding discarded because anchor is outside changed diff rows",
 				slog.String("path", finding.Path),
@@ -442,7 +450,7 @@ func (tracker *inspectionTracker) runBatch(
 
 		output, err := tracker.inspector.Inspect(ctx, request)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			slog.WarnContext(ctx, "Inspection request interrupted", "err", ctxErr)
+			gklog.L(ctx).WarnContext(ctx, "Inspection request interrupted", "err", ctxErr)
 
 			return executed, fmt.Errorf("inspection interrupted: %w", ctxErr)
 		}
@@ -452,7 +460,7 @@ func (tracker *inspectionTracker) runBatch(
 
 		entryText := output
 		if err != nil {
-			slog.WarnContext(
+			gklog.L(ctx).WarnContext(
 				ctx,
 				"Inspection request failed",
 				"operation",
@@ -540,6 +548,7 @@ func formatInspectionErrorNote(request InspectionRequest, err error) string {
 }
 
 func measureStageRequestBytes(
+	ctx context.Context,
 	model HumanReviewModel,
 	prompt string,
 	stage string,
@@ -548,7 +557,14 @@ func measureStageRequestBytes(
 	if sizer, ok := model.(HumanReviewSizer); ok {
 		size, err := measure(sizer, prompt)
 		if err != nil {
-			slog.Warn("Provider request measurement failed", "stage", stage, "err", err)
+			gklog.L(ctx).WarnContext(
+				ctx,
+				"Provider request measurement failed",
+				"stage",
+				stage,
+				"err",
+				err,
+			)
 
 			return 0, fmt.Errorf("measure %s request: %w", stage, err)
 		}
@@ -560,6 +576,7 @@ func measureStageRequestBytes(
 }
 
 func buildSmallPRPrompt(
+	ctx context.Context,
 	model HumanReviewModel,
 	maxPromptBytes int,
 	evidence []inspectionEvidenceEntry,
@@ -578,6 +595,7 @@ func buildSmallPRPrompt(
 			}
 
 			size, err := measureStageRequestBytes(
+				ctx,
 				model,
 				prompt,
 				"area",

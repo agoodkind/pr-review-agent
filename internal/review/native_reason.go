@@ -59,7 +59,9 @@ func (service *Service) nativeMetadataRequestedChangesBody(
 	commentID int64,
 ) (string, error) {
 	for _, finding := range summary.Metadata {
-		if finding.EffectiveSurface() == domain.FindingFile || finding.Validate() != nil {
+		if finding.EffectiveSurface() == domain.FindingFile ||
+			finding.EffectiveSurface() == domain.FindingPullRequest ||
+			finding.Validate() != nil {
 			return "", errors.New("native rejection requires an actionable metadata finding")
 		}
 	}

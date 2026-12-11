@@ -1133,3 +1133,70 @@ func TestVerdictApprovesCleanPRWithSkippedLedgerFile(t *testing.T) {
 		}
 	}
 }
+
+func TestValidatePullRequestFindingSplitsDiffAndNonDiffGrounding(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	ruleID := policy.Catalog().TechnicalIDs()[0]
+
+	unprefixed := domain.Finding{
+		Surface:    domain.FindingPullRequest,
+		RuleID:     ruleID,
+		Title:      "Reject unprefixed non-diff match",
+		Body:       "Evidence stripping must not match unprefixed text against Markdown bullets.",
+		Evidence:   "list item",
+		Claim:      "Distinct claim for bullet test.",
+		Importance: 9,
+	}
+	if _, ok := validatePullRequestFinding(t.Context(), unprefixed, "", "- list item", 7); ok {
+		t.Fatal("validatePullRequestFinding stripped '-' from non-diff pull request text")
+	}
+
+	exactBullet := unprefixed
+	exactBullet.Evidence = "- list item"
+	if _, ok := validatePullRequestFinding(t.Context(), exactBullet, "", "- list item", 7); !ok {
+		t.Fatal("validatePullRequestFinding rejected exact non-diff Markdown bullet match")
+	}
+
+	addedCode := unprefixed
+	addedCode.Evidence = "return err"
+	if _, ok := validatePullRequestFinding(t.Context(), addedCode, "+return err", "", 7); !ok {
+		t.Fatal("validatePullRequestFinding rejected unprefixed evidence matching diff line")
+	}
+}
+
+func TestSamePRFindingPreservesDistinctClaimsWithSharedEvidence(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	ruleID := policy.Catalog().TechnicalIDs()[0]
+
+	first := domain.Finding{
+		Surface:    domain.FindingPullRequest,
+		RuleID:     ruleID,
+		Title:      "Add caller validation",
+		Body:       "The pull request skips caller validation across entry points.",
+		Evidence:   "Update workers and endpoints",
+		Claim:      "Entry points omit caller validation.",
+		Importance: 9,
+	}
+	second := domain.Finding{
+		Surface:    domain.FindingPullRequest,
+		RuleID:     ruleID,
+		Title:      "Add schema migration",
+		Body:       "The pull request omits the migration script referenced by the title.",
+		Evidence:   "Update workers and endpoints",
+		Claim:      "Schema migration file is missing.",
+		Importance: 9,
+	}
+
+	if samePRFinding(first, second) {
+		t.Fatal("samePRFinding collapsed distinct PR findings with differing claims")
+	}
+
+	deduped := dedupeFindingsBy([]domain.Finding{first, second}, samePRFinding)
+	if len(deduped) != 2 {
+		t.Fatalf("len(deduped) = %d, want 2", len(deduped))
+	}
+}
