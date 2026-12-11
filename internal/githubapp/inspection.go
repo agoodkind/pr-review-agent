@@ -50,6 +50,10 @@ var _ SnapshotDiffSource = (*Client)(nil)
 //		"main.go",
 //		mergeBase,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = content.Data
 func (client *Client) ReadFileAtRef(
 	ctx context.Context,
 	installationID int64,
@@ -76,7 +80,7 @@ func (client *Client) ReadFileAtRef(
 //	if err != nil {
 //		return err
 //	}
-//	fmt.Println(len(matches))
+//	fmt.Println(matches) // ["internal/githubapp/snapshot_git.go"]
 func (client *Client) SearchRepository(
 	ctx context.Context,
 	installationID int64,

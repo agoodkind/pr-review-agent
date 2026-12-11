@@ -657,8 +657,32 @@ func TestInspectorReadDiffAndBaseReadFile(t *testing.T) {
 		t.Fatalf("read_file missing base file failed: %v", err)
 	}
 
-	if !strings.Contains(missingBaseOutput, `"status":"not_found"`) {
-		t.Fatalf("expected not_found JSON for missing base file, got: %s", missingBaseOutput)
+	if !strings.Contains(missingBaseOutput, `"status":"not_found"`) ||
+		!strings.Contains(missingBaseOutput, `"ref":"base"`) {
+		t.Fatalf("expected not_found JSON with ref=base, got: %s", missingBaseOutput)
+	}
+
+	// Verify search_repository prioritizes changed pull request files from manifest.Files.
+	searchOutput, err := inspector.Inspect(
+		t.Context(),
+		review.InspectionRequest{
+			Operation: review.InspectionSearchRepository,
+			Target:    "",
+			Query:     "package svc",
+			Reason:    "Confirm manifest search prioritizes changed pull request files",
+		},
+	)
+	if err != nil {
+		t.Fatalf("search_repository failed: %v", err)
+	}
+
+	featurePos := strings.Index(searchOutput, "Verified repository match: new_feature.go")
+	helperPos := strings.Index(searchOutput, "Verified repository match: helper.go")
+	if featurePos < 0 || helperPos < 0 || featurePos > helperPos {
+		t.Fatalf(
+			"expected changed file new_feature.go before unchanged helper.go:\n%s",
+			searchOutput,
+		)
 	}
 
 	// Verify request validation rejects invalid ref and mismatched hunk_index.

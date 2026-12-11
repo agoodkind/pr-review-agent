@@ -121,7 +121,7 @@ func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 //	if err != nil {
 //		return err
 //	}
-//	fmt.Println(text)
+//	fmt.Println(len(text) > 0) // true
 func ReportPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "report.system")
 }

@@ -40,6 +40,10 @@ const (
 //		base,
 //		head,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = comparison.Files
 func (client *Client) CompareTrees(
 	ctx context.Context,
 	installationID int64,
@@ -184,6 +188,21 @@ func (client *Client) repositoryMergeBase(
 	base plumbing.Hash,
 	head plumbing.Hash,
 ) (*object.Commit, error) {
+	bases, err := client.repositoryMergeBases(ctx, key, entry, base, head)
+	if err != nil {
+		return nil, err
+	}
+
+	return bases[0], nil
+}
+
+func (client *Client) repositoryMergeBases(
+	ctx context.Context,
+	key repositoryCacheKey,
+	entry *cachedRepository,
+	base plumbing.Hash,
+	head plumbing.Hash,
+) ([]*object.Commit, error) {
 	var err error
 
 	const (
@@ -267,10 +286,15 @@ func (client *Client) repositoryMergeBase(
 	}
 
 	if len(candidates) == 1 {
-		return client.fetchRepositoryCommit(ctx, key, entry, candidates[0])
+		commit, fetchErr := client.fetchRepositoryCommit(ctx, key, entry, candidates[0])
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+
+		return []*object.Commit{commit}, nil
 	}
 
-	return client.selectRepositoryMergeBase(ctx, key, entry, base, head)
+	return client.selectRepositoryMergeBases(ctx, key, entry, base, head)
 }
 
 func localChangedFile(change *object.Change) (ChangedFile, error) {

@@ -149,6 +149,10 @@ type manifestBuilder struct {
 //		lastReviewed,
 //		policy,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = manifest.Files
 func BuildManifest(
 	ctx context.Context,
 	source ManifestSource,
@@ -177,6 +181,8 @@ func BuildManifest(
 		pullRequest.Head,
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "Compare pull request trees failed", "err", err)
+
 		return Manifest{}, fmt.Errorf("compare pull request trees: %w", err)
 	}
 
@@ -253,6 +259,10 @@ func BuildManifest(
 // Example:
 //
 //	text, rows, err := ReadFileDiff(manifest, "main.go", 1, 0, 0)
+//	if err != nil {
+//		return err
+//	}
+//	_, _ = text, rows
 func ReadFileDiff(
 	manifest Manifest,
 	filePath string,
@@ -270,6 +280,8 @@ func ReadFileDiff(
 
 	file, found := findManifestFile(manifest.Files, filePath)
 	if !found {
+		slog.Warn("Manifest file diff target not found", "path", filePath)
+
 		return "", nil, fmt.Errorf("%w: %s", errManifestFileNotFound, filePath)
 	}
 
@@ -293,6 +305,8 @@ func ReadFileDiff(
 
 	parsed, err := parsePatch(file.Patch)
 	if err != nil {
+		slog.Warn("Parse manifest patch failed", "path", file.Path, "err", err)
+
 		return "", nil, fmt.Errorf("parse manifest patch for %s: %w", file.Path, err)
 	}
 
@@ -328,6 +342,10 @@ func ReadFileDiff(
 // Example:
 //
 //	attrs, err := FileAttributesAtRef(ctx, reader, ref, "src/app.go", head)
+//	if err != nil {
+//		return err
+//	}
+//	_ = attrs
 func FileAttributesAtRef(
 	ctx context.Context,
 	reader FileAtRefReader,
@@ -338,6 +356,22 @@ func FileAttributesAtRef(
 	cache := newManifestAttributeCache(reader, ref)
 
 	return cache.forPath(ctx, filePath, revision)
+}
+
+// SetSourceMetadata records repository metadata outside the file bytes.
+//
+// Submodule pointers store their repository URL metadata so IsSubmodule
+// reports true when inspection loads pinned files outside Collect.
+//
+// Example:
+//
+//	file := &FileContext{Path: "vendor/sub"}
+//	file.SetSourceMetadata("Submodule repository: https://github.com/org/sub")
+//	fmt.Println(file.IsSubmodule())
+//	// Output:
+//	// true
+func (file *FileContext) SetSourceMetadata(metadata string) {
+	file.sourceMetadata = metadata
 }
 
 func (builder *manifestBuilder) resolveDelta(
@@ -590,6 +624,8 @@ func (builder *manifestBuilder) readFileContent(
 	if manifestFileNotFound(err) {
 		return githubapp.FileContent{Data: nil, Metadata: ""}, nil
 	}
+
+	slog.WarnContext(ctx, "Read manifest file failed", "path", targetPath, "err", err)
 
 	return githubapp.FileContent{}, fmt.Errorf(
 		"read manifest file %s at %s: %w",
@@ -999,6 +1035,8 @@ func (builder *manifestBuilder) readGuidanceFile(
 			return "", false, nil
 		}
 
+		slog.WarnContext(ctx, "Read repository guidance failed", "path", filePath, "err", err)
+
 		return "", false, fmt.Errorf("read repository guidance %s: %w", filePath, err)
 	}
 
@@ -1108,6 +1146,15 @@ func (cache *manifestAttributeCache) stack(
 				return stack, nil
 			}
 
+			slog.WarnContext(
+				ctx,
+				"Load manifest attributes failed",
+				"path",
+				attributePath,
+				"err",
+				err,
+			)
+
 			return nil, fmt.Errorf("load attributes %s at %s: %w", attributePath, revision, err)
 		}
 
@@ -1120,6 +1167,8 @@ func (cache *manifestAttributeCache) stack(
 		directory == ".",
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "Parse manifest attributes failed", "path", attributePath, "err", err)
+
 		return nil, fmt.Errorf("parse attributes %s at %s: %w", attributePath, revision, err)
 	}
 
@@ -1143,28 +1192,18 @@ func findManifestFile(files []ManifestFile, filePath string) (ManifestFile, bool
 
 func formatManifestDiffHeader(manifest Manifest, file ManifestFile) string {
 	var header strings.Builder
-	header.WriteString("File: ")
-	header.WriteString(file.Path)
-	header.WriteString("\nStatus: ")
-	header.WriteString(file.Status)
-	header.WriteByte('\n')
+	header.WriteString("File: " + file.Path + "\nStatus: " + file.Status + "\n")
 
 	if file.PreviousPath != "" {
-		header.WriteString("Previous path: ")
-		header.WriteString(file.PreviousPath)
-		header.WriteByte('\n')
+		header.WriteString("Previous path: " + file.PreviousPath + "\n")
 	}
 
 	if manifest.MergeBase != "" {
-		header.WriteString("Merge base: ")
-		header.WriteString(string(manifest.MergeBase))
-		header.WriteByte('\n')
+		header.WriteString("Merge base: " + string(manifest.MergeBase) + "\n")
 	}
 
 	if manifest.PullRequest.Head != "" {
-		header.WriteString("Head: ")
-		header.WriteString(string(manifest.PullRequest.Head))
-		header.WriteByte('\n')
+		header.WriteString("Head: " + string(manifest.PullRequest.Head) + "\n")
 	}
 
 	return header.String()

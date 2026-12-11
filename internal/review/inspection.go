@@ -101,6 +101,17 @@ func (adapter contentRefAdapter) ReadFileAtRef(
 			ref,
 		)
 		if err != nil {
+			slog.WarnContext(
+				ctx,
+				"Read manifest file at revision failed",
+				"path",
+				filePath,
+				"revision",
+				ref,
+				"err",
+				err,
+			)
+
 			return githubapp.FileContent{}, fmt.Errorf("read file %s at %s: %w", filePath, ref, err)
 		}
 
@@ -109,6 +120,17 @@ func (adapter contentRefAdapter) ReadFileAtRef(
 
 	content, err := adapter.source.GetFileContent(ctx, installationID, repo, filePath, ref)
 	if err != nil {
+		slog.WarnContext(
+			ctx,
+			"Read inspection file at revision failed",
+			"path",
+			filePath,
+			"revision",
+			ref,
+			"err",
+			err,
+		)
+
 		return githubapp.FileContent{}, fmt.Errorf("read file %s at %s: %w", filePath, ref, err)
 	}
 
@@ -147,6 +169,10 @@ var (
 //		byteLimit,
 //		resultLimit,
 //	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = inspector.InspectedDiffPaths()
 func NewManifestInspector(
 	source ManifestInspectionSource,
 	ref domain.PullRequestRef,
@@ -200,6 +226,10 @@ func NewManifestInspector(
 // Example:
 //
 //	evidence, err := inspector.Inspect(ctx, request)
+//	if err != nil {
+//		return err
+//	}
+//	_ = evidence
 func (inspector *ManifestInspector) Inspect(
 	ctx context.Context,
 	request InspectionRequest,
@@ -214,6 +244,7 @@ func (inspector *ManifestInspector) Inspect(
 // Example:
 //
 //	paths := inspector.InspectedDiffPaths()
+//	fmt.Println(paths) // ["service.go"]
 func (inspector *ManifestInspector) InspectedDiffPaths() []string {
 	return inspector.inspector.InspectedDiffPaths()
 }
@@ -333,21 +364,15 @@ func (inspector *repositoryInspector) readDiff(
 		request.EndLine,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(
-			ctx,
-			"Read manifest diff failed",
-			"path",
-			request.Target,
-			"err",
-			err,
-		)
+		slog.WarnContext(ctx, "Read manifest diff failed", "path", request.Target, "err", err)
 
 		return "", fmt.Errorf("read manifest diff %s: %w", request.Target, err)
 	}
 
 	anchors, err := json.Marshal(rows)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Encode manifest diff anchors failed", "err", err)
+		slog.WarnContext(ctx, "Encode manifest diff anchors failed", "err", err)
+
 		return "", fmt.Errorf("encode manifest diff anchors: %w", err)
 	}
 
@@ -532,6 +557,7 @@ func (inspector *repositoryInspector) loadFileAtRef(
 		CoverageComplete:  true,
 		Gap:               diff.CoverageGapNone,
 	}
+	file.SetSourceMetadata(content.Metadata)
 
 	if err := inspector.checkContent(file); err != nil {
 		return diff.FileContext{}, err
@@ -612,10 +638,12 @@ func (inspector *repositoryInspector) readFile(
 			struct {
 				Status string         `json:"status"`
 				Path   string         `json:"path"`
+				Ref    string         `json:"ref,omitempty"`
 				Head   domain.HeadSHA `json:"head"`
 			}{
 				Status: "not_found",
 				Path:   request.Target,
+				Ref:    request.Ref,
 				Head:   targetRef,
 			},
 		)
@@ -672,12 +700,7 @@ func (inspector *repositoryInspector) search(
 		return "", fmt.Errorf("discover repository inspection candidates: %w", err)
 	}
 
-	candidates := inspectionCandidatePaths(
-		inspector.files,
-		paths,
-		request,
-		inspector.maximumResults,
-	)
+	candidates := inspector.candidatePaths(paths, request)
 
 	var output strings.Builder
 	output.WriteString(
@@ -746,6 +769,8 @@ func (inspector *repositoryInspector) searchRepository(
 			query,
 		)
 		if err != nil {
+			slog.WarnContext(ctx, "Search manifest snapshot failed", "err", err)
+
 			return nil, fmt.Errorf("search manifest snapshot: %w", err)
 		}
 
@@ -759,10 +784,62 @@ func (inspector *repositoryInspector) searchRepository(
 		query,
 	)
 	if err != nil {
+		slog.WarnContext(ctx, "Search inspection snapshot failed", "err", err)
+
 		return nil, fmt.Errorf("search inspection snapshot: %w", err)
 	}
 
 	return paths, nil
+}
+
+func (inspector *repositoryInspector) candidatePaths(
+	discovered []string,
+	request InspectionRequest,
+) []string {
+	if inspector.manifest == nil {
+		return inspectionCandidatePaths(
+			inspector.files,
+			discovered,
+			request,
+			inspector.maximumResults,
+		)
+	}
+
+	discoveredSet := make(map[string]struct{}, len(discovered))
+	for _, filePath := range discovered {
+		discoveredSet[filePath] = struct{}{}
+	}
+
+	candidates := make(
+		[]string,
+		0,
+		min(len(discovered)+len(inspector.manifest.Files), inspector.maximumResults),
+	)
+
+	for _, file := range inspector.manifest.Files {
+		if file.Status == githubapp.FileStatusRemoved ||
+			!inspectionWithinPath(request.Target, file.Path) {
+			continue
+		}
+
+		_, inDiscovered := discoveredSet[file.Path]
+		if !inDiscovered && !strings.Contains(file.Patch, request.Query) {
+			continue
+		}
+
+		if !slices.Contains(candidates, file.Path) {
+			candidates = append(candidates, file.Path)
+		}
+	}
+
+	for _, filePath := range discovered {
+		if !slices.Contains(candidates, filePath) &&
+			inspectionWithinPath(request.Target, filePath) {
+			candidates = append(candidates, filePath)
+		}
+	}
+
+	return candidates[:min(len(candidates), inspector.maximumResults)]
 }
 
 func inspectionCandidatePaths(
