@@ -940,13 +940,13 @@ func classifyAndValidateSynthesisFindings(
 			domain.FindingCommitMessage:
 			metadataRaw = append(metadataRaw, finding)
 		case domain.FindingPullRequest:
-			if validated, ok := validatePullRequestFinding(
+			if validated, valid := validatePullRequestFinding(
 				ctx,
 				finding,
 				prDiffCorpus,
 				prNonDiffCorpus,
 				minImportance,
-			); ok {
+			); valid {
 				prFindings = append(prFindings, validated)
 			}
 		}
@@ -1140,23 +1140,28 @@ func samePRFinding(left domain.Finding, right domain.Finding) bool {
 		return true
 	}
 
-	if left.RuleID == right.RuleID {
-		leftClaim, leftErr := marker.ClaimTextKey(left.Claim)
-		rightClaim, rightErr := marker.ClaimTextKey(right.Claim)
-		if leftErr == nil && rightErr == nil {
-			if leftClaim == rightClaim {
-				return true
-			}
-		} else {
-			leftEvidence := normalizeSpaces(left.Evidence)
-			if leftEvidence != "" && leftEvidence == normalizeSpaces(right.Evidence) {
-				return true
-			}
-		}
+	if samePRRuleFinding(left, right) {
+		return true
 	}
 
 	return normalizeSpacesLower(left.Title) == normalizeSpacesLower(right.Title) &&
 		normalizeSpacesLower(left.Body) == normalizeSpacesLower(right.Body)
+}
+
+func samePRRuleFinding(left domain.Finding, right domain.Finding) bool {
+	if left.RuleID != right.RuleID {
+		return false
+	}
+
+	leftClaim, leftErr := marker.ClaimTextKey(left.Claim)
+	rightClaim, rightErr := marker.ClaimTextKey(right.Claim)
+	if leftErr == nil && rightErr == nil {
+		return leftClaim == rightClaim
+	}
+
+	leftEvidence := normalizeSpaces(left.Evidence)
+
+	return leftEvidence != "" && leftEvidence == normalizeSpaces(right.Evidence)
 }
 
 func finalizeSynthesisReport(rawSummary string, policy reviewrules.Policy) (Report, error) {

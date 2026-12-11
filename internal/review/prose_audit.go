@@ -267,8 +267,7 @@ func executeProseAuditBatches(
 				ctx,
 				"Prose audit prompt rendering failed",
 				slog.Int("batch", chunk.Index),
-				"err",
-				err,
+				slog.String("err", err.Error()),
 			)
 
 			return nil, models.names, requestCount, err
@@ -280,8 +279,7 @@ func executeProseAuditBatches(
 				ctx,
 				"Prose audit prompt measurement failed",
 				slog.Int("batch", chunk.Index),
-				"err",
-				err,
+				slog.String("err", err.Error()),
 			)
 
 			return nil, models.names, requestCount, err
