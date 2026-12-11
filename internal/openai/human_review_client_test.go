@@ -860,6 +860,19 @@ func assertIntermediateInspectionTurns(t *testing.T, policy reviewrules.Policy) 
 		t.Fatal("expected Orient final turn with empty plan to fail")
 	}
 
+	// Orient final turn on OmitTextFormat must reject nil or omitted plan arrays.
+	for _, invalidOrient := range []string{
+		`{"inspection_requests":[],"plan":{"thesis":"Valid thesis.","cross_cutting_risks":null,"areas":[]}}`,
+		`{"inspection_requests":[],"plan":{"thesis":"Valid thesis.","areas":[]}}`,
+		`{"inspection_requests":[],"plan":{"thesis":"Valid thesis.","cross_cutting_risks":[]}}`,
+		`{"inspection_requests":[],"plan":{"thesis":"Valid thesis.","cross_cutting_risks":[],"areas":[{"id":"a1","title":"Area 1","priority":"deep","files":["main.go"],"rationale":"Core."}]}}`,
+	} {
+		state.completionContent = invalidOrient
+		if _, err := client.Orient(t.Context(), "Orient missing array."); err == nil {
+			t.Fatalf("expected Orient to reject missing/null array in %s", invalidOrient)
+		}
+	}
+
 	// ReviewArea intermediate turn with empty summary succeeds.
 	state.completionContent = mustJSON(
 		t,
