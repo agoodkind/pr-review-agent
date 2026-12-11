@@ -91,11 +91,11 @@ const (
 	MaximumChunkConcurrency = 4
 	// GitHubAPIVersion is the GitHub REST API version sent on every request.
 	GitHubAPIVersion = "2022-11-28"
-	// DefaultReviewMaxFiles is the file count budget past which a delta is
-	// declined before any model call.
+	// DefaultReviewMaxFiles is a legacy compatibility default that the hybrid
+	// review pipeline ignores.
 	DefaultReviewMaxFiles = 100
-	// DefaultReviewMaxChunks is the diff chunk budget past which a delta is
-	// declined before any model call.
+	// DefaultReviewMaxChunks is a legacy compatibility default that the hybrid
+	// review pipeline ignores.
 	DefaultReviewMaxChunks = 60
 	// DefaultReviewChunkTimeout is the timeout for one model call. The
 	// measured worst completed call was 2m19s.
@@ -133,18 +133,20 @@ var runtimeConfigKeys = map[string]struct{}{
 	"REVIEW_APPROVE_EACH_COMMIT":        {},
 	"REVIEW_CHUNK_TIMEOUT":              {},
 	"REVIEW_CHUNK_CONCURRENCY":          {},
-	"REVIEW_MAX_CHUNKS":                 {},
-	"REVIEW_MAX_FILES":                  {},
-	"REVIEW_MAX_PROMPT_BYTES":           {},
-	"REVIEW_MIN_IMPORTANCE":             {},
-	"REVIEW_RULE_IMPORTANCE":            {},
-	"REVIEW_RULES_FILE":                 {},
-	"REVIEW_PROMPTS_FILE":               {},
-	"REVIEW_SERVICE_FILE":               {},
-	"REVIEW_TEMPLATES_DIR":              {},
-	"REVIEW_MODEL":                      {},
-	"REVIEW_MODEL_PRICING":              {},
-	"REVIEW_WORKERS":                    {},
+	// REVIEW_MAX_CHUNKS and REVIEW_MAX_FILES remain accepted compatibility keys
+	// that the hybrid review pipeline ignores.
+	"REVIEW_MAX_CHUNKS":       {},
+	"REVIEW_MAX_FILES":        {},
+	"REVIEW_MAX_PROMPT_BYTES": {},
+	"REVIEW_MIN_IMPORTANCE":   {},
+	"REVIEW_RULE_IMPORTANCE":  {},
+	"REVIEW_RULES_FILE":       {},
+	"REVIEW_PROMPTS_FILE":     {},
+	"REVIEW_SERVICE_FILE":     {},
+	"REVIEW_TEMPLATES_DIR":    {},
+	"REVIEW_MODEL":            {},
+	"REVIEW_MODEL_PRICING":    {},
+	"REVIEW_WORKERS":          {},
 }
 
 // ModelPricing holds estimated US dollar rates per million tokens.
@@ -169,9 +171,8 @@ type Config struct {
 	ProviderBudgetURL         *url.URL
 	ProviderBudgetReport      quota.ReportPolicy
 	ProviderUsageQueryTimeout time.Duration
-	// ReviewMaxFiles and ReviewMaxChunks bound one run. Admission, not a
-	// timer, is what keeps a review finishable, so these are the only limits
-	// on how much work one invocation accepts.
+	// ReviewMaxFiles and ReviewMaxChunks remain accepted compatibility fields
+	// that the hybrid review pipeline ignores.
 	ReviewMaxFiles         int
 	ReviewMaxChunks        int
 	ReviewChunkConcurrency int

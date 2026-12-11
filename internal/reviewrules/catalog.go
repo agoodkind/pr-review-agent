@@ -71,6 +71,7 @@ type classificationPrompts struct {
 
 type settingsFile struct {
 	RelationshipReview      RelationshipReviewPolicy `json:"relationship_review"`
+	HumanReview             HumanReviewSettings      `json:"human_review"`
 	FileAssessmentsDisplay  FindingDisplay           `json:"file_assessments_display"`
 	FileClassification      classificationSettings   `json:"file_classification"`
 	MetadataFindingsDisplay FindingDisplay           `json:"metadata_findings_display"`
@@ -126,6 +127,7 @@ type Catalog struct {
 type Policy struct {
 	fileClassificationHeaders []*regexp.Regexp
 	relationshipReview        RelationshipReviewPolicy
+	humanReview               HumanReviewSettings
 	fingerprint               string
 	fileAssessmentsDisplay    FindingDisplay
 	fileClassification        FileClassificationPolicy
@@ -225,6 +227,7 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 	return Policy{
 		fileClassificationHeaders: headerPatterns,
 		relationshipReview:        settings.RelationshipReview,
+		humanReview:               settings.HumanReview,
 		fingerprint:               fingerprint,
 		fileAssessmentsDisplay:    settings.FileAssessmentsDisplay,
 		fileClassification:        classification,
@@ -310,6 +313,10 @@ func validatePromptSettings(
 	}
 
 	if err := settings.RelationshipReview.Validate(); err != nil {
+		return err
+	}
+
+	if err := settings.HumanReview.Validate(); err != nil {
 		return err
 	}
 
@@ -483,6 +490,17 @@ func render(
 //	limits := policy.Limits()
 //	fmt.Println(limits.SummarySentences)
 func (policy Policy) Limits() FormattingLimits { return policy.limits }
+
+// HumanReview returns the configured hybrid review pipeline budgets.
+//
+// Orientation, area inspection, and synthesis stages read these limits from
+// the loaded service configuration.
+//
+// Example:
+//
+//	budgets := policy.HumanReview()
+//	fmt.Println(budgets.MaxDeepAreas) // 8
+func (policy Policy) HumanReview() HumanReviewSettings { return policy.humanReview }
 
 // ProviderDetails returns the configured provider detail columns.
 //
