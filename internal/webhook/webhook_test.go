@@ -464,4 +464,58 @@ func TestParsePullRequestIssueCommentDistinguishesMentionsAndDiscussion(t *testi
 	if err != nil || supported {
 		t.Fatalf("bot comment: supported = %v, err = %v, want ignored", supported, err)
 	}
+
+	thirdPartyBots := []struct {
+		name  string
+		login string
+		kind  string
+	}{
+		{name: "codecov bot with type", login: "codecov[bot]", kind: "Bot"},
+		{name: "dependabot suffix only", login: "dependabot[bot]", kind: ""},
+		{name: "bot user type without suffix", login: "ci-automation", kind: "Bot"},
+	}
+
+	for _, testCase := range thirdPartyBots {
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				payload, marshalErr := json.Marshal(map[string]any{
+					"action":       "created",
+					"installation": map[string]any{"id": 42},
+					"repository": map[string]any{
+						"name":  "repo",
+						"owner": map[string]any{"login": "owner"},
+					},
+					"issue": map[string]any{
+						"number":       7,
+						"pull_request": map[string]any{"url": "pull"},
+					},
+					"comment": map[string]any{
+						"body": "Coverage report updated.",
+						"user": map[string]any{
+							"login": testCase.login,
+							"type":  testCase.kind,
+						},
+					},
+				})
+				if marshalErr != nil {
+					t.Fatalf("Marshal: %v", marshalErr)
+				}
+
+				_, accepted, parseErr := ParsePullRequestIssueComment(
+					"delivery-third-party-bot",
+					payload,
+					"review-agent[bot]",
+				)
+				if parseErr != nil || accepted {
+					t.Fatalf(
+						"%s: accepted = %v, err = %v, want ignored",
+						testCase.name,
+						accepted,
+						parseErr,
+					)
+				}
+			},
+		)
+	}
 }

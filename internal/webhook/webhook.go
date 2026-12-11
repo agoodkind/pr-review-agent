@@ -269,7 +269,7 @@ func parsePullRequestIssueComment(
 
 	if payload.Action != "created" || len(payload.Issue.PullRequest) == 0 ||
 		string(payload.Issue.PullRequest) == "null" ||
-		strings.EqualFold(payload.Comment.User.Login, botLogin) {
+		isBotCommentAuthor(payload.Comment.User.Login, payload.Comment.User.Type, botLogin) {
 		return emptyEvent(), false, nil
 	}
 
@@ -300,6 +300,18 @@ func parsePullRequestIssueComment(
 		Forced:              mentioned,
 		Label:               "",
 	}, true, nil
+}
+
+func isBotCommentAuthor(login string, userType string, botLogin string) bool {
+	if botLogin != "" && strings.EqualFold(login, botLogin) {
+		return true
+	}
+
+	if strings.EqualFold(userType, "Bot") {
+		return true
+	}
+
+	return strings.HasSuffix(strings.ToLower(login), "[bot]")
 }
 
 func mentionsBot(body string, botLogin string) bool {
@@ -567,6 +579,7 @@ type pullRequestPayload struct {
 		Body        string `json:"body"`
 		User        struct {
 			Login string `json:"login"`
+			Type  string `json:"type"`
 		} `json:"user"`
 	} `json:"comment"`
 }

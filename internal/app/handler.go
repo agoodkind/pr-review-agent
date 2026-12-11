@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"goodkind.io/gklog"
@@ -506,7 +505,7 @@ func (handler *handler) hasOpenPullRequestFindings(
 	ctx context.Context,
 	event webhook.PullRequestEvent,
 ) (bool, error) {
-	if handler.pullRequests == nil {
+	if handler.pullRequests == nil || handler.botLogin == "" {
 		return false, nil
 	}
 
@@ -527,9 +526,17 @@ func (handler *handler) hasOpenPullRequestFindings(
 	}
 
 	for _, comment := range comments {
-		if !strings.EqualFold(comment.Author, handler.botLogin) ||
+		if comment.Author != handler.botLogin {
+			continue
+		}
+
+		if !marker.HasState(comment.Body) && !marker.HasSummary(comment.Body) &&
 			!marker.HasCheckpointV2(comment.Body) {
 			continue
+		}
+
+		if !marker.HasCheckpointV2(comment.Body) {
+			return false, nil
 		}
 
 		checkpoint, found, decodeErr := marker.DecodeCheckpointV2(comment.Body)
@@ -540,12 +547,10 @@ func (handler *handler) hasOpenPullRequestFindings(
 				slog.String("err", decodeErr.Error()),
 			)
 
-			continue
+			return false, nil
 		}
 
-		if found && len(checkpoint.PRFindings) > 0 {
-			return true, nil
-		}
+		return found && len(checkpoint.PRFindings) > 0, nil
 	}
 
 	return false, nil

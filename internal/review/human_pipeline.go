@@ -660,6 +660,7 @@ func (run *humanPipelineRun) directSmallPRPayload(
 ) humanPublicationPayload {
 	fileFindings := make([]domain.Finding, 0, len(smallResult.Findings)+len(proseFindings))
 	metadataFindings := make([]domain.Finding, 0)
+	prFindings := make([]domain.Finding, 0)
 	seen := make(map[string]struct{})
 
 	appendFinding := func(finding domain.Finding) {
@@ -682,6 +683,7 @@ func (run *humanPipelineRun) directSmallPRPayload(
 			domain.FindingCommitMessage:
 			metadataFindings = append(metadataFindings, finding)
 		case domain.FindingPullRequest:
+			prFindings = append(prFindings, finding)
 		}
 	}
 
@@ -695,11 +697,12 @@ func (run *humanPipelineRun) directSmallPRPayload(
 
 	sortFindings(fileFindings)
 	sortFindings(metadataFindings)
+	sortFindings(prFindings)
 
 	return humanPublicationPayload{
 		fileFindings:     fileFindings,
 		metadataFindings: metadataFindings,
-		prFindings:       nil,
+		prFindings:       prFindings,
 		report:           Report{Summary: smallResult.Summary},
 		scopeNote:        "",
 		filesReviewed:    len(smallResult.FilesInspected),
@@ -714,6 +717,10 @@ func (run *humanPipelineRun) executeFullPipeline(ctx context.Context) error {
 	}
 
 	failures := run.runStage2Parallel(ctx)
+	if ctx.Err() != nil {
+		return run.handleStageError(ctx, ctx.Err())
+	}
+
 	if len(failures) > 0 {
 		return run.concludeIncomplete(ctx, failures)
 	}

@@ -1531,3 +1531,114 @@ func TestHumanPipelineIssueCommentResolvesOpenPRFinding(t *testing.T) {
 		)
 	}
 }
+
+func TestHumanPipelineStage2ContextCanceledInterruptsWithoutDeclining(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 11, 5, 40, 0, 0, time.UTC)
+
+	baseFiles := make(map[string]string, 14)
+	headUpdates := make(map[string]string, 14)
+	allFiles := make([]string, 0, 14)
+
+	for index := range 14 {
+		path := fmt.Sprintf("internal/cancel%02d/worker.go", index)
+		baseFiles[path] = fmt.Sprintf("package cancel%02d\n\nfunc Run() int { return 1 }\n", index)
+		headUpdates[path] = fmt.Sprintf(
+			"package cancel%02d\n\nfunc Run() int { return 2 }\n",
+			index,
+		)
+		allFiles = append(allFiles, path)
+	}
+
+	base := fixture.commit(t, baseFiles, "Base cancel packages", now)
+	head := fixture.commit(t, headUpdates, "Update cancel packages", now.Add(time.Minute))
+
+	pullRequest := githubapp.PullRequest{
+		Number:           humanTestPRNumber,
+		State:            "open",
+		Draft:            false,
+		Merged:           false,
+		EligibilityKnown: true,
+		Head:             head,
+		Base:             base,
+		Title:            "Update cancel packages",
+		Body:             "Updates worker return values.",
+		MetadataKnown:    true,
+		CommitCount:      1,
+	}
+	gh := newHumanPipelineGitHub(fixture, pullRequest)
+	gh.reviews = []githubapp.Review{
+		{
+			ID:       901,
+			CommitID: base,
+			Author:   humanTestBotLogin,
+			Body:     "Prior blocking review",
+			State:    reviewStateChangesRequested,
+		},
+	}
+
+	runCtx, cancelRun := context.WithCancel(t.Context())
+	defer cancelRun()
+
+	model := &humanPipelineModel{
+		orientHandler: func(_ int, _ string) (OrientCompletion, error) {
+			return OrientCompletion{
+				Plan: domain.ReviewPlan{
+					Thesis:            "Updates 14 worker files.",
+					CrossCuttingRisks: nil,
+					Areas: []domain.ReviewArea{
+						{
+							ID:             "cancel-area",
+							Title:          "Cancel area",
+							Priority:       domain.AreaPriorityDeep,
+							Files:          allFiles,
+							FocusQuestions: []string{"Verify worker changes."},
+							Rationale:      "All worker files.",
+						},
+					},
+				},
+				InspectionRequests: nil,
+				Model:              "test-orient-model",
+			}, nil
+		},
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			cancelRun()
+
+			return AreaCompletion{}, context.Canceled
+		},
+		proseHandler: func(_ int, _ string) (ProseCompletion, error) {
+			return ProseCompletion{Findings: nil, Model: "test-prose-model"}, nil
+		},
+	}
+
+	service := newHumanPipelineTestService(gh, model, policy)
+	job := makeHumanPipelineJob(head, "delivery-cancel-stage2")
+
+	admitted, ok, err := service.Admit(t.Context(), job)
+	if err != nil || !ok {
+		t.Fatalf("Admit failed: ok=%t err=%v", ok, err)
+	}
+
+	outcome, err := service.RunWithOutcome(runCtx, admitted)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunWithOutcome err = %v, want context.Canceled", err)
+	}
+
+	if outcome.Disposition != domain.AssessmentInterrupted {
+		t.Fatalf("outcome disposition = %q, want interrupted", outcome.Disposition)
+	}
+
+	if len(gh.completedChecks) != 0 {
+		t.Fatalf("canceled Stage 2 must not conclude check run, got %+v", gh.completedChecks)
+	}
+
+	if gh.reviews[0].State != reviewStateChangesRequested {
+		t.Fatalf(
+			"standing review state = %q, want unchanged CHANGES_REQUESTED",
+			gh.reviews[0].State,
+		)
+	}
+}
