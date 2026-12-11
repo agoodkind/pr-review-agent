@@ -1,7 +1,7 @@
 ARG GO_VERSION
 FROM golang:${GO_VERSION}-bookworm AS go
-FROM docker:28-cli AS docker
-FROM node:24-bookworm
+FROM docker:29-cli AS docker
+FROM node:26-bookworm
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
