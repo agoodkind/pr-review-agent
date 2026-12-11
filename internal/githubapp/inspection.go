@@ -8,6 +8,58 @@ import (
 	"goodkind.io/pr-review-agent/internal/domain"
 )
 
+// SnapshotDiffSource reads pinned comparisons, local commits, and files.
+type SnapshotDiffSource interface {
+	CompareTrees(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		base domain.HeadSHA,
+		head domain.HeadSHA,
+	) (Comparison, error)
+	ListLocalCommits(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		base domain.HeadSHA,
+		head domain.HeadSHA,
+		limit int,
+	) ([]PullRequestCommit, error)
+	ReadFileAtRef(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		filePath string,
+		ref domain.HeadSHA,
+	) (FileContent, error)
+}
+
+var _ SnapshotDiffSource = (*Client)(nil)
+
+// ReadFileAtRef loads pinned file bytes and metadata at any commit SHA.
+//
+// The client validates the path and commit SHA and reads from the pinned
+// repository snapshot cache without making content API requests.
+//
+// Example:
+//
+//	content, err := client.ReadFileAtRef(
+//		ctx,
+//		installationID,
+//		repo,
+//		"main.go",
+//		mergeBase,
+//	)
+func (client *Client) ReadFileAtRef(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	filePath string,
+	ref domain.HeadSHA,
+) (FileContent, error) {
+	return client.GetFileContent(ctx, installationID, repo, filePath, ref)
+}
+
 // SearchRepository finds literal matches in the reviewed snapshot.
 //
 // The client requires an active snapshot and rejects empty or multiline

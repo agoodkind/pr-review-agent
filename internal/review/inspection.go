@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/go-enry/go-enry/v2"
@@ -42,20 +43,180 @@ type InspectionSource interface {
 	SearchRepository(context.Context, int64, domain.Repository, string) ([]string, error)
 }
 
+// ManifestInspectionSource reads pinned files at any commit SHA and searches.
+type ManifestInspectionSource interface {
+	ReadFileAtRef(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		filePath string,
+		ref domain.HeadSHA,
+	) (githubapp.FileContent, error)
+	SearchRepository(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		query string,
+	) ([]string, error)
+}
+
+// ManifestInspector performs read-only evidence operations against a manifest.
+type ManifestInspector struct {
+	inspector *repositoryInspector
+}
+
 type repositoryInspector struct {
 	source         InspectionSource
+	manifestSource ManifestInspectionSource
 	collector      *diff.Collector
 	ref            domain.PullRequestRef
 	files          []diff.FileContext
+	manifest       *diff.Manifest
 	policy         reviewrules.Policy
 	maximumBytes   int
 	maximumResults int
 	publicClient   *http.Client
+	diffPathsMu    sync.Mutex
+	diffPaths      map[string]struct{}
 }
 
-var errInspectionExcluded = errors.New("content policy excludes this inspection target")
+type contentRefAdapter struct {
+	manifestSource ManifestInspectionSource
+	source         InspectionSource
+}
 
-var errInspectionBytes = errors.New("inspection source exceeds the configured byte limit")
+func (adapter contentRefAdapter) ReadFileAtRef(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	filePath string,
+	ref domain.HeadSHA,
+) (githubapp.FileContent, error) {
+	if adapter.manifestSource != nil {
+		content, err := adapter.manifestSource.ReadFileAtRef(
+			ctx,
+			installationID,
+			repo,
+			filePath,
+			ref,
+		)
+		if err != nil {
+			return githubapp.FileContent{}, fmt.Errorf("read file %s at %s: %w", filePath, ref, err)
+		}
+
+		return content, nil
+	}
+
+	content, err := adapter.source.GetFileContent(ctx, installationID, repo, filePath, ref)
+	if err != nil {
+		return githubapp.FileContent{}, fmt.Errorf("read file %s at %s: %w", filePath, ref, err)
+	}
+
+	return content, nil
+}
+
+var (
+	errInspectionExcluded = errors.New("content policy excludes this inspection target")
+	errInspectionBytes    = errors.New("inspection source exceeds the configured byte limit")
+	errInspectionSource   = errors.New(
+		"inspection requires a source and positive byte and result limits",
+	)
+	errInspectionDiffUnavailable = errors.New(
+		"diff inspection requires an attached pull request manifest",
+	)
+	errInspectionBaseUnavailable = errors.New(
+		"base file inspection requires a pull request manifest with a merge base",
+	)
+	errInspectionNestedSubmodule = errors.New(
+		"nested submodule source is outside the parent review scope",
+	)
+)
+
+// NewManifestInspector creates an inspector backed by a pull request manifest.
+//
+// The inspector serves read_diff from the manifest, reads files at either head
+// or merge base, searches the snapshot, and records read diff paths.
+//
+// Example:
+//
+//	inspector, err := NewManifestInspector(
+//		source,
+//		ref,
+//		manifest,
+//		policy,
+//		byteLimit,
+//		resultLimit,
+//	)
+func NewManifestInspector(
+	source ManifestInspectionSource,
+	ref domain.PullRequestRef,
+	manifest diff.Manifest,
+	policy reviewrules.Policy,
+	maximumBytes int,
+	maximumResults int,
+) (*ManifestInspector, error) {
+	if source == nil || maximumBytes <= 0 || maximumResults <= 0 {
+		return nil, errInspectionSource
+	}
+
+	if _, err := domain.ParseHeadSHA(string(ref.Head)); err != nil {
+		slog.Warn("Inspection head validation failed", "err", err)
+		return nil, fmt.Errorf("inspection requires an immutable reviewed head: %w", err)
+	}
+
+	if manifest.MergeBase != "" {
+		if _, err := domain.ParseHeadSHA(string(manifest.MergeBase)); err != nil {
+			slog.Warn("Inspection merge base validation failed", "err", err)
+			return nil, fmt.Errorf("inspection requires an immutable merge base: %w", err)
+		}
+	}
+
+	manifestCopy := manifest
+	manifestCopy.Files = slices.Clone(manifest.Files)
+
+	return &ManifestInspector{
+		inspector: &repositoryInspector{
+			source:         nil,
+			manifestSource: source,
+			collector:      nil,
+			ref:            ref,
+			files:          nil,
+			manifest:       &manifestCopy,
+			policy:         policy,
+			maximumBytes:   maximumBytes,
+			maximumResults: maximumResults,
+			publicClient:   newPublicInspectionClient(),
+			diffPathsMu:    sync.Mutex{},
+			diffPaths:      make(map[string]struct{}),
+		},
+	}, nil
+}
+
+// Inspect executes one read-only evidence request against the manifest.
+//
+// Supported operations are read_diff, read_file, search_repository, and
+// read_url.
+//
+// Example:
+//
+//	evidence, err := inspector.Inspect(ctx, request)
+func (inspector *ManifestInspector) Inspect(
+	ctx context.Context,
+	request InspectionRequest,
+) (string, error) {
+	return inspector.inspector.Inspect(ctx, request)
+}
+
+// InspectedDiffPaths returns the sorted unique file paths read via read_diff.
+//
+// The returned slice is a fresh copy safe for concurrent callers.
+//
+// Example:
+//
+//	paths := inspector.InspectedDiffPaths()
+func (inspector *ManifestInspector) InspectedDiffPaths() []string {
+	return inspector.inspector.InspectedDiffPaths()
+}
 
 // NewInspector creates an inspector for one immutable review head.
 //
@@ -95,13 +256,17 @@ func NewInspector(
 
 	return &repositoryInspector{
 		source:         source,
+		manifestSource: nil,
 		collector:      diff.NewCollector(source),
 		ref:            ref,
 		files:          slices.Clone(files),
+		manifest:       nil,
 		policy:         policy,
 		maximumBytes:   maximumBytes,
 		maximumResults: maximumResults,
 		publicClient:   newPublicInspectionClient(),
+		diffPathsMu:    sync.Mutex{},
+		diffPaths:      make(map[string]struct{}),
 	}, nil
 }
 
@@ -114,6 +279,8 @@ func (inspector *repositoryInspector) Inspect(
 	}
 
 	switch request.Operation {
+	case InspectionReadDiff:
+		return inspector.readDiff(ctx, request)
 	case InspectionReadFile:
 		return inspector.readFile(ctx, request)
 	case InspectionSearchRepository:
@@ -123,6 +290,75 @@ func (inspector *repositoryInspector) Inspect(
 	default:
 		return "", errors.New("unsupported inspection operation")
 	}
+}
+
+func (inspector *repositoryInspector) InspectedDiffPaths() []string {
+	inspector.diffPathsMu.Lock()
+	defer inspector.diffPathsMu.Unlock()
+
+	paths := make([]string, 0, len(inspector.diffPaths))
+	for filePath := range inspector.diffPaths {
+		paths = append(paths, filePath)
+	}
+
+	slices.Sort(paths)
+
+	return paths
+}
+
+func (inspector *repositoryInspector) recordDiffPath(filePath string) {
+	inspector.diffPathsMu.Lock()
+	defer inspector.diffPathsMu.Unlock()
+
+	inspector.diffPaths[filePath] = struct{}{}
+}
+
+func (inspector *repositoryInspector) readDiff(
+	ctx context.Context,
+	request InspectionRequest,
+) (string, error) {
+	if inspector.manifest == nil {
+		return "", errInspectionDiffUnavailable
+	}
+
+	if err := inspectionPath(request.Target, false); err != nil {
+		return "", err
+	}
+
+	diffText, rows, err := diff.ReadFileDiff(
+		*inspector.manifest,
+		request.Target,
+		request.HunkIndex,
+		request.StartLine,
+		request.EndLine,
+	)
+	if err != nil {
+		gklog.L(ctx).WarnContext(
+			ctx,
+			"Read manifest diff failed",
+			"path",
+			request.Target,
+			"err",
+			err,
+		)
+
+		return "", fmt.Errorf("read manifest diff %s: %w", request.Target, err)
+	}
+
+	anchors, err := json.Marshal(rows)
+	if err != nil {
+		gklog.L(ctx).WarnContext(ctx, "Encode manifest diff anchors failed", "err", err)
+		return "", fmt.Errorf("encode manifest diff anchors: %w", err)
+	}
+
+	output := diffText + "\nChanged source rows:\n" + string(anchors) + "\n"
+	if len(output) > inspector.maximumBytes {
+		return "", errInspectionBytes
+	}
+
+	inspector.recordDiffPath(request.Target)
+
+	return output, nil
 }
 
 func inspectionPath(filePath string, allowRoot bool) error {
@@ -144,19 +380,21 @@ func (inspector *repositoryInspector) loadFile(
 	ctx context.Context,
 	filePath string,
 ) (diff.FileContext, error) {
+	if inspector.manifestSource != nil && inspector.collector == nil {
+		return inspector.loadFileAtRef(ctx, filePath, inspector.ref.Head)
+	}
+
 	logger := gklog.L(ctx)
 
 	if err := inspectionPath(filePath, false); err != nil {
 		return diff.FileContext{}, err
 	}
 
-	for _, file := range inspector.files {
-		if file.IsSubmodule() && strings.HasPrefix(filePath, file.Path+"/") {
-			return diff.FileContext{}, errors.New(
-				"nested submodule source is outside the parent review scope",
-			)
-		}
+	if err := inspector.checkSubmoduleNesting(filePath); err != nil {
+		return diff.FileContext{}, err
+	}
 
+	for _, file := range inspector.files {
 		if file.Path == filePath && file.Status != "removed" && file.CoverageComplete {
 			if err := inspector.checkContent(file); err != nil {
 				return diff.FileContext{}, err
@@ -182,6 +420,117 @@ func (inspector *repositoryInspector) loadFile(
 			filePath,
 			err,
 		)
+	}
+
+	if err := inspector.checkContent(file); err != nil {
+		return diff.FileContext{}, err
+	}
+
+	return file, nil
+}
+
+func (inspector *repositoryInspector) checkSubmoduleNesting(filePath string) error {
+	for _, file := range inspector.files {
+		if file.IsSubmodule() && strings.HasPrefix(filePath, file.Path+"/") {
+			return errInspectionNestedSubmodule
+		}
+	}
+
+	if inspector.manifest != nil {
+		for _, file := range inspector.manifest.Files {
+			if file.IsSubmodule && strings.HasPrefix(filePath, file.Path+"/") {
+				return errInspectionNestedSubmodule
+			}
+		}
+	}
+
+	return nil
+}
+
+func (inspector *repositoryInspector) fileReader() contentRefAdapter {
+	return contentRefAdapter{
+		manifestSource: inspector.manifestSource,
+		source:         inspector.source,
+	}
+}
+
+func (inspector *repositoryInspector) loadFileAtRef(
+	ctx context.Context,
+	filePath string,
+	revision domain.HeadSHA,
+) (diff.FileContext, error) {
+	logger := gklog.L(ctx)
+
+	if err := inspectionPath(filePath, false); err != nil {
+		return diff.FileContext{}, err
+	}
+
+	if err := inspector.checkSubmoduleNesting(filePath); err != nil {
+		return diff.FileContext{}, err
+	}
+
+	reader := inspector.fileReader()
+
+	content, err := reader.ReadFileAtRef(
+		ctx,
+		inspector.ref.InstallationID,
+		inspector.ref.Repository,
+		filePath,
+		revision,
+	)
+	if err != nil {
+		logger.WarnContext(
+			ctx,
+			"Read pinned inspection source at revision failed",
+			"path",
+			filePath,
+			"revision",
+			revision,
+			"err",
+			err,
+		)
+
+		return diff.FileContext{}, fmt.Errorf(
+			"read pinned inspection source %s at %s: %w",
+			filePath,
+			revision,
+			err,
+		)
+	}
+
+	attributes, err := diff.FileAttributesAtRef(ctx, reader, inspector.ref, filePath, revision)
+	if err != nil {
+		logger.WarnContext(
+			ctx,
+			"Read pinned inspection attributes at revision failed",
+			"path",
+			filePath,
+			"revision",
+			revision,
+			"err",
+			err,
+		)
+
+		return diff.FileContext{}, fmt.Errorf(
+			"read pinned inspection attributes %s at %s: %w",
+			filePath,
+			revision,
+			err,
+		)
+	}
+
+	file := diff.FileContext{
+		Path:              filePath,
+		Status:            "context",
+		Patch:             "",
+		CurrentContent:    string(content.Data),
+		Oversized:         nil,
+		OversizedPreview:  "",
+		Attributes:        attributes,
+		ChangedRightLines: nil,
+		ChangedRightHunks: nil,
+		CoverageComplete:  true,
+		Gap:               diff.CoverageGapNone,
 	}
 
 	if err := inspector.checkContent(file); err != nil {
@@ -238,7 +587,26 @@ func (inspector *repositoryInspector) readFile(
 	ctx context.Context,
 	request InspectionRequest,
 ) (string, error) {
-	file, err := inspector.loadFile(ctx, request.Target)
+	targetRef := inspector.ref.Head
+	identityLabel := "Head"
+
+	var (
+		file diff.FileContext
+		err  error
+	)
+
+	if request.Ref == "base" {
+		if inspector.manifest == nil || inspector.manifest.MergeBase == "" {
+			return "", errInspectionBaseUnavailable
+		}
+
+		targetRef = inspector.manifest.MergeBase
+		identityLabel = "Base"
+		file, err = inspector.loadFileAtRef(ctx, request.Target, targetRef)
+	} else {
+		file, err = inspector.loadFile(ctx, request.Target)
+	}
+
 	if errors.Is(err, githubapp.ErrSnapshotFileNotFound) {
 		result, marshalErr := json.Marshal(
 			struct {
@@ -248,7 +616,7 @@ func (inspector *repositoryInspector) readFile(
 			}{
 				Status: "not_found",
 				Path:   request.Target,
-				Head:   inspector.ref.Head,
+				Head:   targetRef,
 			},
 		)
 		if marshalErr != nil {
@@ -267,7 +635,7 @@ func (inspector *repositoryInspector) readFile(
 		return "", err
 	}
 
-	identity := "Repository file: " + file.Path + "\nHead: " + string(inspector.ref.Head)
+	identity := "Repository file: " + file.Path + "\n" + identityLabel + ": " + string(targetRef)
 
 	start, end, err := inspectionQueryRange(file.CurrentContent, request)
 	if err != nil {
@@ -298,12 +666,7 @@ func (inspector *repositoryInspector) search(
 		return "", errors.New("repository search requires a nonempty literal query")
 	}
 
-	paths, err := inspector.source.SearchRepository(
-		ctx,
-		inspector.ref.InstallationID,
-		inspector.ref.Repository,
-		request.Query,
-	)
+	paths, err := inspector.searchRepository(ctx, request.Query)
 	if err != nil {
 		logger.WarnContext(ctx, "Discover repository inspection candidates failed", "err", err)
 		return "", fmt.Errorf("discover repository inspection candidates: %w", err)
@@ -369,6 +732,37 @@ func (inspector *repositoryInspector) search(
 	}
 
 	return output.String(), nil
+}
+
+func (inspector *repositoryInspector) searchRepository(
+	ctx context.Context,
+	query string,
+) ([]string, error) {
+	if inspector.manifestSource != nil {
+		paths, err := inspector.manifestSource.SearchRepository(
+			ctx,
+			inspector.ref.InstallationID,
+			inspector.ref.Repository,
+			query,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("search manifest snapshot: %w", err)
+		}
+
+		return paths, nil
+	}
+
+	paths, err := inspector.source.SearchRepository(
+		ctx,
+		inspector.ref.InstallationID,
+		inspector.ref.Repository,
+		query,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("search inspection snapshot: %w", err)
+	}
+
+	return paths, nil
 }
 
 func inspectionCandidatePaths(
