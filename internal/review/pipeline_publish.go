@@ -334,10 +334,7 @@ func (run *humanPipelineRun) writeIncompleteOutputs(
 }
 
 func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicationPayload) error {
-	metadataFindings, currentPullRequest, canceled, err := run.preparePublicationState(
-		ctx,
-		payload.metadataFindings,
-	)
+	metadataFindings, canceled, err := run.preparePublicationState(ctx, payload.metadataFindings)
 	if err != nil || canceled {
 		return err
 	}
@@ -391,7 +388,7 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 			models:        slices.Clone(run.models.names),
 			filesReviewed: payload.filesReviewed,
 			requests:      run.requests,
-			metadataRev:   diff.PullRequestRevision(currentPullRequest),
+			metadataRev:   diff.PullRequestRevision(run.pullRequest),
 			allStagesDone: true,
 			startedAt:     run.startedAt,
 			minImportance: run.settings.minimumImportance,
@@ -422,12 +419,10 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 func (run *humanPipelineRun) preparePublicationState(
 	ctx context.Context,
 	observedMetadata []domain.Finding,
-) ([]domain.Finding, githubapp.PullRequest, bool, error) {
-	var emptyPR githubapp.PullRequest
-
+) ([]domain.Finding, bool, error) {
 	metadataFindings, err := run.reassessPriorMetadata(ctx, observedMetadata)
 	if err != nil {
-		return nil, emptyPR, false, run.service.failCheck(
+		return nil, false, run.service.failCheck(
 			ctx,
 			run.job,
 			run.checkRun.ID,
@@ -444,7 +439,7 @@ func (run *humanPipelineRun) preparePublicationState(
 		run.job.Number,
 	)
 	if err != nil {
-		return nil, emptyPR, false, run.service.failCheck(
+		return nil, false, run.service.failCheck(
 			ctx,
 			run.job,
 			run.checkRun.ID,
@@ -455,12 +450,11 @@ func (run *humanPipelineRun) preparePublicationState(
 	}
 
 	if currentPullRequest.Head != run.job.Head {
-		return nil, emptyPR, true, run.service.cancelCheck(ctx, run.job, run.checkRun.ID)
+		return nil, true, run.service.cancelCheck(ctx, run.job, run.checkRun.ID)
 	}
 
-	if len(run.priorMetadata.Findings) > 0 &&
-		diff.PullRequestRevision(currentPullRequest) != diff.PullRequestRevision(run.pullRequest) {
-		return nil, emptyPR, false, run.service.failCheck(
+	if diff.PullRequestRevision(currentPullRequest) != diff.PullRequestRevision(run.pullRequest) {
+		return nil, false, run.service.failCheck(
 			ctx,
 			run.job,
 			run.checkRun.ID,
@@ -470,7 +464,7 @@ func (run *humanPipelineRun) preparePublicationState(
 		)
 	}
 
-	return metadataFindings, currentPullRequest, false, nil
+	return metadataFindings, false, nil
 }
 
 func (run *humanPipelineRun) finishHumanPublication(
@@ -592,7 +586,7 @@ func (run *humanPipelineRun) writeFinalSummaryAndCheck(
 		)
 	}
 
-	if summary.ApprovalWithheld {
+	if summary.Decision == domain.ReviewDecisionComment {
 		if err := run.service.completeCheckRun(
 			ctx,
 			run.job.InstallationID,

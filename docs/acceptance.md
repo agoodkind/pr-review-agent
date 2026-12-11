@@ -12,7 +12,7 @@ deployed image digest before testing.
    go test -tags=integration ./cmd/pragent-ops -run TestLiveProviderProbe -count=1
    ```
 
-3. Confirm that the test passes. It requires one successful model request with reported token usage. It uses the configured API, model, reasoning effort, and output limit. It publishes no GitHub review.
+3. Confirm that the test passes. It requires one successful model request with reported token usage. It uses the configured API, model, reasoning effort, and output limit. It does not publish a GitHub review.
 4. Verify quota fallback with the configured provider credential. This test uses three real model responses and waits for a one-minute window to expire:
 
    ```bash
@@ -22,7 +22,7 @@ deployed image digest before testing.
 
    The test checks minute-limit denial, fallback, recovery after expiry, and one usage record per response in real local Cloudflare storage.
 
-5. Verify unexpected-error fallback with an enabled provider that has no app quota:
+5. Verify unexpected-error fallback with an enabled provider that lacks an app quota:
 
    ```bash
    go test -tags=integration ./cmd/pragent-ops \
@@ -47,9 +47,9 @@ deployed image digest before testing.
    Capped providers require `--signing-key-file`. Use repeated `--case` arguments to select exact case IDs. The command applies the configured model, reasoning, output limit, and quota.
 3. Read the private result artifact. Require completed responses with reported usage. Check missed findings, unexpected findings, and unsafe corrections before accepting the result.
 4. Compare every proposed correction with the current source. Confirm that the replacement preserves necessary conditions, constraints, reasons, and identifiers. A passing detection count alone does not prove a safe correction.
-5. Confirm that compliant comparison passages produce no findings. Preserve the source provenance and policy hashes when comparing releases.
+5. Confirm that compliant comparison passages do not produce findings. Preserve the source provenance and policy hashes when comparing releases.
 
-The command publishes no GitHub review. A request failure or missing usage is an incomplete evaluation. The command returns a failure when a completed case misses an expected violation, reports an unexpected finding, or proposes a prohibited correction action.
+The command does not publish a GitHub review. A request failure or missing usage is an incomplete evaluation. The command returns a failure when a completed case misses an expected violation, reports an unexpected finding, or proposes a prohibited correction action.
 
 ## Verify metadata findings and resumed reviews
 
@@ -102,7 +102,7 @@ Expect:
   at the head and `status=done`
 - the detail table carries duration, every reported token category, estimated
   cost, and the current thread identifiers and counts
-- A native approval has no review body. Requested changes require actionable findings.
+- A native approval does not include a review body. Requested changes require actionable findings.
 - The editable summary stores review details and checkpoint data.
 - one run identifier on the check text, the comment marker, and every log line
 
@@ -110,9 +110,7 @@ Expect:
 
 Redeliver the webhook, or close and reopen the pull request at the same head.
 
-Expect: `review job suppressed` in the log and no new model call, no new
-comment, no new review. Proven live on 2026-08-30, and it is why replaying
-webhook deliveries is safe.
+Expect: `review job suppressed` in the log without new model calls, comments, or reviews. Proven live on 2026-08-30, and it is why replaying webhook deliveries is safe.
 
 ## 3. A fixed pull request unblocks itself
 
@@ -121,10 +119,7 @@ On the pull request from proof 1, fix what the inline comment raised and push.
 Expect:
 
 - the thread the service opened resolves itself during reconciliation
-- the verdict is recomputed and an approval replaces the standing block, with
-  nobody dismissing anything. The service once wrote `CHANGES_REQUESTED` and
-  never withdrew it; every recorded block before the redesign was cleared by
-  hand
+- the verdict is recomputed and an approval replaces the standing block, without anyone dismissing reviews manually. The service once wrote `CHANGES_REQUESTED` and never withdrew it; operators cleared every recorded block before the redesign by hand
 - the second run reviews only the delta: the log shows a compare fetch, never
   a second full file listing
 
@@ -210,8 +205,8 @@ The live test dismisses the selected bot rejection and publishes a failed check.
 
 The live regression seeds an older approval and a completed current-head assessment on a dedicated test pull request. It creates check runs and approvals, restores the original summary, and dismisses only approvals created by the test.
 
-1. Select an open, non-draft test pull request with an existing bot summary, no active bot approval or rejection, and no unresolved bot threads. Set `PR_AGENT_LIVE_REPOSITORY`, `PR_AGENT_LIVE_PULL_REQUEST`, `PR_AGENT_LIVE_INSTALLATION_ID`, and `PR_AGENT_LIVE_GITHUB_APP_KEY_FILE` for that fixture.
-2. Set `PR_AGENT_LIVE_APPROVAL_OLDER_HEAD` to an earlier commit in the pull request and `PR_AGENT_LIVE_FAILURE_PROVIDER_ID` to a configured provider without Cloudflare Access requirements. The test uses an invalid provider credential because a completed assessment refresh must send no model request.
+1. Select an open, non-draft test pull request with an existing bot summary, zero active bot approvals or rejections, and zero unresolved bot threads. Set `PR_AGENT_LIVE_REPOSITORY`, `PR_AGENT_LIVE_PULL_REQUEST`, `PR_AGENT_LIVE_INSTALLATION_ID`, and `PR_AGENT_LIVE_GITHUB_APP_KEY_FILE` for that fixture.
+2. Set `PR_AGENT_LIVE_APPROVAL_OLDER_HEAD` to an earlier commit in the pull request and `PR_AGENT_LIVE_FAILURE_PROVIDER_ID` to a configured provider without Cloudflare Access requirements. The test uses an invalid provider credential because a completed assessment refresh must not send a model request.
 3. Run the regression.
 
    ```bash
@@ -219,7 +214,7 @@ The live regression seeds an older approval and a completed current-head assessm
        -run TestLiveApprovalPublicationUsesEmptyBodiesAndDeliveryPolicy -count=1
    ```
 
-4. Require approval reuse under the default policy, delivery overrides in both directions, one empty-body approval under the per-commit policy, and no duplicate approval on repetition. Require the original summary ID and checkpoint data to remain intact.
+4. Require approval reuse under the default policy, delivery overrides in both directions, one empty-body approval under the per-commit policy, and zero duplicate approvals on repetition. Require the original summary ID and checkpoint data to remain intact.
 
 ## Verify review details after a refresh failure
 
@@ -254,7 +249,7 @@ The live regression verifies dry-run and apply idempotence on a fixture with alr
        -run TestLiveReviewBodiesPreservesEmptyReviewDecisions -count=1
    ```
 
-3. Require the dry run and repeated apply to preserve review IDs, decisions, metadata, summary, and inline comments. Require the all-empty selection to create no new backup file.
+3. Require the dry run and repeated apply to preserve review IDs, decisions, metadata, summary, and inline comments. Require the all-empty selection not to create a new backup file.
 4. Verify that the dismissed review's original requested-changes decision remains available from GitHub's timeline after body cleanup.
 
 ## 9. A lost delivery is replayed, not dropped
@@ -262,7 +257,7 @@ The live regression verifies dry-run and apply idempotence on a fixture with alr
 While the container is cold starting or crash looping, deliveries used to die:
 GitHub delivers a webhook once, so 33 deliveries returned 500 during one
 outage and the affected pull requests were left with a required check that
-never appeared, blocked with nothing a person could point at.
+never appeared, blocked without any visible record.
 
 Kill the container (a deploy does it) and open a pull request in the same
 minute.

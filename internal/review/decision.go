@@ -62,10 +62,9 @@ func (service *Service) decideHumanReviewPublication(
 		inputs.allStagesDone,
 	)
 
-	approvalWithheld := !inputs.allStagesDone
+	approvalWithheld := !inputs.allStagesDone || len(inputs.fallback) > 0
 	if len(inputs.fallback) > 0 && decision == domain.ReviewDecisionApprove {
 		decision = domain.ReviewDecisionComment
-		approvalWithheld = true
 	}
 
 	blocking, err := blockingReasons(inputs.threads, service.botLogin, job.PullRequestRef)

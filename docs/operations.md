@@ -125,32 +125,22 @@ Edit the `human_review` object in `config/review-service.json` using the rule-ch
 
 ## Configure file review scope
 
-Edit `file_classification` in `config/review-service.json` using the rule-change procedure below to configure deterministic manifest auto-skip detectors and path rules. Trusted detectors and path exclusions mark generated, vendor, binary, and lockfile artifacts as advisory `auto_skip` entries in the local Git manifest. Review overrides require direct content review.
+Edit `file_classification` in `config/review-service.json` using the rule-change procedure below to configure deterministic manifest `auto_skip` rules, repository inspection exclusions, and path guidance. Trusted detectors and path exclusions mark generated, vendor, dependency, lockfile, and binary artifacts as advisory `auto_skip` entries in the local Git manifest. Review overrides prevent automatic skipping on matching paths.
 
-File review settings:
+Active file scope and guidance settings:
 
 | Setting | Behavior |
 | --- | --- |
-| `file_classification.allowed_exclusions` | Permits content exclusions for selected categories after evidence validation. |
-| `file_classification.trusted_detectors` | Selects generated, vendor, binary, and repository attribute detectors with an allowed content kind and explanation. |
+| `file_classification.trusted_detectors` | Selects generated, vendor, binary, and repository attribute detectors with an allowed content kind and explanation for deterministic manifest `auto_skip` entries. |
 | `file_classification.header_patterns` | Selects explicit generated declarations in the initial comment header using Go regular expressions. |
 | `file_classification.maximum_header_bytes` | Bounds the initial source bytes inspected by configured header patterns. |
-| `file_classification.path_exclusions` | Selects artifact paths or basenames to exclude with an allowed content kind and explanation. |
-| `file_classification.review_overrides` | Requires content review for matching paths before applying exclusions. |
-| `file_classification.maximum_evidence_bytes` | Bounds contextual classification evidence. |
-| `file_classification.maximum_preview_bytes` | Bounds individual source previews for uncertain classifications. |
-| `file_classification.maximum_direct_review_bytes` | Requires contextual classification when an unexcluded patch exceeds this size. |
-| `file_classification.uncertain_content_prefixes` | Identifies opaque content that requires contextual classification. |
-| `file_classification.instructions` | Defines shared scope guidance, including parent-only submodule review. |
-| `file_classification.path_instructions` | Adds trusted guidance for paths matching Go `path.Match` patterns. A star matches within one path component. |
-| `file_classification.maximum_reason_bytes` | Bounds each persisted assessment reason. |
-| `file_classification.maximum_evidence_references` | Bounds the supplied evidence references in each assessment. |
-| `file_classification.maximum_persisted_bytes` | Bounds the complete hidden assessment record and visible assessment table separately. An incomplete record cannot justify approval. |
-| `file_assessments_display` | Selects `collapsed`, `expanded`, or `hidden` assessment details without changing review decisions. |
-| `relationship_review.enabled` | Adds joint source review for related fragments from separate requests. |
-| `relationship_review.maximum_pairs` | Bounds joint assessments. Necessary relationships beyond the limit remain explicit gaps. |
+| `file_classification.path_exclusions` | Selects artifact paths or basenames to mark `auto_skip` with an allowed content kind and explanation. |
+| `file_classification.review_overrides` | Prevents deterministic `auto_skip` flagging on matching paths so normal Stage 1 triage prioritizes them. |
+| `file_classification.uncertain_content_prefixes` | Marks encrypted or opaque file prefixes that `read_file` excludes from repository inspection excerpts. |
+| `file_classification.instructions` | Defines shared scope guidance, including parent-only submodule instructions. |
+| `file_classification.path_instructions` | Adds trusted instructions to prompts for paths matching Go `path.Match` patterns. A star matches within one path component. |
 
-The reviewer can exclude ciphertext during a credential rotation when parent source establishes the relevant behavior. Hidden permission changes still require evidence about those permissions. Marked generated SQL uses the configured exclusion policy; a review override can require direct SQL inspection. Classification reasons and evidence references appear in Review details by default.
+The configuration loader still validates legacy schema fields from earlier releases (`file_classification.allowed_exclusions`, `maximum_evidence_bytes`, `maximum_preview_bytes`, `maximum_direct_review_bytes`, `maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, `file_assessments_display`, `relationship_review.enabled`, and `relationship_review.maximum_pairs`). The hybrid three-stage pipeline no longer runs contextual file classification preflight, persisted file assessment tables, or pairwise relationship gating.
 
 ## Configure provider order
 
@@ -168,13 +158,13 @@ Set a class to `fail` to preserve the existing blocking conclusion. An aborted r
 
 Set a class to `pass` to conclude the check with `success`. Every failure class in the run must be set to `pass`. One passing class cannot hide a blocking class. An omitted class remains blocking.
 
-The shipped configuration treats app quota exhaustion and provider allowance exhaustion as nonblocking. An incomplete review publishes no approval.
+The shipped configuration treats app quota exhaustion and provider allowance exhaustion as nonblocking. An incomplete review does not publish an approval.
 
-The selected appearance changes only the check conclusion. The check title and the summary comment still report the recognized failure class. The run publishes no review verdict.
+The selected appearance changes only the check conclusion. The check title and the summary comment still report the recognized failure class. The run does not publish a review verdict.
 
-Unread chunks stay pending. Automatic reassessment retries those chunks when enabled. A later push includes the pending chunks and new changes.
+Unread areas stay pending. Automatic reassessment retries those pending areas when enabled. A later push updates the pull request delta and merges pending changes.
 
-The shipped reassessment configuration imposes no attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Set `retry_declined` to retry admission after a size or review-limit change. A declined review does not count as completed coverage.
+The shipped reassessment configuration does not enforce an attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Set `retry_declined` to retry checks that concluded `action_required` because inline comment publication failed or coverage stayed incomplete. A declined review does not count as completed coverage.
 
 Configure each provider's quota fields using the [quota reference](quotas.md). Select input and output when matching OpenAI's complimentary data-sharing allowance. Keep the quota endpoint and its Durable Object binding configured when any provider has a cap.
 
@@ -184,7 +174,7 @@ Change credentials through Cloudflare secret bindings. Set each provider's `api_
 
 ## Run the container
 
-Deploy `ghcr.io/agoodkind/pr-review-agent` by digest. The image runs as user `65532:65532` and contains no shell.
+Deploy `ghcr.io/agoodkind/pr-review-agent` by digest. The image runs as user `65532:65532` and does not include a shell.
 
 Use `GET /health` for container readiness. Use `GET /` for the routed service status. Neither endpoint sends a model request.
 
@@ -240,7 +230,7 @@ Run the same deployment command to resume an interrupted handoff. The command re
 
 GitHub rejects body updates through its `PUT` endpoint when the submitted review body is empty. The command stores the original text in a local private backup and retains native review decisions.
 
-The command selects the configured bot's approvals, requests for changes, and dismissed reviews when each body contains a valid review marker and no visible text. Cleanup requires one completed bot summary covering the current head. Already-empty bodies require no update.
+The command selects the configured bot's approvals, requests for changes, and dismissed reviews when each body contains a valid review marker and omits visible text. Cleanup requires one completed bot summary covering the current head. Already-empty bodies do not require an update.
 
 GitHub rejects an empty body on some change-request reviews. Dismissing such a review changes its recorded decision and requires a separate operator decision; body cleanup never dismisses reviews automatically.
 
@@ -255,7 +245,7 @@ Use `--link-summary` to prepend the configured summary permalink to each hidden-
        --app-private-key-file /path/to/github-app.pem
    ```
 
-   Replace the uppercase target placeholders with explicit values. Use `--app-id` and `--bot-login` to override the configured identity. The command requires no provider credentials or webhook secret.
+   Replace the uppercase target placeholders with explicit values. Use `--app-id` and `--bot-login` to override the configured identity. The command does not require provider credentials or a webhook secret.
 
    Repeat `--review-id` with each exact identifier to restrict cleanup. Every requested identifier must identify an eligible or already-empty review.
 2. Apply cleanup after confirming the selected review IDs. Choose a backup path that does not exist.
@@ -328,7 +318,7 @@ The harness uses [compose.yaml](../deploy/cloudflare/test/compose.yaml) to start
 
 ## Verify a release
 
-The Worker stores each signed GitHub delivery before forwarding the delivery to the container. The Durable Object retains the delivery until the service confirms that the review has finished or the event requires no review. The replay alarm retries pending deliveries after a container interruption.
+The Worker stores each signed GitHub delivery before forwarding the delivery to the container. The Durable Object retains the delivery until the service confirms that the review has finished or the event does not require a review. The replay alarm retries pending deliveries after a container interruption.
 
 1. Confirm that the routed service answers `GET /` with HTTP `200` and the expected `X-Pr-Agent-Revision`. The gateway answers `GET /health` without checking the review application.
 2. Compare the deployed Worker version and container image digest with the release record.
@@ -353,7 +343,7 @@ Test discussion webhooks against the deployed service:
 2. Authenticate `gh`.
 3. Run `go run ./cmd/pragent-live-webhooks` from the repository root.
 
-The command confirms that an untagged comment starts no review. A tagged comment must produce a complete forced review. An inline reply, thread resolution, and thread restoration must each create a distinct successful check on the unchanged head. The command deletes its test comments and verifies the original thread state, including after a failed assertion. Completed check runs remain in GitHub history.
+The command confirms that an untagged comment does not start a review. A tagged comment must produce a complete forced review. An inline reply, thread resolution, and thread restoration must each create a distinct successful check on the unchanged head. The command deletes its test comments and verifies the original thread state, including after a failed assertion. Completed check runs remain in GitHub history.
 
 The live recovery test sends `SIGKILL` to the single production container. Any other active reviews also stop and depend on delivery replay. Run the test when that interruption is acceptable.
 

@@ -2005,3 +2005,74 @@ func TestReviewSmallPullRequestTruncatedAndBudgetExhaustedReadDiff(t *testing.T)
 		t.Fatalf("empty summary error = %v, want %v", emptyErr, errSmallPRSummaryRequired)
 	}
 }
+
+type queryRecordingInspector struct {
+	requests []InspectionRequest
+}
+
+func (inspector *queryRecordingInspector) Inspect(
+	_ context.Context,
+	request InspectionRequest,
+) (string, error) {
+	inspector.requests = append(inspector.requests, request)
+
+	return "matched excerpt", nil
+}
+
+func TestInspectionTrackerDoesNotAliasQueryWindowWithExplicitStartLine(t *testing.T) {
+	t.Parallel()
+
+	recorder := &queryRecordingInspector{}
+	tracker := newInspectionTracker(recorder, 64*1024)
+
+	executed, err := tracker.runBatch(
+		t.Context(),
+		[]InspectionRequest{
+			{
+				Operation: InspectionReadFile,
+				Target:    "internal/core/file.go",
+				Query:     "needle",
+				StartLine: 0,
+				EndLine:   0,
+				Reason:    "Search query window.",
+			},
+			{
+				Operation: InspectionReadFile,
+				Target:    "internal/core/file.go",
+				Query:     "needle",
+				StartLine: 1,
+				EndLine:   0,
+				Reason:    "Read file from line 1.",
+			},
+			{
+				Operation: InspectionReadFile,
+				Target:    "internal/core/file.go",
+				Query:     "",
+				StartLine: 0,
+				EndLine:   0,
+				Reason:    "Default read from line 1.",
+			},
+			{
+				Operation: InspectionReadFile,
+				Target:    "internal/core/file.go",
+				Query:     "",
+				StartLine: 1,
+				EndLine:   0,
+				Reason:    "Duplicate read from line 1.",
+			},
+		},
+		10,
+		false,
+	)
+	if err != nil {
+		t.Fatalf("runBatch failed: %v", err)
+	}
+
+	if executed != 3 || len(recorder.requests) != 3 {
+		t.Fatalf(
+			"executed = %d recorded = %d, want 3 (query window vs StartLine=1 distinct, empty-query 0 and 1 deduplicated)",
+			executed,
+			len(recorder.requests),
+		)
+	}
+}
