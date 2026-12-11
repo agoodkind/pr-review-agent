@@ -215,11 +215,52 @@ func ParseEvent(eventType string, deliveryID string, body []byte) (PullRequestEv
 }
 
 // ParseMentionedIssueComment accepts a new pull request comment that tags the app.
+//
 // The caller loads the current pull request before admitting the returned event.
+//
+// Example:
+//
+//	event, supported, err := ParseMentionedIssueComment(deliveryID, body, botLogin)
+//	if err != nil {
+//		return err
+//	}
+//	_ = event
+//	_ = supported
 func ParseMentionedIssueComment(
 	deliveryID string,
 	body []byte,
 	botLogin string,
+) (PullRequestEvent, bool, error) {
+	return parsePullRequestIssueComment(deliveryID, body, botLogin, true)
+}
+
+// ParsePullRequestIssueComment parses a new non-bot comment on a pull request.
+//
+// Comments that mention the bot request a forced full review. Other non-bot
+// comments mark RefreshVerdict so the handler can check for open pull request
+// findings in the saved checkpoint before admitting a refresh job.
+//
+// Example:
+//
+//	event, supported, err := ParsePullRequestIssueComment(deliveryID, body, botLogin)
+//	if err != nil {
+//		return err
+//	}
+//	_ = event
+//	_ = supported
+func ParsePullRequestIssueComment(
+	deliveryID string,
+	body []byte,
+	botLogin string,
+) (PullRequestEvent, bool, error) {
+	return parsePullRequestIssueComment(deliveryID, body, botLogin, false)
+}
+
+func parsePullRequestIssueComment(
+	deliveryID string,
+	body []byte,
+	botLogin string,
+	requireMention bool,
 ) (PullRequestEvent, bool, error) {
 	payload, ok, err := decodePayload(deliveryID, body)
 	if !ok {
@@ -228,8 +269,12 @@ func ParseMentionedIssueComment(
 
 	if payload.Action != "created" || len(payload.Issue.PullRequest) == 0 ||
 		string(payload.Issue.PullRequest) == "null" ||
-		strings.EqualFold(payload.Comment.User.Login, botLogin) ||
-		!mentionsBot(payload.Comment.Body, botLogin) {
+		strings.EqualFold(payload.Comment.User.Login, botLogin) {
+		return emptyEvent(), false, nil
+	}
+
+	mentioned := mentionsBot(payload.Comment.Body, botLogin)
+	if requireMention && !mentioned {
 		return emptyEvent(), false, nil
 	}
 
@@ -250,9 +295,9 @@ func ParseMentionedIssueComment(
 		Head:                "",
 		Draft:               false,
 		ThreadRootCommentID: 0,
-		RefreshVerdict:      false,
+		RefreshVerdict:      !mentioned,
 		MetadataOnly:        false,
-		Forced:              true,
+		Forced:              mentioned,
 		Label:               "",
 	}, true, nil
 }

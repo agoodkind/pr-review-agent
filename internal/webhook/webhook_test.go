@@ -402,3 +402,66 @@ func TestMentionedIssueCommentIgnoresOtherTextAndIssues(t *testing.T) {
 		)
 	}
 }
+
+func TestParsePullRequestIssueCommentDistinguishesMentionsAndDiscussion(t *testing.T) {
+	discussionBody := []byte(
+		`{
+		"action":"created",
+		"installation":{"id":42},
+		"repository":{"name":"repo","owner":{"login":"owner"}},
+		"issue":{"number":7,"pull_request":{"url":"https://api.github.com/repos/owner/repo/pulls/7"}},
+		"comment":{"body":"The migration runs in a separate backfill job.","user":{"login":"author"}}
+	}`,
+	)
+
+	event, supported, err := ParsePullRequestIssueComment(
+		"delivery-discussion",
+		discussionBody,
+		"review-agent[bot]",
+	)
+	if err != nil {
+		t.Fatalf("ParsePullRequestIssueComment discussion: %v", err)
+	}
+
+	if !supported || event.Forced || !event.RefreshVerdict || event.Number != 7 {
+		t.Fatalf("discussion event = %+v, want RefreshVerdict=true Forced=false", event)
+	}
+
+	mentionBody := []byte(
+		`{
+		"action":"created",
+		"installation":{"id":42},
+		"repository":{"name":"repo","owner":{"login":"owner"}},
+		"issue":{"number":7,"pull_request":{"url":"https://api.github.com/repos/owner/repo/pulls/7"}},
+		"comment":{"body":"@review-agent please re-review","user":{"login":"author"}}
+	}`,
+	)
+
+	mentionEvent, supported, err := ParsePullRequestIssueComment(
+		"delivery-mention",
+		mentionBody,
+		"review-agent[bot]",
+	)
+	if err != nil {
+		t.Fatalf("ParsePullRequestIssueComment mention: %v", err)
+	}
+
+	if !supported || !mentionEvent.Forced || mentionEvent.RefreshVerdict {
+		t.Fatalf("mention event = %+v, want Forced=true RefreshVerdict=false", mentionEvent)
+	}
+
+	botBody := []byte(
+		`{
+		"action":"created",
+		"installation":{"id":42},
+		"repository":{"name":"repo","owner":{"login":"owner"}},
+		"issue":{"number":7,"pull_request":{"url":"https://api.github.com/repos/owner/repo/pulls/7"}},
+		"comment":{"body":"Summary comment","user":{"login":"review-agent[bot]"}}
+	}`,
+	)
+
+	_, supported, err = ParsePullRequestIssueComment("delivery-bot", botBody, "review-agent[bot]")
+	if err != nil || supported {
+		t.Fatalf("bot comment: supported = %v, err = %v, want ignored", supported, err)
+	}
+}

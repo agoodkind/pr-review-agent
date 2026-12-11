@@ -9,8 +9,10 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"goodkind.io/gklog"
@@ -18,6 +20,23 @@ import (
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
 )
+
+const (
+	checkpointV2MarkerPrefix = "<!-- pr-review-agent:checkpoint:v2 "
+	checkpointV2MarkerSuffix = " -->"
+)
+
+var errSavedStateUnreadable = errors.New("the saved review state cannot be decoded")
+
+type summaryCommentRecord struct {
+	comments      []githubapp.IssueComment
+	comment       githubapp.IssueComment
+	found         bool
+	state         marker.State
+	hasState      bool
+	checkpointV2  marker.CheckpointV2
+	hasCheckpoint bool
+}
 
 // summaryCommentContent is what one run wants the comment to say: the prose a
 // person reads, and the durable state the next run resumes from.
@@ -111,6 +130,85 @@ func (service *Service) upsertSummaryCommentFromChecked(
 	job domain.ReviewJob,
 	build func(marker.State, string) (summaryCommentContent, error),
 ) error {
+	return service.upsertSummaryCommentBody(
+		ctx,
+		job,
+		func(state marker.State, existingBody string) (string, error) {
+			content, err := build(state, existingBody)
+			if err != nil {
+				return "", err
+			}
+
+			rendered := renderSummaryComment(content)
+			if !marker.HasCheckpointV2(rendered) {
+				if savedV2 := extractCheckpointV2Marker(existingBody); savedV2 != "" {
+					rendered += "\n" + savedV2
+				}
+			}
+
+			return rendered, nil
+		},
+	)
+}
+
+func (service *Service) upsertSummaryCommentWithCheckpoint(
+	ctx context.Context,
+	job domain.ReviewJob,
+	prose string,
+	state marker.State,
+	checkpoint marker.CheckpointV2,
+) error {
+	return service.upsertSummaryCommentFromCheckedWithCheckpoint(
+		ctx,
+		job,
+		func(marker.State, string) (summaryCommentContent, marker.CheckpointV2, error) {
+			return summaryCommentContent{Prose: prose, State: state}, checkpoint, nil
+		},
+	)
+}
+
+func (service *Service) upsertSummaryCommentFromCheckedWithCheckpoint(
+	ctx context.Context,
+	job domain.ReviewJob,
+	build func(marker.State, string) (summaryCommentContent, marker.CheckpointV2, error),
+) error {
+	logger := gklog.L(ctx)
+
+	return service.upsertSummaryCommentBody(
+		ctx,
+		job,
+		func(state marker.State, existingBody string) (string, error) {
+			content, checkpoint, err := build(state, existingBody)
+			if err != nil {
+				return "", err
+			}
+
+			encodedV2, err := marker.EncodeCheckpointV2(
+				checkpoint,
+				marker.DefaultCheckpointV2MaxBytes,
+			)
+			if err != nil {
+				logger.ErrorContext(
+					ctx,
+					"encode version 2 checkpoint",
+					slog.String("err", err.Error()),
+				)
+
+				return "", fmt.Errorf("encode version 2 checkpoint: %w", err)
+			}
+
+			content.Prose = stripCheckpointV2Marker(content.Prose)
+
+			return renderSummaryComment(content) + "\n" + encodedV2, nil
+		},
+	)
+}
+
+func (service *Service) upsertSummaryCommentBody(
+	ctx context.Context,
+	job domain.ReviewJob,
+	build func(marker.State, string) (string, error),
+) error {
 	logger := gklog.L(ctx)
 
 	comments, err := service.github.ListIssueComments(
@@ -127,7 +225,7 @@ func (service *Service) upsertSummaryCommentFromChecked(
 	if existing, found := findSummaryComment(comments, service.botLogin); found {
 		existingState, decoded := marker.DecodeState(existing.Body)
 		if marker.HasState(existing.Body) && !decoded {
-			return fmt.Errorf("the saved review state cannot be decoded")
+			return errSavedStateUnreadable
 		}
 
 		if !decoded {
@@ -135,20 +233,25 @@ func (service *Service) upsertSummaryCommentFromChecked(
 			existingState.Status = marker.StateDone
 		}
 
-		content, err := build(existingState, existing.Body)
-		if err != nil {
-			return err
+		body, buildErr := build(existingState, existing.Body)
+		if buildErr != nil {
+			return buildErr
 		}
 
-		if _, err := service.github.UpdateIssueComment(
+		if _, updateErr := service.github.UpdateIssueComment(
 			ctx,
 			job.InstallationID,
 			job.Repository,
 			existing.ID,
-			renderSummaryComment(content),
-		); err != nil {
-			logger.ErrorContext(ctx, "update summary comment", slog.String("err", err.Error()))
-			return fmt.Errorf("update summary comment: %w", err)
+			body,
+		); updateErr != nil {
+			logger.ErrorContext(
+				ctx,
+				"update summary comment",
+				slog.String("err", updateErr.Error()),
+			)
+
+			return fmt.Errorf("update summary comment: %w", updateErr)
 		}
 
 		logger.InfoContext(ctx, "summary comment updated", slog.Int64("comment_id", existing.ID))
@@ -156,7 +259,7 @@ func (service *Service) upsertSummaryCommentFromChecked(
 		return nil
 	}
 
-	firstContent, err := build(
+	firstBody, err := build(
 		marker.State{
 			PolicyRevision: "",
 			LastReviewed:   "",
@@ -178,7 +281,7 @@ func (service *Service) upsertSummaryCommentFromChecked(
 		job.InstallationID,
 		job.Repository,
 		job.Number,
-		renderSummaryComment(firstContent),
+		firstBody,
 	)
 	if err != nil {
 		logger.ErrorContext(ctx, "create summary comment", slog.String("err", err.Error()))
@@ -188,6 +291,168 @@ func (service *Service) upsertSummaryCommentFromChecked(
 	logger.InfoContext(ctx, "summary comment created", slog.Int64("comment_id", created.ID))
 
 	return nil
+}
+
+func extractCheckpointV2Marker(body string) string {
+	start := strings.LastIndex(body, checkpointV2MarkerPrefix)
+	if start < 0 {
+		return ""
+	}
+
+	endOffset := strings.Index(body[start:], checkpointV2MarkerSuffix)
+	if endOffset < 0 {
+		return ""
+	}
+
+	return body[start : start+endOffset+len(checkpointV2MarkerSuffix)]
+}
+
+func stripCheckpointV2Marker(body string) string {
+	const newlinePrefix = "\n" + checkpointV2MarkerPrefix
+	if before, _, found := strings.CutLast(body, newlinePrefix); found {
+		return strings.TrimSpace(before)
+	}
+
+	if before, _, found := strings.CutLast(body, checkpointV2MarkerPrefix); found {
+		return strings.TrimSpace(before)
+	}
+
+	return strings.TrimSpace(body)
+}
+
+func (service *Service) readSummaryCommentRecord(
+	ctx context.Context,
+	job domain.ReviewJob,
+) (summaryCommentRecord, error) {
+	logger := gklog.L(ctx)
+
+	var empty summaryCommentRecord
+
+	comments, err := service.github.ListIssueComments(
+		ctx,
+		job.InstallationID,
+		job.Repository,
+		job.Number,
+	)
+	if err != nil {
+		logger.ErrorContext(ctx, "list issue comments", slog.String("err", err.Error()))
+		return empty, fmt.Errorf("list issue comments: %w", err)
+	}
+
+	record := summaryCommentRecord{
+		comments:      comments,
+		comment:       githubapp.IssueComment{ID: 0, Author: "", Body: ""},
+		found:         false,
+		state:         emptyMarkerState(),
+		hasState:      false,
+		checkpointV2:  emptyCheckpointV2(),
+		hasCheckpoint: false,
+	}
+
+	comment, found := findSummaryComment(comments, service.botLogin)
+	if !found {
+		return record, nil
+	}
+
+	record.comment = comment
+	record.found = true
+
+	if state, ok := marker.DecodeState(comment.Body); ok {
+		record.state = state
+		record.hasState = true
+	} else if marker.HasState(comment.Body) {
+		return empty, errSavedStateUnreadable
+	}
+
+	if marker.HasCheckpointV2(comment.Body) {
+		checkpoint, decoded, decodeErr := marker.DecodeCheckpointV2(comment.Body)
+		if decodeErr != nil {
+			logger.WarnContext(
+				ctx,
+				"decode version 2 checkpoint failed",
+				slog.String("err", decodeErr.Error()),
+			)
+		} else if decoded {
+			record.checkpointV2 = checkpoint
+			record.hasCheckpoint = true
+		}
+	}
+
+	return record, nil
+}
+
+func emptyMarkerState() marker.State {
+	return marker.State{
+		PolicyRevision: "",
+		LastReviewed:   "",
+		RunID:          "",
+		Status:         "",
+		Pending:        nil,
+		Completed:      nil,
+		ForcedBy:       "",
+		Unread:         nil,
+	}
+}
+
+func emptyCheckpointV2() marker.CheckpointV2 {
+	return marker.CheckpointV2{
+		PolicyKey:      "",
+		Plan:           nil,
+		PendingAreas:   nil,
+		CompletedAreas: nil,
+		AreaResults:    nil,
+		ProseCompleted: false,
+		ProseFindings:  nil,
+		PRFindings:     nil,
+	}
+}
+
+func cloneHumanCheckpoint(checkpoint marker.CheckpointV2) marker.CheckpointV2 {
+	var planCopy *domain.ReviewPlan
+	if checkpoint.Plan != nil {
+		areas := make([]domain.ReviewArea, len(checkpoint.Plan.Areas))
+		for index, area := range checkpoint.Plan.Areas {
+			areas[index] = domain.ReviewArea{
+				ID:             area.ID,
+				Title:          area.Title,
+				Priority:       area.Priority,
+				Files:          slices.Clone(area.Files),
+				FocusQuestions: slices.Clone(area.FocusQuestions),
+				Rationale:      area.Rationale,
+			}
+		}
+
+		planCopy = &domain.ReviewPlan{
+			Thesis:            checkpoint.Plan.Thesis,
+			CrossCuttingRisks: slices.Clone(checkpoint.Plan.CrossCuttingRisks),
+			Areas:             areas,
+		}
+	}
+
+	var resultsCopy map[string]domain.AreaResult
+	if checkpoint.AreaResults != nil {
+		resultsCopy = make(map[string]domain.AreaResult, len(checkpoint.AreaResults))
+		for areaID, result := range checkpoint.AreaResults {
+			resultsCopy[areaID] = domain.AreaResult{
+				AreaID:         result.AreaID,
+				Summary:        result.Summary,
+				Findings:       slices.Clone(result.Findings),
+				CrossAreaNotes: slices.Clone(result.CrossAreaNotes),
+				FilesInspected: slices.Clone(result.FilesInspected),
+			}
+		}
+	}
+
+	return marker.CheckpointV2{
+		PolicyKey:      checkpoint.PolicyKey,
+		Plan:           planCopy,
+		PendingAreas:   slices.Clone(checkpoint.PendingAreas),
+		CompletedAreas: slices.Clone(checkpoint.CompletedAreas),
+		AreaResults:    resultsCopy,
+		ProseCompleted: checkpoint.ProseCompleted,
+		ProseFindings:  slices.Clone(checkpoint.ProseFindings),
+		PRFindings:     slices.Clone(checkpoint.PRFindings),
+	}
 }
 
 // renderSummaryComment puts the state marker under the prose. Every write to
