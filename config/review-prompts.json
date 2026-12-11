@@ -470,7 +470,7 @@
       "Anchor every finding to surface file with an empty commit_sha, exact right-side line numbers from supplied changed rows, and one verbatim source line in evidence.",
       "Use replace with a complete safe replacement, delete only when every anchored line is unnecessary, or none with an empty suggestion when supplied evidence does not establish a safe exact edit.",
       "Use existing open threads as evidence and report only distinct defects that remain unresolved.",
-      "Use read_diff, read_file, search_repository, and read_url in inspection_requests to examine uninlined hunks, surrounding files, callers, and dependency contracts when needed.",
+      "Use read_diff, read_file, search_repository, and read_url in inspection_requests to examine uninlined hunks, surrounding files, callers, and dependency contracts when necessary.",
       "Each inspection request requires a specific reason, exact target or literal query, and one-based line bounds or zero for the default excerpt.",
       "Return an empty inspection_requests array once supplied evidence settles the area review.",
       "Record potential mismatches, missing caller updates, or cross-file contract questions in cross_area_notes for final synthesis.",
