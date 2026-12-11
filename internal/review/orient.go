@@ -117,7 +117,8 @@ func orientPullRequest(
 		remainingRequests := max(0, settings.MaxOrientRequests-usedToolCalls)
 		finalTurn := inspector == nil ||
 			inspectionTurns >= settings.MaxOrientTurns ||
-			remainingRequests == 0
+			remainingRequests == 0 ||
+			tracker.evidenceBytes >= settings.MaxAreaEvidenceBytes
 
 		prompt, err := buildOrientPrompt(
 			model,
@@ -243,8 +244,11 @@ func normalizeReviewPlan(
 			Rationale: "Stage 1 omitted these non-skipped delta files from all planned areas.",
 		},
 	)
-	areas = ensureActiveDeltaSourceArea(areas, manifestByPath, orderedPaths, usedIDs)
 	areas = enforceReviewAreaCaps(areas, resolved.MaxDeepAreas, resolved.MaxSkimAreas)
+	areas, promoted := ensureActiveDeltaSourceArea(areas, manifestByPath, orderedPaths, usedIDs)
+	if promoted {
+		areas = enforceReviewAreaCaps(areas, resolved.MaxDeepAreas, resolved.MaxSkimAreas)
+	}
 
 	normalized := domain.ReviewPlan{
 		Thesis:            thesis,
@@ -401,14 +405,14 @@ func ensureActiveDeltaSourceArea(
 	manifestByPath map[string]diff.ManifestFile,
 	orderedPaths []string,
 	usedIDs map[string]struct{},
-) []domain.ReviewArea {
+) ([]domain.ReviewArea, bool) {
 	if hasActiveNonSkippedDeltaFile(areas, manifestByPath) {
-		return areas
+		return areas, false
 	}
 
 	winningDir, promotedFiles := highestChurnDeltaDirectory(manifestByPath, orderedPaths)
 	if len(promotedFiles) == 0 {
-		return areas
+		return areas, false
 	}
 
 	removeSet := make(map[string]struct{}, len(promotedFiles))
@@ -429,7 +433,7 @@ func ensureActiveDeltaSourceArea(
 			"highest-churn directory was promoted to deep review.",
 	}
 
-	return append([]domain.ReviewArea{promoted}, remaining...)
+	return append([]domain.ReviewArea{promoted}, remaining...), true
 }
 
 func hasActiveNonSkippedDeltaFile(

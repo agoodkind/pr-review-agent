@@ -2,9 +2,12 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1629,5 +1632,376 @@ func TestReviewSmallPullRequestPullsNonDeltaDiff(t *testing.T) {
 	wantInspected := []string{"internal/app/contract.go", "internal/app/handler.go"}
 	if !slices.Equal(result.FilesInspected, wantInspected) {
 		t.Fatalf("FilesInspected = %v, want %v", result.FilesInspected, wantInspected)
+	}
+}
+
+func loadPolicyWithEvidenceBudget(t *testing.T, maxAreaEvidenceBytes int) reviewrules.Policy {
+	t.Helper()
+
+	rawService, err := os.ReadFile("../../config/review-service.json")
+	if err != nil {
+		t.Fatalf("read review-service.json: %v", err)
+	}
+
+	var decoded map[string]any
+	if err := json.Unmarshal(rawService, &decoded); err != nil {
+		t.Fatalf("unmarshal review-service.json: %v", err)
+	}
+
+	humanReview, ok := decoded["human_review"].(map[string]any)
+	if !ok {
+		t.Fatalf("human_review section missing in review-service.json")
+	}
+
+	humanReview["max_area_evidence_bytes"] = maxAreaEvidenceBytes
+
+	updated, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatalf("marshal updated review-service.json: %v", err)
+	}
+
+	servicePath := filepath.Join(t.TempDir(), "review-service.json")
+	if err := os.WriteFile(servicePath, updated, 0o600); err != nil {
+		t.Fatalf("write temporary review-service.json: %v", err)
+	}
+
+	policy, err := reviewrules.LoadPolicy(
+		"../../config/review-rules.json",
+		"../../config/review-prompts.json",
+		servicePath,
+		"../../config/templates",
+	)
+	if err != nil {
+		t.Fatalf("LoadPolicy failed: %v", err)
+	}
+
+	return policy
+}
+
+func TestNormalizeReviewPlanPromotesOmittedDeltaWhenNonDeltaAreasFillCap(t *testing.T) {
+	t.Parallel()
+
+	settings := reviewrules.HumanReviewSettings{
+		SmallPRMaxFiles:      12,
+		SmallPRMaxDiffBytes:  40000,
+		MaxDeepAreas:         2,
+		MaxSkimAreas:         1,
+		InlineAreaDiffBytes:  32000,
+		MaxDeepTurns:         6,
+		MaxSkimTurns:         2,
+		MaxAreaEvidenceBytes: 160000,
+		MaxOrientTurns:       2,
+		MaxOrientRequests:    6,
+		MaxSynthesisRequests: 4,
+	}
+
+	var manifest diff.Manifest
+	manifest.Files = []diff.ManifestFile{
+		makeManifestFile("pkg/old1/a.go", 20, 5, 500, false, false),
+		makeManifestFile("pkg/old2/b.go", 15, 5, 400, false, false),
+		makeManifestFile("go.sum", 50, 10, 1000, true, true),
+		makeManifestFile("pkg/delta/core.go", 40, 10, 1200, true, false),
+		makeManifestFile("pkg/small/util.go", 2, 1, 80, true, false),
+	}
+
+	plan := domain.ReviewPlan{
+		Thesis:            "Updates core delta package alongside older PR files.",
+		CrossCuttingRisks: nil,
+		Areas: []domain.ReviewArea{
+			{
+				ID:             "old-1",
+				Title:          "Old package 1",
+				Priority:       domain.AreaPriorityDeep,
+				Files:          []string{"pkg/old1/a.go"},
+				FocusQuestions: []string{"Verify prior contract."},
+				Rationale:      "Non-delta context.",
+			},
+			{
+				ID:             "old-2",
+				Title:          "Old package 2",
+				Priority:       domain.AreaPriorityDeep,
+				Files:          []string{"pkg/old2/b.go"},
+				FocusQuestions: []string{"Verify second prior contract."},
+				Rationale:      "Non-delta context.",
+			},
+			{
+				ID:             "auto-promoted",
+				Title:          "Explicit checksum check",
+				Priority:       domain.AreaPrioritySkim,
+				Files:          []string{"go.sum"},
+				FocusQuestions: []string{"Confirm dependency bump."},
+				Rationale:      "Auto-skipped file promoted by Stage 1.",
+			},
+		},
+	}
+
+	normalized, err := normalizeReviewPlan(plan, manifest, settings)
+	if err != nil {
+		t.Fatalf("normalizeReviewPlan failed: %v", err)
+	}
+
+	if len(normalized.Areas) == 0 || normalized.Areas[0].ID != fallbackDeepAreaID ||
+		normalized.Areas[0].Priority != domain.AreaPriorityDeep {
+		t.Fatalf("expected fallback-deep at index 0, got %+v", normalized.Areas)
+	}
+
+	if !slices.Equal(normalized.Areas[0].Files, []string{"pkg/delta/core.go"}) {
+		t.Fatalf("fallback-deep files = %v, want [pkg/delta/core.go]", normalized.Areas[0].Files)
+	}
+
+	deepCount, skimCount := 0, 0
+
+	for _, area := range normalized.Areas {
+		switch area.Priority {
+		case domain.AreaPriorityDeep:
+			deepCount++
+		case domain.AreaPrioritySkim:
+			skimCount++
+		case domain.AreaPrioritySkip:
+		}
+	}
+
+	if deepCount > settings.MaxDeepAreas || skimCount > settings.MaxSkimAreas {
+		t.Fatalf(
+			"active counts (deep=%d, skim=%d) exceed caps (%d, %d)",
+			deepCount,
+			skimCount,
+			settings.MaxDeepAreas,
+			settings.MaxSkimAreas,
+		)
+	}
+}
+
+func TestReviewSmallPullRequestTruncatedAndBudgetExhaustedReadDiff(t *testing.T) {
+	t.Parallel()
+
+	policy := loadPolicyWithEvidenceBudget(t, 260)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	base := fixture.commit(
+		t,
+		map[string]string{
+			"internal/app/delta.go":  "package app\n\nfunc Delta() int { return 1 }\n",
+			"internal/app/first.go":  "package app\n\nconst VisibleFlag = false\n",
+			"internal/app/second.go": "package app\n\nconst SecondLimit = 1\n",
+		},
+		"Base commit",
+		now,
+	)
+
+	firstUpdated := strings.Join(
+		[]string{
+			"package app",
+			"",
+			"const VisibleFlag = true",
+			"const PaddingLine01 = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+			"const PaddingLine02 = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"",
+			"const PaddingLine03 = \"cccccccccccccccccccccccccccccccccccccccc\"",
+			"const PaddingLine04 = \"dddddddddddddddddddddddddddddddddddddddd\"",
+			"const TruncatedTail = true",
+			"",
+		},
+		"\n",
+	)
+
+	lastReviewed := fixture.commit(
+		t,
+		map[string]string{
+			"internal/app/first.go":  firstUpdated,
+			"internal/app/second.go": "package app\n\nconst SecondLimit = 99\n",
+		},
+		"Earlier PR commit",
+		now.Add(time.Minute),
+	)
+
+	head := fixture.commit(
+		t,
+		map[string]string{
+			"internal/app/delta.go": "package app\n\nfunc Delta() int { return 2 }\n",
+		},
+		"Delta commit",
+		now.Add(2*time.Minute),
+	)
+
+	manifest, ref := buildTestManifest(
+		t,
+		fixture,
+		base,
+		head,
+		lastReviewed,
+		"Update delta with earlier PR context",
+		"Tests truncated read_diff evidence grounding.",
+		policy,
+	)
+
+	inspector, err := NewManifestInspector(fixture, ref, manifest, policy, 64*1024, 10)
+	if err != nil {
+		t.Fatalf("NewManifestInspector failed: %v", err)
+	}
+
+	technicalRule := policy.Catalog().TechnicalIDs()[0]
+
+	model := &fakeHumanReviewModel{
+		orientPrompts:  nil,
+		areaPrompts:    nil,
+		orientOverhead: 0,
+		areaOverhead:   0,
+		orientHandler:  nil,
+		areaHandler: func(call int, _ string) (AreaCompletion, error) {
+			if call == 1 {
+				return AreaCompletion{
+					Result: domain.AreaResult{
+						AreaID:         "",
+						Summary:        "",
+						Findings:       nil,
+						CrossAreaNotes: nil,
+						FilesInspected: nil,
+					},
+					InspectionRequests: []InspectionRequest{
+						{
+							Operation: InspectionReadDiff,
+							Target:    "internal/app/first.go",
+							Query:     "",
+							Ref:       "",
+							HunkIndex: 0,
+							StartLine: 0,
+							EndLine:   0,
+							Reason:    "Inspect first non-delta file diff.",
+						},
+						{
+							Operation: InspectionReadDiff,
+							Target:    "internal/app/second.go",
+							Query:     "",
+							Ref:       "",
+							HunkIndex: 0,
+							StartLine: 0,
+							EndLine:   0,
+							Reason:    "Inspect second non-delta file diff.",
+						},
+					},
+					Model: "test-area-model",
+				}, nil
+			}
+
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:  "small-pr",
+					Summary: "Delta returns 2 and VisibleFlag was enabled in first.go.",
+					Findings: []domain.Finding{
+						{
+							Surface:          domain.FindingFile,
+							CommitSHA:        "",
+							Path:             "internal/app/first.go",
+							StartLine:        3,
+							EndLine:          3,
+							Title:            "VisibleFlag enabled",
+							Body:             "`VisibleFlag` was enabled unconditionally.",
+							Evidence:         "const VisibleFlag = true",
+							Claim:            "VisibleFlag is enabled unconditionally.",
+							RuleID:           technicalRule,
+							Importance:       8,
+							Deduplication:    reviewrules.DeduplicateDefect,
+							CorrectionAction: domain.CorrectionNone,
+							Suggestion:       "",
+						},
+						{
+							Surface:          domain.FindingFile,
+							CommitSHA:        "",
+							Path:             "internal/app/first.go",
+							StartLine:        8,
+							EndLine:          8,
+							Title:            "Truncated tail should not ground",
+							Body:             "`TruncatedTail` was truncated before reaching the model.",
+							Evidence:         "const TruncatedTail = true",
+							Claim:            "TruncatedTail is true.",
+							RuleID:           technicalRule,
+							Importance:       8,
+							Deduplication:    reviewrules.DeduplicateDefect,
+							CorrectionAction: domain.CorrectionNone,
+							Suggestion:       "",
+						},
+						{
+							Surface:          domain.FindingFile,
+							CommitSHA:        "",
+							Path:             "internal/app/second.go",
+							StartLine:        3,
+							EndLine:          3,
+							Title:            "Unread second file should not ground",
+							Body:             "`SecondLimit` was never shown to the model.",
+							Evidence:         "const SecondLimit = 99",
+							Claim:            "SecondLimit is 99.",
+							RuleID:           technicalRule,
+							Importance:       8,
+							Deduplication:    reviewrules.DeduplicateDefect,
+							CorrectionAction: domain.CorrectionNone,
+							Suggestion:       "",
+						},
+					},
+					CrossAreaNotes: nil,
+					FilesInspected: nil,
+				},
+				InspectionRequests: nil,
+				Model:              "test-area-model",
+			}, nil
+		},
+	}
+
+	result, err := reviewSmallPullRequest(
+		t.Context(),
+		model,
+		inspector,
+		manifest,
+		"Open thread on Delta: keep return value non-negative.",
+		policy,
+		32*1024,
+		6,
+	)
+	if err != nil {
+		t.Fatalf("reviewSmallPullRequest failed: %v", err)
+	}
+
+	if len(result.Findings) != 1 || result.Findings[0].Title != "VisibleFlag enabled" {
+		t.Fatalf("Findings = %+v, want only finding grounded in stored prefix", result.Findings)
+	}
+
+	wantInspected := []string{"internal/app/delta.go", "internal/app/first.go"}
+	if !slices.Equal(result.FilesInspected, wantInspected) {
+		t.Fatalf("FilesInspected = %v, want %v", result.FilesInspected, wantInspected)
+	}
+
+	emptySummaryModel := &fakeHumanReviewModel{
+		orientPrompts:  nil,
+		areaPrompts:    nil,
+		orientOverhead: 0,
+		areaOverhead:   0,
+		orientHandler:  nil,
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:         "small-pr",
+					Summary:        "   ",
+					Findings:       nil,
+					CrossAreaNotes: nil,
+					FilesInspected: nil,
+				},
+				InspectionRequests: nil,
+				Model:              "test-area-model",
+			}, nil
+		},
+	}
+
+	_, emptyErr := reviewSmallPullRequest(
+		t.Context(),
+		emptySummaryModel,
+		inspector,
+		manifest,
+		"",
+		policy,
+		64*1024,
+		7,
+	)
+	if !errors.Is(emptyErr, errSmallPRSummaryRequired) {
+		t.Fatalf("empty summary error = %v, want %v", emptyErr, errSmallPRSummaryRequired)
 	}
 }

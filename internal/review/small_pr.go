@@ -41,10 +41,6 @@ type smallPRResult struct {
 	Requests       int
 }
 
-type inspectedDiffPathReporter interface {
-	InspectedDiffPaths() []string
-}
-
 type inspectionEvidenceEntry struct {
 	summary   string
 	text      string
@@ -163,7 +159,6 @@ func reviewSmallPullRequest(
 			return finalizeSmallPRResult(
 				ctx,
 				completion,
-				finalTurn,
 				fileIndex,
 				inlinedDiffs,
 				inlinedPaths,
@@ -189,7 +184,6 @@ func reviewSmallPullRequest(
 func finalizeSmallPRResult(
 	ctx context.Context,
 	completion AreaCompletion,
-	finalTurn bool,
 	fileIndex map[string]diff.FileContext,
 	inlinedDiffs string,
 	inlinedPaths []string,
@@ -199,8 +193,8 @@ func finalizeSmallPRResult(
 ) (smallPRResult, error) {
 	var empty smallPRResult
 
-	if finalTurn && len(completion.InspectionRequests) > 0 &&
-		strings.TrimSpace(completion.Result.Summary) == "" {
+	summary := strings.TrimSpace(completion.Result.Summary)
+	if summary == "" {
 		return empty, errSmallPRSummaryRequired
 	}
 
@@ -210,14 +204,14 @@ func finalizeSmallPRResult(
 	}
 
 	return smallPRResult{
-		Summary: strings.TrimSpace(completion.Result.Summary),
+		Summary: summary,
 		Findings: groundSmallPRFindings(
 			ctx,
 			completion.Result.Findings,
 			fileIndex,
 			shownDiffs,
 		),
-		FilesInspected: sortedInspectedPaths(inlinedPaths, tracker.diffPaths, tracker.inspector),
+		FilesInspected: sortedInspectedPaths(inlinedPaths, tracker.diffPaths),
 		Models:         models,
 		Requests:       requestCount,
 	}, nil
@@ -298,7 +292,7 @@ func buildManifestFileIndex(manifest diff.Manifest) map[string]diff.FileContext 
 
 		changedLines, changedHunks := file.ChangedRightLines, file.ChangedRightHunks
 		if len(changedLines) == 0 && !file.IsBinary && strings.TrimSpace(file.Patch) != "" {
-			changedLines, changedHunks = manifestFileDiffCoordinates(manifest, file.Path)
+			changedLines, changedHunks = manifestFileDiffCoordinates(file.Patch)
 		}
 
 		index[normalizedPath] = diff.FileContext{
@@ -319,23 +313,12 @@ func buildManifestFileIndex(manifest diff.Manifest) map[string]diff.FileContext 
 	return index
 }
 
-func manifestFileDiffCoordinates(
-	manifest diff.Manifest,
-	filePath string,
-) (map[int]struct{}, map[int]int) {
-	changedLines := make(map[int]struct{})
-	changedHunks := make(map[int]int)
+func manifestFileDiffCoordinates(patch string) (map[int]struct{}, map[int]int) {
+	changedLines, changedHunks, err := diff.ChangedRightLines(patch)
+	if err != nil {
+		slog.Warn("Parse manifest patch coordinates failed", "err", err)
 
-	for hunkIndex := 1; ; hunkIndex++ {
-		_, rows, err := diff.ReadFileDiff(manifest, filePath, hunkIndex, 0, 0)
-		if err != nil {
-			break
-		}
-
-		for _, row := range rows {
-			changedLines[row.RightLine] = struct{}{}
-			changedHunks[row.RightLine] = hunkIndex
-		}
+		return nil, nil
 	}
 
 	return changedLines, changedHunks
@@ -382,11 +365,7 @@ func groundSmallPRFindings(
 	return validated
 }
 
-func sortedInspectedPaths(
-	inlined []string,
-	extra map[string]struct{},
-	inspector Inspector,
-) []string {
+func sortedInspectedPaths(inlined []string, extra map[string]struct{}) []string {
 	unique := make(map[string]struct{}, len(inlined)+len(extra))
 	for _, filePath := range inlined {
 		addNormalizedPath(unique, filePath)
@@ -394,12 +373,6 @@ func sortedInspectedPaths(
 
 	for filePath := range extra {
 		addNormalizedPath(unique, filePath)
-	}
-
-	if reporter, ok := inspector.(inspectedDiffPathReporter); ok {
-		for _, filePath := range reporter.InspectedDiffPaths() {
-			addNormalizedPath(unique, filePath)
-		}
 	}
 
 	paths := make([]string, 0, len(unique))
@@ -490,26 +463,28 @@ func (tracker *inspectionTracker) runBatch(
 				err,
 			)
 			entryText = formatInspectionErrorNote(request, err)
-		} else if trackReadDiff && request.Operation == InspectionReadDiff {
+		}
+
+		storedText := tracker.appendEvidence(formatInspectionReceipt(request), entryText)
+		if err == nil && trackReadDiff && request.Operation == InspectionReadDiff &&
+			storedText != "" {
 			addNormalizedPath(tracker.diffPaths, request.Target)
 
 			if tracker.diffText.Len() > 0 {
 				tracker.diffText.WriteByte('\n')
 			}
 
-			tracker.diffText.WriteString(output)
+			tracker.diffText.WriteString(storedText)
 		}
-
-		tracker.appendEvidence(formatInspectionReceipt(request), entryText)
 	}
 
 	return executed, nil
 }
 
-func (tracker *inspectionTracker) appendEvidence(summary string, text string) {
+func (tracker *inspectionTracker) appendEvidence(summary string, text string) string {
 	remaining := tracker.maxEvidenceBytes - tracker.evidenceBytes
 	if remaining <= 0 {
-		return
+		return ""
 	}
 
 	if len(text) > remaining {
@@ -517,7 +492,7 @@ func (tracker *inspectionTracker) appendEvidence(summary string, text string) {
 	}
 
 	if text == "" {
-		return
+		return ""
 	}
 
 	tracker.evidence = append(
@@ -525,6 +500,8 @@ func (tracker *inspectionTracker) appendEvidence(summary string, text string) {
 		inspectionEvidenceEntry{summary: summary, text: text, compacted: false},
 	)
 	tracker.evidenceBytes += len(text)
+
+	return text
 }
 
 func formatInspectionReceipt(request InspectionRequest) string {
