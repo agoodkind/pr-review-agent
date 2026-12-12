@@ -74,7 +74,7 @@ function queryRequest(jwt, path = queryPath(ACCOUNT)) {
   if (jwt !== undefined) {
     headers[ACCESS_JWT_HEADER] = jwt;
   }
-  return new Request("https://pragent-logs.goodkind.io" + path, {
+  return new Request("https://logs.pr-agent.infra.goodkind.io" + path, {
     method: "POST",
     headers,
     body: JSON.stringify({

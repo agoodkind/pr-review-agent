@@ -23,7 +23,7 @@ An edited webhook or superseded metadata check does not establish a model reques
 
 ## Collect historical logs
 
-Without a token file, the command queries the [log proxy Worker](../deploy/cloudflare/logs/worker.js) at `https://pragent-logs.goodkind.io`. Cloudflare Access admits devices on the Cloudflare tunnel, and the Worker answers with its own read-only Observability token.
+Without a token file, the command queries the [log proxy Worker](../deploy/cloudflare/logs/worker.js) at `https://logs.pr-agent.infra.goodkind.io`. Cloudflare Access admits devices on the Cloudflare tunnel, and the Worker answers with its own read-only Observability token.
 
 To query Cloudflare directly instead, follow these steps.
 

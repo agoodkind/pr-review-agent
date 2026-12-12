@@ -253,7 +253,7 @@ type CredentialOptions struct {
 }
 
 // LogProxyURL answers telemetry queries for callers without a token file.
-const LogProxyURL = "https://pragent-logs.goodkind.io"
+const LogProxyURL = "https://logs.pr-agent.infra.goodkind.io"
 
 func logProxyCredentials(apiURL string) (*Credentials, error) {
 	baseURL := LogProxyURL
