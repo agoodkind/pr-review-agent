@@ -89,7 +89,8 @@ func (client *Client) Orient(
 
 	policy, err := review.OrientPolicy(client.reviewPolicy)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Orient policy rendering failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Orient policy rendering failed", "err", err)
 
 		return empty, fmt.Errorf("render orient policy: %w", err)
 	}
@@ -159,7 +160,8 @@ func (client *Client) ReviewArea(
 		client.ruleImportance,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Area policy rendering failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Area policy rendering failed", "err", err)
 
 		return empty, fmt.Errorf("render area policy: %w", err)
 	}
@@ -233,7 +235,8 @@ func (client *Client) AuditProse(
 		client.ruleImportance,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Prose audit policy rendering failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Prose audit policy rendering failed", "err", err)
 
 		return empty, fmt.Errorf("render prose audit policy: %w", err)
 	}
@@ -298,7 +301,8 @@ func (client *Client) Synthesize(
 
 	policy, err := review.SynthesisPolicy(client.reviewPolicy)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Synthesis policy rendering failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Synthesis policy rendering failed", "err", err)
 
 		return empty, fmt.Errorf("render synthesis policy: %w", err)
 	}
@@ -470,7 +474,8 @@ func decodeHumanInspectionRequests(
 
 	for index, request := range requests {
 		if err := request.Validate(); err != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Model returned an invalid inspection request",
 				"schema_name",
@@ -499,9 +504,11 @@ func decodeOrientResult(
 		return empty, nil, err
 	}
 
+	logger := gklog.L(ctx)
+
 	var envelope orientResponseEnvelope
 	if err := json.Unmarshal(content, &envelope); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Orient response decoding failed", "err", err)
+		logger.WarnContext(ctx, "Orient response decoding failed", "err", err)
 
 		return empty, nil, fmt.Errorf("decode orient response: %w", err)
 	}
@@ -516,20 +523,20 @@ func decodeOrientResult(
 
 	var plan domain.ReviewPlan
 	if err := json.Unmarshal(envelope.Plan, &plan); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Orient plan decoding failed", "err", err)
+		logger.WarnContext(ctx, "Orient plan decoding failed", "err", err)
 
 		return empty, nil, fmt.Errorf("decode orient plan: %w", err)
 	}
 
 	if len(requests) == 0 {
 		if err := validateExplicitOrientArrays(plan); err != nil {
-			gklog.L(ctx).WarnContext(ctx, "Orient plan missing explicit arrays", "err", err)
+			logger.WarnContext(ctx, "Orient plan missing explicit arrays", "err", err)
 
 			return empty, nil, err
 		}
 
 		if err := plan.Validate(); err != nil {
-			gklog.L(ctx).WarnContext(ctx, "Orient plan validation failed", "err", err)
+			logger.WarnContext(ctx, "Orient plan validation failed", "err", err)
 
 			return empty, nil, fmt.Errorf("validate orient plan: %w", err)
 		}
@@ -565,9 +572,11 @@ func decodeAreaResult(
 		return empty, nil, err
 	}
 
+	logger := gklog.L(ctx)
+
 	var envelope areaResponseEnvelope
 	if err := json.Unmarshal(content, &envelope); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Area response decoding failed", "err", err)
+		logger.WarnContext(ctx, "Area response decoding failed", "err", err)
 
 		return empty, nil, fmt.Errorf("decode area response: %w", err)
 	}
@@ -626,7 +635,7 @@ func decodeAreaResult(
 	}
 
 	if err := validationCopy.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Area result validation failed", "err", err)
+		logger.WarnContext(ctx, "Area result validation failed", "err", err)
 
 		return empty, nil, fmt.Errorf("validate area result: %w", err)
 	}
@@ -642,7 +651,8 @@ func decodeProseFindings(
 ) ([]domain.Finding, error) {
 	var envelope proseResponseEnvelope
 	if err := json.Unmarshal(content, &envelope); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Prose audit response decoding failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Prose audit response decoding failed", "err", err)
 
 		return nil, fmt.Errorf("decode prose audit response: %w", err)
 	}
@@ -681,9 +691,11 @@ func decodeSynthesisResult(
 		return empty, nil, err
 	}
 
+	logger := gklog.L(ctx)
+
 	var envelope synthesisResponseEnvelope
 	if err := json.Unmarshal(content, &envelope); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Synthesis response decoding failed", "err", err)
+		logger.WarnContext(ctx, "Synthesis response decoding failed", "err", err)
 
 		return empty, nil, fmt.Errorf("decode synthesis response: %w", err)
 	}
@@ -701,7 +713,7 @@ func decodeSynthesisResult(
 	}
 
 	if err := validationCopy.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Synthesis result validation failed", "err", err)
+		logger.WarnContext(ctx, "Synthesis result validation failed", "err", err)
 
 		return empty, nil, fmt.Errorf("validate synthesis result: %w", err)
 	}
@@ -811,10 +823,12 @@ func validateStageFindings(
 		return findings, nil
 	}
 
+	logger := gklog.L(ctx)
+
 	validated := make([]domain.Finding, len(findings))
 	for index, finding := range findings {
 		if !slices.Contains(allowedRules, finding.RuleID) {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Finding rule ID is not permitted in this stage",
 				"rule_id",
@@ -830,7 +844,7 @@ func validateStageFindings(
 
 		surface := finding.EffectiveSurface()
 		if !slices.Contains(allowedSurfaces, surface) {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Finding surface is not permitted in this stage",
 				"surface",
@@ -846,7 +860,7 @@ func validateStageFindings(
 
 		score, err := catalog.FindingImportance(finding.RuleID, finding.Importance, overrides)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Finding importance resolution failed",
 				"rule_id",
@@ -860,7 +874,7 @@ func validateStageFindings(
 
 		deduplication, err := catalog.FindingDeduplication(finding.RuleID)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Finding deduplication resolution failed",
 				"rule_id",
@@ -876,7 +890,7 @@ func validateStageFindings(
 		finding.Deduplication = deduplication
 
 		if err := finding.Validate(); err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Finding validation failed",
 				"rule_id",
@@ -917,14 +931,8 @@ func decodeJSONArray[T humanReviewArrayElement](
 
 	var values []T
 	if err := json.Unmarshal(raw, &values); err != nil {
-		gklog.L(ctx).WarnContext(
-			ctx,
-			"Model array field decoding failed",
-			"field",
-			fieldName,
-			"err",
-			err,
-		)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Model array field decoding failed", "field", fieldName, "err", err)
 
 		return nil, fmt.Errorf("decode %s: %w", fieldName, err)
 	}
