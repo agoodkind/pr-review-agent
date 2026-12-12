@@ -6168,6 +6168,7 @@ func TestServiceSerializesJobsForTheSamePullRequest(t *testing.T) {
 
 		secondJob := domain.ReviewJob{
 			DeliveryID: "delivery-2",
+			Forced:     true,
 			PullRequestRef: domain.PullRequestRef{
 				Repository:     job.Repository,
 				Number:         job.Number,
@@ -7839,10 +7840,14 @@ func assertRequestOrder(t *testing.T, got []string, want []string) {
 	}
 }
 
+var cachedServiceTestSigner = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func serviceTestPrivateKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedServiceTestSigner()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}

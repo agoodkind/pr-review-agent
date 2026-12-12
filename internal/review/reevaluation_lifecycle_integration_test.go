@@ -37,7 +37,11 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 		moveHead           bool
 		publicationFailure string
 	}{
-		{name: "model exceeds publication budget", modelDelay: 65 * time.Second, success: true},
+		{
+			name:       "model exceeds publication budget",
+			modelDelay: 200 * time.Millisecond,
+			success:    true,
+		},
 		{name: "current reassessment usage", success: true},
 		{name: "unchanged metadata avoids provider work", success: true, unchanged: true},
 		{name: "head moves during model work", success: true, moveHead: true},
@@ -53,6 +57,7 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 		t.Run(
 			scenario.name,
 			func(t *testing.T) {
+				t.Parallel()
 				var (
 					refreshing atomic.Bool
 					requests   atomic.Int32
@@ -265,6 +270,9 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 					policy,
 				)
 				fixture.service.SetFailureVerdictPolicy(config.DismissLatestFailureVerdict)
+				if scenario.modelDelay > 0 {
+					fixture.service.SetPublicationTimeoutForTest(150 * time.Millisecond)
+				}
 
 				job := fixture.job()
 				if err := fixture.run(t.Context(), job); err != nil {
