@@ -19,17 +19,11 @@ const (
 func planner() *reassessment.Coordinator {
 	return &reassessment.Coordinator{
 		Settings: config.Reassessment{
-			Enabled:              true,
-			InitialDelay:         "5m",
-			MaximumDelay:         "1h",
-			TTL:                  "0s",
-			TerminalRetention:    "168h",
-			ReconcileInterval:    "15m",
-			ConfirmationInterval: "1m",
-			StateConfirmations:   2,
-			ReadBudget:           3,
-			BatchSize:            10,
-			PageSize:             100,
+			Enabled:           true,
+			InitialDelay:      "5m",
+			MaximumDelay:      "1h",
+			TTL:               "0s",
+			TerminalRetention: "168h",
 		},
 	}
 }

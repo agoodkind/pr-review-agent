@@ -29,12 +29,6 @@ Automatic reassessment queues failed reviews, unread chunks, and failed discussi
 
 Reopening a pull request or marking a draft ready for review restarts queue evaluation for the current head and metadata. The new generation rejects delayed results from the earlier lifecycle. A current completed assessment can end evaluation without another model request.
 
-Periodic reconciliation retains a separate registry of known pull requests. Installation inventory discovers open pull requests through bounded pages. The registry remains available after terminal queue records expire. Live checkpoints and assessment outcomes determine whether a missing queue entry requires repair.
-
-GitHub transport errors, partial responses, and contradictory values defer evaluation. Repeated observations must confirm closure, draft status, merge status, or completion before the queue changes its terminal state. Completion requires matching private and GitHub assessment receipts for the current head and metadata. The private receipt persists before the service completes its GitHub check.
-
-Missing private completion evidence requires a new assessment after the configured read budget. The assessment uses a new dedicated check and writes a new private receipt. Valid chunk checkpoints prevent another full analysis of covered files. A missing or unusable checkpoint requires source analysis again.
-
 The queue waits for measured app quota availability. Other operational failures use exponential backoff. A successful check does not end retry when the assessment remains incomplete. A completed assessment ends retry even when an unresolved finding requires changes. The summary reports the scheduled retry time and reassessment identifier.
 
 The service measures complete serialized provider requests, including system instructions, response schemas, source rows, and supporting context. It reduces optional context and divides large hunks into complete fragments while preserving source coordinates. A provider response that stops at its output limit also triggers division. An indivisible source row or required relationship assessment that exceeds the configured limit remains an explicit gap.
@@ -96,10 +90,6 @@ Edit [runtime.json](../runtime.json) to set the models, publication threshold, r
 | `LOG_FORWARD_URL` | Service log destination |
 | `REASSESSMENT` | Enables persistent automatic retries and configures `queue_url`, `initial_delay`, `maximum_delay`, `maximum_attempts`, `ttl`, `terminal_retention`, and `retry_declined` |
 | `REASSESSMENT.metadata_settle_interval` | Set a positive duration with reassessment enabled to wait for title and description edits to stop. Omit the field or set `0s` to process those edits immediately. |
-| `REASSESSMENT.reconcile_interval` | Sets the interval between registry and installation inventory evaluations |
-| `REASSESSMENT.page_size`, `REASSESSMENT.batch_size` | Bound inventory pages and work per alarm |
-| `REASSESSMENT.state_confirmations`, `REASSESSMENT.confirmation_interval` | Require repeated matching GitHub observations before terminal decisions |
-| `REASSESSMENT.read_budget` | Bounds consistent completion disagreement before a new assessment rebuilds private evidence |
 
 The usage estimate uses configured paid list rates. It does not subtract free-tier usage or [complimentary data-sharing tokens](https://help.openai.com/en/articles/10306912-sharing-feedback-evaluation-and-fine-tuning-data-and-api-inputs-and-outputs-with-openai). The report marks an unpriced model as unknown. The token limit applies to the provider's requests from this service.
 

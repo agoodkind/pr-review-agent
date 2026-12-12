@@ -11,12 +11,6 @@ import (
 type Reassessment struct {
 	MetadataSettleDelay    time.Duration `json:"-"`
 	MetadataSettleInterval string        `json:"metadata_settle_interval"`
-	ReadBudget             int           `json:"read_budget"`
-	ReconcileInterval      string        `json:"reconcile_interval"`
-	PageSize               int           `json:"page_size"`
-	BatchSize              int           `json:"batch_size"`
-	StateConfirmations     int           `json:"state_confirmations"`
-	ConfirmationInterval   string        `json:"confirmation_interval"`
 	Enabled                bool          `json:"enabled"`
 	QueueURL               string        `json:"queue_url"`
 	InitialDelay           string        `json:"initial_delay"`
@@ -80,24 +74,6 @@ func loadReassessment(lookup LookupEnv) (Reassessment, error) {
 
 	if settings.MaximumAttempts < 0 {
 		return settings, errors.New("REASSESSMENT.maximum_attempts must be nonnegative")
-	}
-
-	for name, value := range map[string]string{
-		"reconcile_interval":    settings.ReconcileInterval,
-		"confirmation_interval": settings.ConfirmationInterval,
-	} {
-		duration, parseErr := time.ParseDuration(value)
-		if parseErr != nil || duration <= 0 {
-			return settings, fmt.Errorf("REASSESSMENT.%s must be positive", name)
-		}
-	}
-
-	if settings.PageSize < 1 || settings.PageSize > 100 || settings.BatchSize < 1 ||
-		settings.StateConfirmations < 1 ||
-		settings.ReadBudget < 1 {
-		return settings, errors.New(
-			"REASSESSMENT requires page_size from 1 through 100 and positive batch_size and state_confirmations",
-		)
 	}
 
 	return settings, nil

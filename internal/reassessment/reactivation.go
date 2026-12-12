@@ -41,7 +41,7 @@ func (coordinator *Coordinator) Reactivate(
 	var empty Record
 	if !coordinator.Settings.Enabled || !pullRequest.EligibilityKnown ||
 		!pullRequest.MetadataKnown ||
-		pullRequest.State != "open" ||
+		pullRequest.State != pullRequestOpen ||
 		pullRequest.Merged ||
 		pullRequest.Draft {
 		return empty, false
@@ -106,7 +106,7 @@ func (coordinator *Coordinator) Reevaluate(
 		return false, errors.New("reactivated pull request eligibility is unknown")
 	}
 
-	if pullRequest.State != "open" || pullRequest.Merged || pullRequest.Draft {
+	if pullRequest.State != pullRequestOpen || pullRequest.Merged || pullRequest.Draft {
 		return true, nil
 	}
 
@@ -114,7 +114,7 @@ func (coordinator *Coordinator) Reevaluate(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: key, ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: key, ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return false, err
