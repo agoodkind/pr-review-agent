@@ -43,7 +43,7 @@ func (source MetadataSource) Label() (string, error) {
 			"output.metadata-source-commit",
 			reflect.ValueOf(source.CommitSHA),
 		)
-	case domain.FindingFile:
+	case domain.FindingFile, domain.FindingPullRequest:
 		return "", nil
 	default:
 		return "", nil

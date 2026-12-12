@@ -3,6 +3,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -11,6 +12,16 @@ import (
 
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
+)
+
+var (
+	errInspectionRequestRange  = errors.New("inspection requires a reason and a valid line range")
+	errInspectionRefInvalid    = errors.New("inspection ref must be empty, head, or base")
+	errInspectionRefOperation  = errors.New("inspection ref applies only to read_file")
+	errInspectionHunkOperation = errors.New("inspection hunk_index applies only to read_diff")
+	errInspectionQueryRequired = errors.New("repository inspection requires a literal search query")
+	errInspectionURLRequired   = errors.New("URL inspection requires a public source URL")
+	errInspectionUnsupportedOp = errors.New("unsupported inspection operation")
 )
 
 // PolicyHeader renders the finding policy and loaded catalog.
@@ -110,7 +121,7 @@ func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 //	if err != nil {
 //		return err
 //	}
-//	fmt.Println(text)
+//	fmt.Println(len(text) > 0) // true
 func ReportPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "report.system")
 }
@@ -313,6 +324,8 @@ type InspectionRequest struct {
 	Operation InspectionOperation `json:"operation"`
 	Target    string              `json:"target"`
 	Query     string              `json:"query"`
+	Ref       string              `json:"ref,omitempty"`
+	HunkIndex int                 `json:"hunk_index,omitempty"`
 	StartLine int                 `json:"start_line"`
 	EndLine   int                 `json:"end_line"`
 	Reason    string              `json:"reason"`
@@ -322,7 +335,9 @@ type InspectionRequest struct {
 type InspectionOperation string
 
 const (
-	// InspectionReadFile reads source at the reviewed repository head.
+	// InspectionReadDiff reads unified diff hunks from the pull request manifest.
+	InspectionReadDiff InspectionOperation = "read_diff"
+	// InspectionReadFile reads source at the reviewed head or merge base.
 	InspectionReadFile InspectionOperation = "read_file"
 	// InspectionSearchRepository discovers and verifies repository references.
 	InspectionSearchRepository InspectionOperation = "search_repository"
@@ -333,7 +348,7 @@ const (
 // Validate rejects unsupported or malformed inspection requests.
 //
 // Each operation requires the corresponding path, query, or URL and a valid
-// reason and line range.
+// reason, reference selector, hunk index, and line range.
 //
 // For example:
 //
@@ -342,26 +357,39 @@ const (
 //	}
 func (request InspectionRequest) Validate() error {
 	if strings.TrimSpace(request.Reason) == "" || request.StartLine < 0 || request.EndLine < 0 ||
+		request.HunkIndex < 0 ||
 		(request.EndLine > 0 && request.EndLine < request.StartLine) {
-		return fmt.Errorf("inspection requires a reason and a valid line range")
+		return errInspectionRequestRange
+	}
+
+	if request.Ref != "" && request.Ref != "head" && request.Ref != "base" {
+		return errInspectionRefInvalid
+	}
+
+	if request.Ref != "" && request.Operation != InspectionReadFile {
+		return errInspectionRefOperation
+	}
+
+	if request.HunkIndex > 0 && request.Operation != InspectionReadDiff {
+		return errInspectionHunkOperation
 	}
 
 	switch request.Operation {
-	case InspectionReadFile:
+	case InspectionReadDiff, InspectionReadFile:
 		if err := inspectionPath(request.Target, false); err != nil {
 			return err
 		}
 	case InspectionSearchRepository:
 		if strings.TrimSpace(request.Query) == "" ||
 			strings.ContainsAny(request.Query, "\r\n\x00") {
-			return fmt.Errorf("repository inspection requires a literal search query")
+			return errInspectionQueryRequired
 		}
 	case InspectionReadURL:
 		if request.Target == "" || strings.ContainsAny(request.Target, "\r\n\x00") {
-			return fmt.Errorf("URL inspection requires a public source URL")
+			return errInspectionURLRequired
 		}
 	default:
-		return fmt.Errorf("unsupported inspection operation")
+		return errInspectionUnsupportedOp
 	}
 
 	return nil

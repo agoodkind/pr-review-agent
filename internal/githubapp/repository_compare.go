@@ -16,12 +16,48 @@ import (
 	"goodkind.io/pr-review-agent/internal/domain"
 )
 
+// FileStatusRemoved is the changed file status reported for deleted paths.
+const FileStatusRemoved = "removed"
+
 const (
 	repositoryPatchBaseLabel = "base"
 	repositoryPatchHeadLabel = "head"
 	repositoryBinaryPatch    = "Binary files base and head differ\n"
 	repositoryBinaryStatus   = "binary"
 )
+
+// CompareTrees computes local changes between base and head from Git cache.
+//
+// The comparison reads directly from the local go-git object store and does
+// not enforce the GitHub REST 300-file comparison cap.
+//
+// Example:
+//
+//	comparison, err := client.CompareTrees(
+//		ctx,
+//		installationID,
+//		repo,
+//		base,
+//		head,
+//	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = comparison.Files
+func (client *Client) CompareTrees(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	base domain.HeadSHA,
+	head domain.HeadSHA,
+) (Comparison, error) {
+	_, err := client.repositorySnapshotScope(ctx, installationID, repo)
+	if err != nil {
+		return Comparison{}, err
+	}
+
+	return client.compareRepositoryCommits(ctx, installationID, repo, base, head, "")
+}
 
 func (client *Client) compareRepositoryCommits(
 	ctx context.Context,
@@ -152,6 +188,21 @@ func (client *Client) repositoryMergeBase(
 	base plumbing.Hash,
 	head plumbing.Hash,
 ) (*object.Commit, error) {
+	bases, err := client.repositoryMergeBases(ctx, key, entry, base, head)
+	if err != nil {
+		return nil, err
+	}
+
+	return bases[0], nil
+}
+
+func (client *Client) repositoryMergeBases(
+	ctx context.Context,
+	key repositoryCacheKey,
+	entry *cachedRepository,
+	base plumbing.Hash,
+	head plumbing.Hash,
+) ([]*object.Commit, error) {
 	var err error
 
 	const (
@@ -235,10 +286,15 @@ func (client *Client) repositoryMergeBase(
 	}
 
 	if len(candidates) == 1 {
-		return client.fetchRepositoryCommit(ctx, key, entry, candidates[0])
+		commit, fetchErr := client.fetchRepositoryCommit(ctx, key, entry, candidates[0])
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+
+		return []*object.Commit{commit}, nil
 	}
 
-	return client.selectRepositoryMergeBase(ctx, key, entry, base, head)
+	return client.selectRepositoryMergeBases(ctx, key, entry, base, head)
 }
 
 func localChangedFile(change *object.Change) (ChangedFile, error) {
@@ -259,7 +315,7 @@ func localChangedFile(change *object.Change) (ChangedFile, error) {
 	case change.From.Name == "":
 		file.Status = "added"
 	case change.To.Name == "":
-		file.Status, file.Path = "removed", change.From.Name
+		file.Status, file.Path = FileStatusRemoved, change.From.Name
 	case change.From.Name != change.To.Name:
 		file.Status, file.PreviousPath = "renamed", change.From.Name
 	}

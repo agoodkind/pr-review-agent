@@ -4,6 +4,19 @@
     "enabled": true,
     "maximum_pairs": 40
   },
+  "human_review": {
+    "small_pr_max_files": 12,
+    "small_pr_max_diff_bytes": 40000,
+    "max_deep_areas": 8,
+    "max_skim_areas": 4,
+    "inline_area_diff_bytes": 32000,
+    "max_deep_turns": 6,
+    "max_skim_turns": 2,
+    "max_area_evidence_bytes": 160000,
+    "max_orient_turns": 2,
+    "max_orient_requests": 6,
+    "max_synthesis_requests": 4
+  },
   "file_classification": {
     "maximum_persisted_bytes": 120000,
     "maximum_evidence_bytes": 12000,
