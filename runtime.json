@@ -1,7 +1,7 @@
 {
   "CONTAINER_SLEEP_AFTER": "11m",
   "REASSESSMENT": {
-    "enabled": true,
+    "enabled": false,
     "metadata_settle_interval": "1m",
     "reconcile_interval": "15m",
     "page_size": 100,
