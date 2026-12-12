@@ -13,7 +13,7 @@ The service accepts `opened`, `reopened`, `ready_for_review`, `synchronize`, and
 
 Mention `@goodkind-io-pr-agent` in a new top-level pull request comment to request a full review. A review label also requests a full review. Top-level human replies on a pull request with open pull-request-level findings trigger `issue_comment` re-evaluation of those findings without running a full file review. Replies to the service's inline findings and changes to thread resolution refresh the verdict. The GitHub App requires `issue_comment`, `pull_request_review_comment`, `pull_request_review_thread`, and `pull_request` subscriptions.
 
-Reviews examine current pull request source and metadata. The service updates one summary comment with the purpose, changes, verdict, optional scope note, any pull-request-level findings, and collapsed review details. File findings appear inline. Title, description, and commit-message findings identify their source lines in the native rejection review. The reviewer includes an exact replacement or deletion when a safe correction is available. A verified metadata defect still requests changes when an exact correction is unavailable. The summary does not repeat metadata findings. Review details report models, duration, usage, estimated cost, coverage, and thread identifiers.
+Reviews examine current pull request source and metadata. The service updates one summary comment with the purpose, changes, verdict, optional scope note, any pull-request-level findings, and collapsed review details. File findings appear inline. Title, description, and commit-message findings identify their source lines in the native rejection review. The reviewer includes an exact replacement or deletion when a safe correction is available. A verified metadata defect still requests changes when an exact correction is unavailable. The summary does not repeat metadata findings. Review details report `head`, `result`, `retryable`, `retry_at`, `providers`, token usage, `service_tiers`, estimated costs, and `priced_requests`.
 
 The hidden state marker and v2 checkpoint record the last reviewed commit, the Stage 1 review plan, pending and completed Stage 2 areas, prose audit status, open pull-request-level findings, run identifier, status, and review context identity. Every summary update includes the marker. Resumed reviews reuse compatible completed Stage 2 areas and prose audit results without posting premature inline comments. A changed comparison, rule policy, or pull request context invalidates incompatible checkpointed work.
 
@@ -109,19 +109,21 @@ The renderer excludes findings with IDs that already appear in published inline 
 
 Edit the `human_review` object in `config/review-service.json` using the rule-change procedure below. The service validates every field at startup and requires positive limits.
 
-| Setting | Default | Behavior |
-| --- | --- | --- |
-| `human_review.small_pr_max_files` | `12` | Maximum changed non-auto-skipped files for the small pull request fast path |
-| `human_review.small_pr_max_diff_bytes` | `40000` | Maximum total diff bytes for the small pull request fast path |
-| `human_review.max_deep_areas` | `8` | Maximum `deep` priority areas that Stage 1 orientation keeps |
-| `human_review.max_skim_areas` | `4` | Maximum `skim` priority areas that Stage 1 orientation keeps |
-| `human_review.inline_area_diff_bytes` | `32000` | Diff byte budget that Stage 2 preloads into an area prompt before the model calls `read_diff` |
-| `human_review.max_deep_turns` | `6` | Maximum inspection and review turns for one `deep` priority Stage 2 area |
-| `human_review.max_skim_turns` | `2` | Maximum inspection and review turns for one `skim` priority Stage 2 area |
-| `human_review.max_area_evidence_bytes` | `160000` | Cumulative inspection evidence byte cap across turns for one Stage 2 area |
-| `human_review.max_orient_turns` | `2` | Maximum turns for Stage 1 orientation |
-| `human_review.max_orient_requests` | `6` | Maximum inspection requests per Stage 1 orientation turn |
-| `human_review.max_synthesis_requests` | `4` | Maximum verification inspection requests during Stage 3 synthesis |
+| Setting | Behavior |
+| --- | --- |
+| `human_review.small_pr_max_files` | Maximum changed non-auto-skipped files for the small pull request fast path |
+| `human_review.small_pr_max_diff_bytes` | Maximum total diff bytes for the small pull request fast path |
+| `human_review.max_deep_areas` | Maximum `deep` priority areas that Stage 1 orientation keeps |
+| `human_review.max_skim_areas` | Maximum `skim` priority areas that Stage 1 orientation keeps |
+| `human_review.inline_area_diff_bytes` | Diff byte budget that Stage 2 preloads into an area prompt before the model calls `read_diff` |
+| `human_review.max_deep_turns` | Maximum inspection and review turns for one `deep` priority Stage 2 area |
+| `human_review.max_skim_turns` | Maximum inspection and review turns for one `skim` priority Stage 2 area |
+| `human_review.max_area_evidence_bytes` | Cumulative inspection evidence byte cap across turns for one Stage 2 area |
+| `human_review.max_orient_turns` | Maximum turns for Stage 1 orientation |
+| `human_review.max_orient_requests` | Maximum inspection requests per Stage 1 orientation turn |
+| `human_review.max_synthesis_requests` | Maximum verification inspection requests during Stage 3 synthesis |
+| `limits.inspection_requests` | Maximum inspection requests per turn when a stage does not set a stricter request cap |
+| `limits.inspection_bytes` | Maximum bytes returned by one inspection request |
 
 ## Configure file review scope
 
@@ -139,7 +141,7 @@ Active `config/review-service.json` file scope settings:
 | `file_classification.review_overrides` | Prevents deterministic `auto_skip` flagging on matching paths so normal Stage 1 triage prioritizes them. |
 | `file_classification.uncertain_content_prefixes` | Marks encrypted or opaque file prefixes that `read_file` excludes from repository inspection excerpts. |
 
-Prompt-file instructions under `file_classification.instructions` and `file_classification.path_instructions` in `config/review-prompts.json` apply only to legacy metadata-only chunk prompts and do not run during the hybrid three-stage file pipeline. The configuration loader still validates legacy compatibility fields from earlier releases (`file_classification.maximum_evidence_bytes`, `maximum_preview_bytes`, `maximum_direct_review_bytes`, `maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, `file_assessments_display`, `relationship_review.enabled`, and `relationship_review.maximum_pairs`), while the hybrid pipeline does not execute contextual file classification preflight, persisted file assessment tables, or pairwise relationship gating.
+Prompt-file instructions under `file_classification.instructions` and `file_classification.path_instructions` in `config/review-prompts.json` apply only to legacy metadata-only chunk prompts and do not run during the hybrid three-stage file pipeline. The configuration loader still validates `file_classification.maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, and `file_assessments_display`, while the hybrid pipeline does not execute contextual file classification preflight or persisted file assessment tables.
 
 ## Configure provider order
 
@@ -153,7 +155,7 @@ Set `disabled` to keep a provider available in the configuration without sending
 
 Set `SERVICE_FAILURE_APPEARANCE` to choose whether each service failure class blocks the check. The available classes are `usage_exceeded`, `rate_limited`, `daily_budget`, `provider_unavailable`, `deadline`, `panic`, and `other`.
 
-Set a class to `fail` to preserve the existing blocking conclusion. An aborted run concludes with `failure`. A run with unread chunks concludes with `action_required`.
+Set a class to `fail` to preserve the existing blocking conclusion. An aborted run concludes with `failure`. A run with pending review areas concludes with `action_required`.
 
 Set a class to `pass` to conclude the check with `success`. Every failure class in the run must be set to `pass`. One passing class cannot hide a blocking class. An omitted class remains blocking.
 

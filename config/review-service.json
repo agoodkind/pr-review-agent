@@ -1,9 +1,5 @@
 {
   "metadata_findings_display": "expanded",
-  "relationship_review": {
-    "enabled": true,
-    "maximum_pairs": 40
-  },
   "human_review": {
     "small_pr_max_files": 12,
     "small_pr_max_diff_bytes": 40000,
@@ -19,9 +15,6 @@
   },
   "file_classification": {
     "maximum_persisted_bytes": 120000,
-    "maximum_evidence_bytes": 12000,
-    "maximum_preview_bytes": 4000,
-    "maximum_direct_review_bytes": 80000,
     "maximum_header_bytes": 1024,
     "header_patterns": [
       "(?i)\\A(?:#![^\\n]*\\n)?(?:[ \\t]*(?://|#|--|<!--)[^\\n]*\\n)*?[ \\t\\r\\n]*(?://|#|--|<!--)[ \\t]*(?:(?:This file (?:is|was)[ \\t]+)(?:automatically[ \\t]+)?)?(?:Code[ \\t]+)?Generated[^\\n]*do not edit",

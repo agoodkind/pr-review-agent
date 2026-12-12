@@ -64,9 +64,6 @@ type classificationSettings struct {
 	TrustedDetectors          []FileDetector `json:"trusted_detectors"`
 	PathExclusions            []FilePathRule `json:"path_exclusions"`
 	ReviewOverrides           []string       `json:"review_overrides"`
-	MaximumEvidenceBytes      int            `json:"maximum_evidence_bytes"`
-	MaximumPreviewBytes       int            `json:"maximum_preview_bytes"`
-	MaximumDirectReviewBytes  int            `json:"maximum_direct_review_bytes"`
 	UncertainContentPrefixes  []string       `json:"uncertain_content_prefixes"`
 	HeaderPatterns            []string       `json:"header_patterns"`
 	MaximumHeaderBytes        int            `json:"maximum_header_bytes"`
@@ -83,9 +80,6 @@ func (settings classificationSettings) policy(
 		TrustedDetectors:          settings.TrustedDetectors,
 		PathExclusions:            settings.PathExclusions,
 		ReviewOverrides:           settings.ReviewOverrides,
-		MaximumEvidenceBytes:      settings.MaximumEvidenceBytes,
-		MaximumPreviewBytes:       settings.MaximumPreviewBytes,
-		MaximumDirectReviewBytes:  settings.MaximumDirectReviewBytes,
 		UncertainContentPrefixes:  settings.UncertainContentPrefixes,
 		HeaderPatterns:            settings.HeaderPatterns,
 		MaximumHeaderBytes:        settings.MaximumHeaderBytes,
