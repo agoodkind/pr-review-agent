@@ -334,13 +334,13 @@ func TestMentionedPullRequestCommentRequestsFullReview(t *testing.T) {
 	}`,
 	)
 
-	event, supported, err := ParseMentionedIssueComment(
+	event, supported, err := ParsePullRequestIssueComment(
 		"delivery-mention",
 		body,
 		"review-agent[bot]",
 	)
 	if err != nil {
-		t.Fatalf("ParseMentionedIssueComment: %v", err)
+		t.Fatalf("ParsePullRequestIssueComment: %v", err)
 	}
 
 	if !supported || !event.Forced || event.Number != 7 || event.InstallationID != 42 {
@@ -390,13 +390,18 @@ func TestMentionedIssueCommentIgnoresOtherTextAndIssues(t *testing.T) {
 					t.Fatalf("Marshal: %v", err)
 				}
 
-				_, supported, err := ParseMentionedIssueComment(
+				event, supported, err := ParsePullRequestIssueComment(
 					"delivery-ignored",
 					body,
 					"review-agent[bot]",
 				)
-				if err != nil || supported {
-					t.Fatalf("supported = %v, err = %v, want ignored", supported, err)
+				if err != nil || (supported && event.Forced) {
+					t.Fatalf(
+						"supported = %v, forced = %v, err = %v, want non-forced or ignored",
+						supported,
+						event.Forced,
+						err,
+					)
 				}
 			},
 		)

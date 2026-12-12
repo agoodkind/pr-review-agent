@@ -633,25 +633,6 @@ type Analysis struct {
 	Models           []string
 }
 
-// DecisionFor selects the review decision from finding importance.
-//
-// A finding at or above the configured minimum requests changes. Otherwise
-// the function approves the review.
-//
-// For example:
-//
-//	decision := DecisionFor(findings, minimumImportance)
-//	fmt.Println(decision)
-func DecisionFor(findings []domain.Finding, minimumImportance int) domain.ReviewDecision {
-	for _, finding := range findings {
-		if finding.Importance >= minimumImportance {
-			return domain.ReviewDecisionRequestChanges
-		}
-	}
-
-	return domain.ReviewDecisionApprove
-}
-
 func sanitizeProse(value string) string {
 	if value == "" {
 		return ""

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/review"
 )
@@ -11,10 +12,10 @@ import (
 func TestPublicInspectionRejectsPrivateURLsAndDNSResults(t *testing.T) {
 	fixture := newInspectionGitFixture(t)
 
-	inspector, err := review.NewInspector(
+	inspector, err := review.NewManifestInspector(
 		fixture.source,
 		fixture.ref,
-		fixture.files,
+		diff.Manifest{},
 		policytest.Load(t),
 		2048,
 		6,

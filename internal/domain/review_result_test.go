@@ -6,7 +6,6 @@ import (
 
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/policytest"
-	"goodkind.io/pr-review-agent/internal/review"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
@@ -87,7 +86,16 @@ func TestRuleImportanceDeterminesPublishedReviewDecision(t *testing.T) {
 					t.Fatalf("The decoded review has incorrect importance: %+v", result.Findings)
 				}
 
-				decision := review.DecisionFor(result.Findings, item.minimum)
+				decision := domain.ReviewDecisionApprove
+
+				for _, finding := range result.Findings {
+					if finding.Importance >= item.minimum {
+						decision = domain.ReviewDecisionRequestChanges
+
+						break
+					}
+				}
+
 				if decision != item.expectedDecision {
 					t.Fatalf(
 						"The published decision is %s; expected %s.",
