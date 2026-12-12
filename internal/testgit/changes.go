@@ -1,7 +1,10 @@
 package testgit
 
 import (
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -87,10 +90,14 @@ func CommitReview(
 	corrections map[string]string,
 ) (string, string, string) {
 	t.Helper()
+	slog.Debug("Create temporary review commits", "generation", generation)
 
 	if generation > 0 {
-		Command(t, directory, "checkout", "--orphan", "fixture-update-"+strconv.Itoa(generation))
-		Command(t, directory, "rm", "-r", "-f", "--ignore-unmatch", ".")
+		headPath := filepath.Join(directory, ".git", "HEAD")
+		ref := "ref: refs/heads/fixture-update-" + strconv.Itoa(generation) + "\n"
+		if err := os.WriteFile(headPath, []byte(ref), 0o600); err != nil {
+			t.Fatalf("switch orphan HEAD: %v", err)
+		}
 	}
 
 	base := Commit(t, directory, "Create review base", before, nil)

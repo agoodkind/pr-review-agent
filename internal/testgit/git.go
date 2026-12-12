@@ -11,8 +11,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5/plumbing"
+	gitcache "github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 )
 
 // Command runs Git against a temporary fixture repository.
@@ -60,13 +69,47 @@ func Command(t *testing.T, directory string, arguments ...string) string {
 //	fmt.Println(directory)
 func New(t *testing.T) string {
 	t.Helper()
+	slog.Debug("Create temporary fixture Git repository")
+
 	directory := t.TempDir()
-	Command(t, directory, "init", "--initial-branch=main", "--quiet")
-	Command(t, directory, "config", "commit.gpgsign", "false")
-	Command(t, directory, "config", "core.hooksPath", "/dev/null")
+	gitDir := filepath.Join(directory, ".git")
+
+	store := filesystem.NewStorage(osfs.New(gitDir), gitcache.NewObjectLRUDefault())
+	if err := store.Init(); err != nil {
+		t.Fatalf("init git storage: %v", err)
+	}
+
+	headRef := plumbing.NewSymbolicReference(
+		plumbing.HEAD,
+		plumbing.ReferenceName("refs/heads/main"),
+	)
+	if err := store.SetReference(headRef); err != nil {
+		t.Fatalf("set HEAD: %v", err)
+	}
+
+	repoConfig := strings.Join(
+		[]string{
+			"[core]",
+			"\trepositoryformatversion = 0",
+			"\tfilemode = true",
+			"\tbare = false",
+			"\thooksPath = /dev/null",
+			"[commit]",
+			"\tgpgsign = false",
+			"[uploadpack]",
+			"\tallowAnySHA1InWant = true",
+			"",
+		},
+		"\n",
+	)
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(repoConfig), 0o600); err != nil {
+		t.Fatalf("write git config: %v", err)
+	}
 
 	return directory
 }
+
+var fixtureCommitTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // Commit saves the complete file and gitlink trees and returns the actual SHA.
 //
@@ -79,31 +122,210 @@ func New(t *testing.T) string {
 func Commit(t *testing.T, directory, subject string, files, gitlinks map[string]string) string {
 	t.Helper()
 	slog.Debug("Create temporary repository Git commit", "subject", subject)
-	Command(t, directory, "rm", "-r", "--ignore-unmatch", ".")
+
+	gitDir := filepath.Join(directory, ".git")
+	store := filesystem.NewStorage(osfs.New(gitDir), gitcache.NewObjectLRUDefault())
+
+	treeHash := storeFixtureTree(t, store, files, gitlinks)
+
+	headRef, err := store.Reference(plumbing.HEAD)
+	if err != nil {
+		t.Fatalf("read HEAD: %v", err)
+	}
+
+	targetRef := headRef.Target()
+	if headRef.Type() != plumbing.SymbolicReference {
+		targetRef = plumbing.ReferenceName("refs/heads/main")
+	}
+
+	var parents []plumbing.Hash
+	if existing, refErr := store.Reference(targetRef); refErr == nil && !existing.Hash().IsZero() {
+		parents = []plumbing.Hash{existing.Hash()}
+	}
+
+	sig := object.Signature{
+		Name:  "Fixture",
+		Email: "fixture@example.test",
+		When:  fixtureCommitTime,
+	}
+	commit := &object.Commit{
+		Author:       sig,
+		Committer:    sig,
+		Message:      subject + "\n",
+		TreeHash:     treeHash,
+		ParentHashes: parents,
+	}
+
+	encoded := store.NewEncodedObject()
+	if err := commit.Encode(encoded); err != nil {
+		t.Fatalf("encode commit: %v", err)
+	}
+
+	commitHash, err := store.SetEncodedObject(encoded)
+	if err != nil {
+		t.Fatalf("store commit: %v", err)
+	}
+
+	if err := store.SetReference(plumbing.NewHashReference(targetRef, commitHash)); err != nil {
+		t.Fatalf("update ref %s: %v", targetRef, err)
+	}
+
+	return commitHash.String()
+}
+
+type fixtureTreeNode struct {
+	blobs    map[string]string
+	gitlinks map[string]plumbing.Hash
+	dirs     map[string]*fixtureTreeNode
+}
+
+func newFixtureTreeNode() *fixtureTreeNode {
+	return &fixtureTreeNode{
+		blobs:    make(map[string]string),
+		gitlinks: make(map[string]plumbing.Hash),
+		dirs:     make(map[string]*fixtureTreeNode),
+	}
+}
+
+func insertFixtureParent(root *fixtureTreeNode, filePath string) (*fixtureTreeNode, string) {
+	parts := strings.Split(filePath, "/")
+	current := root
+
+	for _, segment := range parts[:len(parts)-1] {
+		child := current.dirs[segment]
+		if child == nil {
+			child = newFixtureTreeNode()
+			current.dirs[segment] = child
+		}
+
+		current = child
+	}
+
+	return current, parts[len(parts)-1]
+}
+
+func storeFixtureBlob(t *testing.T, store *filesystem.Storage, name, content string) plumbing.Hash {
+	t.Helper()
+
+	blobObj := store.NewEncodedObject()
+	blobObj.SetType(plumbing.BlobObject)
+	blobObj.SetSize(int64(len(content)))
+
+	writer, err := blobObj.Writer()
+	if err != nil {
+		t.Fatalf("open blob writer for %s: %v", name, err)
+	}
+
+	if _, err := writer.Write([]byte(content)); err != nil {
+		t.Fatalf("write blob %s: %v", name, err)
+	}
+
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close blob %s: %v", name, err)
+	}
+
+	blobHash, err := store.SetEncodedObject(blobObj)
+	if err != nil {
+		t.Fatalf("store blob %s: %v", name, err)
+	}
+
+	return blobHash
+}
+
+func writeFixtureTreeNode(
+	t *testing.T,
+	store *filesystem.Storage,
+	node *fixtureTreeNode,
+) plumbing.Hash {
+	t.Helper()
+
+	entries := make([]object.TreeEntry, 0, len(node.blobs)+len(node.gitlinks)+len(node.dirs))
+
+	for name, content := range node.blobs {
+		entries = append(
+			entries,
+			object.TreeEntry{
+				Name: name,
+				Mode: filemode.Regular,
+				Hash: storeFixtureBlob(t, store, name, content),
+			},
+		)
+	}
+
+	for name, hash := range node.gitlinks {
+		entries = append(
+			entries,
+			object.TreeEntry{
+				Name: name,
+				Mode: filemode.Submodule,
+				Hash: hash,
+			},
+		)
+	}
+
+	for name, child := range node.dirs {
+		entries = append(
+			entries,
+			object.TreeEntry{
+				Name: name,
+				Mode: filemode.Dir,
+				Hash: writeFixtureTreeNode(t, store, child),
+			},
+		)
+	}
+
+	slices.SortFunc(
+		entries,
+		func(left, right object.TreeEntry) int {
+			leftKey := left.Name
+			if left.Mode == filemode.Dir {
+				leftKey += "/"
+			}
+
+			rightKey := right.Name
+			if right.Mode == filemode.Dir {
+				rightKey += "/"
+			}
+
+			return strings.Compare(leftKey, rightKey)
+		},
+	)
+
+	tree := &object.Tree{Entries: entries}
+	encoded := store.NewEncodedObject()
+	if err := tree.Encode(encoded); err != nil {
+		t.Fatalf("encode tree: %v", err)
+	}
+
+	treeHash, err := store.SetEncodedObject(encoded)
+	if err != nil {
+		t.Fatalf("store tree: %v", err)
+	}
+
+	return treeHash
+}
+
+func storeFixtureTree(
+	t *testing.T,
+	store *filesystem.Storage,
+	files map[string]string,
+	gitlinks map[string]string,
+) plumbing.Hash {
+	t.Helper()
+
+	root := newFixtureTreeNode()
 
 	for name, content := range files {
-		path := filepath.Join(directory, filepath.FromSlash(name))
-
-		err := os.MkdirAll(filepath.Dir(path), 0o700)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		err = os.WriteFile(path, []byte(content), 0o600)
-		if err != nil {
-			t.Fatal(err)
-		}
+		parent, base := insertFixtureParent(root, name)
+		parent.blobs[base] = content
 	}
-
-	Command(t, directory, "add", "--all")
 
 	for name, hash := range gitlinks {
-		Command(t, directory, "update-index", "--add", "--cacheinfo", "160000,"+hash+","+name)
+		parent, base := insertFixtureParent(root, name)
+		parent.gitlinks[base] = plumbing.NewHash(hash)
 	}
 
-	Command(t, directory, "commit", "--quiet", "--allow-empty", "-m", subject)
-
-	return Command(t, directory, "rev-parse", "HEAD")
+	return writeFixtureTreeNode(t, store, root)
 }
 
 // Handler uses the installed Git server only inside test fixtures.
@@ -117,7 +339,12 @@ func Commit(t *testing.T, directory, subject string, files, gitlinks map[string]
 //	defer server.Close()
 func Handler(t *testing.T, directory string) http.Handler {
 	t.Helper()
-	Command(t, directory, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+	configPath := filepath.Join(directory, ".git", "config")
+	if data, err := os.ReadFile(configPath); err != nil ||
+		!strings.Contains(string(data), "allowAnySHA1InWant") {
+		Command(t, directory, "config", "uploadpack.allowAnySHA1InWant", "true")
+	}
 
 	gitBinary, err := exec.LookPath("git")
 	if err != nil {
