@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"errors"
 
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
@@ -53,54 +54,72 @@ func countRepositoryTree(
 	}
 
 	for _, entry := range tree.Entries {
-		contextError := ctx.Err()
-		if contextError != nil {
-			return empty, repositoryAccessError("count repository tree paths", contextError)
-		}
-
-		switch entry.Mode {
-		case filemode.Dir:
-			child, err := tree.Tree(entry.Name)
-			if err != nil {
-				return empty, repositoryAccessError("read bounded child tree", err)
-			}
-
-			childUsage, err := countRepositoryTree(ctx, child, depth+1, known)
-			if err != nil {
-				return empty, err
-			}
-
-			if childUsage.entries > maximumSnapshotEntries-usage.entries {
-				return empty, errRepositoryTreeEntries
-			}
-
-			if childUsage.bytes > maximumSnapshotExtractedBytes-usage.bytes {
-				return empty, errRepositoryTreeBytes
-			}
-
-			usage.entries += childUsage.entries
-			usage.bytes += childUsage.bytes
-			usage.height = max(usage.height, childUsage.height+1)
-		case filemode.Regular, filemode.Deprecated, filemode.Executable, filemode.Symlink:
-			size, err := tree.Size(entry.Name)
-			if err != nil {
-				return empty, repositoryAccessError("count repository blob bytes", err)
-			}
-
-			if size < 0 || size > maximumSnapshotExtractedBytes-usage.bytes {
-				return empty, errRepositoryTreeBytes
-			}
-
-			usage.bytes += size
-		case filemode.Submodule:
-		case filemode.Empty:
-			return empty, errRepositoryFileMode
-		default:
-			return empty, errRepositoryFileMode
+		if err := countRepositoryTreeEntry(ctx, tree, entry, depth, known, &usage); err != nil {
+			return empty, err
 		}
 	}
 
 	known[tree.Hash] = usage
 
 	return usage, nil
+}
+
+func countRepositoryTreeEntry(
+	ctx context.Context,
+	tree *object.Tree,
+	entry object.TreeEntry,
+	depth int,
+	known map[plumbing.Hash]repositoryTreeUsage,
+	usage *repositoryTreeUsage,
+) error {
+	if contextError := ctx.Err(); contextError != nil {
+		return repositoryAccessError("count repository tree paths", contextError)
+	}
+
+	switch entry.Mode {
+	case filemode.Dir:
+		child, err := tree.Tree(entry.Name)
+		if err != nil {
+			return repositoryAccessError("read bounded child tree", err)
+		}
+
+		childUsage, err := countRepositoryTree(ctx, child, depth+1, known)
+		if err != nil {
+			return err
+		}
+
+		if childUsage.entries > maximumSnapshotEntries-usage.entries {
+			return errRepositoryTreeEntries
+		}
+
+		if childUsage.bytes > maximumSnapshotExtractedBytes-usage.bytes {
+			return errRepositoryTreeBytes
+		}
+
+		usage.entries += childUsage.entries
+		usage.bytes += childUsage.bytes
+		usage.height = max(usage.height, childUsage.height+1)
+	case filemode.Regular, filemode.Deprecated, filemode.Executable, filemode.Symlink:
+		size, err := tree.Size(entry.Name)
+		if errors.Is(err, plumbing.ErrObjectNotFound) {
+			return nil
+		}
+
+		if err != nil {
+			return repositoryAccessError("count repository blob bytes", err)
+		}
+
+		if size < 0 || size > maximumSnapshotExtractedBytes-usage.bytes {
+			return errRepositoryTreeBytes
+		}
+
+		usage.bytes += size
+	case filemode.Submodule:
+	case filemode.Empty:
+		return errRepositoryFileMode
+	default:
+		return errRepositoryFileMode
+	}
+
+	return nil
 }

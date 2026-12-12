@@ -126,6 +126,19 @@ func (client *Client) compareRepositoryCommits(
 		return Comparison{}, err
 	}
 
+	rawOptions := *object.DefaultDiffTreeOptions
+	rawOptions.DetectRenames = false
+
+	rawChanges, err := object.DiffTreeWithOptions(ctx, baseTree, headTree, &rawOptions)
+	if err != nil {
+		return Comparison{}, repositoryAccessError("compareRepositoryCommits", err)
+	}
+
+	neededBlobs := collectChangedBlobHashes(rawChanges)
+	if err := client.fetchRepositoryBlobs(ctx, key, entry, neededBlobs); err != nil {
+		return Comparison{}, repositoryAccessError("compareRepositoryCommits", err)
+	}
+
 	changes, err := object.DiffTreeWithOptions(
 		ctx,
 		baseTree,
@@ -137,6 +150,24 @@ func (client *Client) compareRepositoryCommits(
 	}
 
 	return collectRepositoryChanges(ctx, domain.HeadSHA(mergeBase.Hash.String()), head, changes)
+}
+
+func collectChangedBlobHashes(changes object.Changes) []plumbing.Hash {
+	hashes := make([]plumbing.Hash, 0, len(changes))
+
+	for _, change := range changes {
+		for _, entry := range []object.ChangeEntry{change.From, change.To} {
+			mode := entry.TreeEntry.Mode
+			if mode == filemode.Regular || mode == filemode.Deprecated ||
+				mode == filemode.Executable || mode == filemode.Symlink {
+				if !entry.TreeEntry.Hash.IsZero() {
+					hashes = append(hashes, entry.TreeEntry.Hash)
+				}
+			}
+		}
+	}
+
+	return hashes
 }
 
 func collectRepositoryChanges(

@@ -176,7 +176,213 @@ func repositoryUploadRequest(
 		}
 	}
 
+	if advertised.Capabilities.Supports(capability.Filter) {
+		request.Filter = packp.FilterBlobNone()
+
+		err = request.Capabilities.Set(capability.Filter)
+		if err != nil {
+			return nil, repositoryAccessError("fetchRepositoryAncestry", err)
+		}
+	}
+
 	return request, nil
+}
+
+func (client *Client) fetchRepositoryBlobs(
+	ctx context.Context,
+	key repositoryCacheKey,
+	entry *cachedRepository,
+	hashes []plumbing.Hash,
+) error {
+	missing := missingRepositoryObjects(entry, hashes)
+	if len(missing) == 0 {
+		return nil
+	}
+
+	client.logger.DebugContext(
+		ctx,
+		"Fetch immutable repository Git blobs",
+		"blob_count",
+		len(missing),
+	)
+
+	token, err := client.installationToken(ctx, key.installationID)
+	if err != nil {
+		return repositoryAccessError("fetchRepositoryBlobs", err)
+	}
+
+	address := "https://github.com/" + key.repository.Owner + "/" + key.repository.Name + ".git"
+
+	endpoint, err := transport.NewEndpoint(address)
+	if err != nil {
+		return errRepositoryEndpoint
+	}
+
+	authentication := &githttp.BasicAuth{Username: "x-access-token", Password: token}
+
+	session, err := githttp.NewClient(client.httpClient).NewUploadPackSession(
+		endpoint,
+		authentication,
+	)
+	if err != nil {
+		return repositoryAccessError("open authenticated Git blob session", err)
+	}
+
+	defer func() { _ = session.Close() }()
+
+	advertised, err := session.AdvertisedReferencesContext(ctx)
+	if err != nil {
+		return repositoryAccessError("read Git references for blobs", err)
+	}
+
+	request, err := repositoryBlobUploadRequest(missing, advertised)
+	if err != nil {
+		return err
+	}
+
+	response, err := session.UploadPack(ctx, request)
+	if err != nil {
+		return repositoryAccessError("fetch immutable Git blobs", err)
+	}
+
+	defer func() { _ = response.Close() }()
+
+	return client.storeRepositoryBlobPack(ctx, key, entry, response, missing)
+}
+
+func missingRepositoryObjects(entry *cachedRepository, hashes []plumbing.Hash) []plumbing.Hash {
+	seen := make(map[plumbing.Hash]struct{}, len(hashes))
+	missing := make([]plumbing.Hash, 0, len(hashes))
+
+	for _, hash := range hashes {
+		if hash.IsZero() {
+			continue
+		}
+
+		if _, duplicate := seen[hash]; duplicate {
+			continue
+		}
+
+		seen[hash] = struct{}{}
+
+		if err := entry.repository.HasEncodedObject(hash); err != nil {
+			missing = append(missing, hash)
+		}
+	}
+
+	return missing
+}
+
+func repositoryBlobUploadRequest(
+	hashes []plumbing.Hash,
+	advertised *packp.AdvRefs,
+) (*packp.UploadPackRequest, error) {
+	request := packp.NewUploadPackRequest()
+	request.Wants = hashes
+
+	if advertised.Capabilities.Supports(capability.NoProgress) {
+		if err := request.Capabilities.Set(capability.NoProgress); err != nil {
+			return nil, repositoryAccessError("fetchRepositoryBlobs", err)
+		}
+	}
+
+	if advertised.Capabilities.Supports(capability.OFSDelta) {
+		if err := request.Capabilities.Set(capability.OFSDelta); err != nil {
+			return nil, repositoryAccessError("fetchRepositoryBlobs", err)
+		}
+	}
+
+	return request, nil
+}
+
+func (client *Client) storeRepositoryBlobPack(
+	ctx context.Context,
+	key repositoryCacheKey,
+	entry *cachedRepository,
+	response *packp.UploadPackResponse,
+	hashes []plumbing.Hash,
+) error {
+	client.logger.DebugContext(ctx, "Store fetched repository Git blobs", "blob_count", len(hashes))
+
+	staging, err := os.CreateTemp(client.repositories.directory, "incoming-blobs-*.pack")
+	if err != nil {
+		return repositoryAccessError("fetchRepositoryBlobs", err)
+	}
+
+	defer func() { _ = staging.Close(); _ = os.Remove(staging.Name()) }()
+
+	limited := &io.LimitedReader{R: response, N: maximumSnapshotCompressedBytes + 1}
+
+	_, err = io.Copy(staging, limited)
+	if err != nil {
+		return repositoryAccessError("receive Git blob pack", err)
+	}
+
+	if limited.N <= 0 {
+		return errRepositoryTransferLimit
+	}
+
+	_, err = staging.Seek(0, io.SeekStart)
+	if err != nil {
+		return repositoryAccessError("fetchRepositoryBlobs", err)
+	}
+
+	err = inspectRepositoryPack(ctx, staging)
+	if err != nil {
+		return repositoryAccessError("validate bounded Git blob pack", err)
+	}
+
+	_, err = staging.Seek(0, io.SeekStart)
+	if err != nil {
+		return repositoryAccessError("fetchRepositoryBlobs", err)
+	}
+
+	entry.failed = true
+
+	writeError := client.writeRepositoryBlobPackState(ctx, entry, hashes, staging)
+	if writeError != nil {
+		rollbackError := client.repositories.discard(key, entry)
+
+		return repositoryAccessError(
+			"roll back failed Git blob pack storage",
+			errors.Join(writeError, rollbackError),
+		)
+	}
+
+	entry.failed = false
+
+	return nil
+}
+
+func (client *Client) writeRepositoryBlobPackState(
+	ctx context.Context,
+	entry *cachedRepository,
+	hashes []plumbing.Hash,
+	staging *os.File,
+) error {
+	if err := ctx.Err(); err != nil {
+		return repositoryAccessError("cancel Git blob pack storage", err)
+	}
+
+	if err := packfile.UpdateObjectStorage(entry.repository, staging); err != nil {
+		return repositoryAccessError("store Git blob pack", err)
+	}
+
+	for _, hash := range hashes {
+		if err := entry.repository.HasEncodedObject(hash); err != nil {
+			return repositoryAccessError("Git server did not provide the exact requested blob", err)
+		}
+	}
+
+	if err := client.repositories.bound(entry); err != nil {
+		return repositoryAccessError("enforce Git cache size", err)
+	}
+
+	if err := ctx.Err(); err != nil {
+		return repositoryAccessError("cancel Git blob pack publication", err)
+	}
+
+	return nil
 }
 
 func (client *Client) storeRepositoryPack(
