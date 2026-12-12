@@ -1858,7 +1858,7 @@ func TestShutdownLeavesInterruptedReviewForReplay(t *testing.T) {
 
 	_ = queued.Body.Close()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 
 	if err := fixture.application.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
@@ -2669,6 +2669,7 @@ func newClydeServerState(options appFixtureOptions) *clydeServerState {
 		status:             options.clydeStatus,
 		reconcileStatus:    options.reconcileStatus,
 		blockUntilCanceled: options.clydeBlockUntilCanceled,
+		done:               make(chan struct{}),
 	}
 	if len(state.responses) == 0 && state.status == 0 {
 		state.responses = []string{approveReviewContent()}
@@ -2680,6 +2681,10 @@ func newClydeServerState(options appFixtureOptions) *clydeServerState {
 func (fixture *appFixture) close() {
 	if fixture.cancel != nil {
 		fixture.cancel()
+	}
+
+	if fixture.clydeState != nil {
+		fixture.clydeState.unblock()
 	}
 
 	if fixture.application != nil {
@@ -4182,6 +4187,16 @@ type clydeServerState struct {
 	requests           int32
 	reconcileRequests  int32
 	blockUntilCanceled bool
+	done               chan struct{}
+	closeOnce          sync.Once
+}
+
+func (state *clydeServerState) unblock() {
+	state.closeOnce.Do(func() {
+		if state.done != nil {
+			close(state.done)
+		}
+	})
 }
 
 func (state *clydeServerState) requestCount() int32 {
@@ -4210,7 +4225,11 @@ func (state *clydeServerState) handle(writer http.ResponseWriter, request *http.
 	}
 
 	if state.blockUntilCanceled {
-		<-request.Context().Done()
+		select {
+		case <-request.Context().Done():
+		case <-state.done:
+		}
+
 		return
 	}
 
@@ -4393,10 +4412,14 @@ func failForbiddenEndpoint(writer http.ResponseWriter, request *http.Request) bo
 	return false
 }
 
+var cachedTestSigner = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func testPrivateKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedTestSigner()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
