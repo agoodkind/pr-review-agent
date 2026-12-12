@@ -761,3 +761,63 @@ func TestProseAuditHandlesPatchEdgeCasesAndSkipsIncompleteBatches(t *testing.T) 
 		t.Fatalf("findings = %+v, want only docs/guide.md finding", findings)
 	}
 }
+
+func TestFilterCodePatchForProseIsolatesCommentsAndStringsWithExactLines(t *testing.T) {
+	t.Parallel()
+
+	patch := strings.Join(
+		[]string{
+			"@@ -1,4 +1,9 @@",
+			" package sample",
+			" ",
+			"+func helper(value int) int {",
+			"+	return value + 1",
+			"+}",
+			"+",
+			"+// Explain how the helper handles overflow values.",
+			"+func message() string {",
+			`+	return "Cannot save an empty account record."`,
+			"+}",
+			"@@ -20,2 +25,5 @@",
+			" func untouched() int {",
+			"+	total := 42",
+			"+	return total",
+			" }",
+		},
+		"\n",
+	)
+
+	filtered := filterCodePatchForProse(patch)
+	if strings.Contains(filtered, "value + 1") || strings.Contains(filtered, "total := 42") {
+		t.Fatalf("filtered patch kept non-prose code lines:\n%s", filtered)
+	}
+
+	if !strings.Contains(filtered, "// Explain how the helper handles overflow values.") {
+		t.Fatalf("filtered patch dropped added comment:\n%s", filtered)
+	}
+
+	if !strings.Contains(filtered, `return "Cannot save an empty account record."`) {
+		t.Fatalf("filtered patch dropped user-facing string literal:\n%s", filtered)
+	}
+
+	rows, err := diff.ChangedSourceRows(diff.Chunk{
+		Pieces: []diff.Piece{
+			{
+				Path:             "internal/sample/sample.go",
+				Patch:            filtered,
+				CoverageComplete: true,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ChangedSourceRows failed on filtered patch: %v", err)
+	}
+
+	if len(rows) != 2 {
+		t.Fatalf("len(rows) = %d, want 2: %+v", len(rows), rows)
+	}
+
+	if rows[0].RightLine != 7 || rows[1].RightLine != 9 {
+		t.Fatalf("rows right lines = [%d, %d], want [7, 9]", rows[0].RightLine, rows[1].RightLine)
+	}
+}

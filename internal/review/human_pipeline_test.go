@@ -1909,3 +1909,95 @@ func TestHumanPipelineRejectsConcurrentMetadataEditWithoutPriorFindings(t *testi
 		t.Fatal("test fixture failed to mutate metadata revision")
 	}
 }
+
+func TestHumanPipelineSmallPRSkipsSynthesisWhenUnresolvedThreadHasNoNewFindings(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 11, 22, 0, 0, 0, time.UTC)
+
+	base := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int {\n\treturn 1\n}\n",
+		},
+		"Base commit",
+		now,
+	)
+
+	head := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int {\n\treturn 2\n}\n",
+		},
+		"Update Alpha",
+		now.Add(time.Minute),
+	)
+
+	pullRequest := githubapp.PullRequest{
+		Number:        88,
+		Base:          base,
+		Head:          head,
+		Title:         "Update Alpha return value",
+		Body:          "Change Alpha to return 2.",
+		MetadataKnown: true,
+		CommitCount:   1,
+	}
+	gh := newHumanPipelineGitHub(fixture, pullRequest)
+	gh.threads = []githubapp.ReviewThread{
+		{
+			NodeID:   "thread-existing-1",
+			Resolved: false,
+			RootComment: domain.ReviewComment{
+				DatabaseID: 101,
+				Author:     "pr-review-bot[bot]",
+				Path:       "internal/core/a.go",
+				StartLine:  4,
+				EndLine:    4,
+				Body:       "Earlier finding on Alpha.",
+			},
+		},
+	}
+
+	model := &humanPipelineModel{
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:         smallPRAreaID,
+					Summary:        "No new defects found.",
+					Findings:       nil,
+					FilesInspected: []string{"internal/core/a.go"},
+				},
+				Model: "test-small-model",
+			}, nil
+		},
+		proseHandler: func(_ int, _ string) (ProseCompletion, error) {
+			return ProseCompletion{Findings: nil, Model: "test-prose-model"}, nil
+		},
+		synthesisHandler: func(_ int, _ string) (SynthesisCompletion, error) {
+			return SynthesisCompletion{}, errors.New(
+				"synthesis should not run without new findings",
+			)
+		},
+	}
+
+	service := newHumanPipelineTestService(gh, model, policy)
+
+	outcome, err := runAdmittedHumanJob(
+		t,
+		service,
+		makeHumanPipelineJob(head, "delivery-small-pr-no-synth"),
+	)
+	if err != nil {
+		t.Fatalf("RunWithOutcome failed: %v", err)
+	}
+
+	if outcome.Disposition != domain.AssessmentCompleted {
+		t.Fatalf("outcome disposition = %q, want completed", outcome.Disposition)
+	}
+
+	if len(model.synthesisPrompts) != 0 {
+		t.Fatalf("synthesisPrompts = %d, want 0", len(model.synthesisPrompts))
+	}
+}

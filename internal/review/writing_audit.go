@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -362,12 +363,19 @@ func proseReviewInput(
 			changedLines, changedHunks = manifestFileDiffCoordinates(ctx, file.Patch)
 		}
 
+		patch := file.Patch
+		if !isProseDocumentPath(normalizedPath) && strings.TrimSpace(patch) != "" {
+			if filtered := filterCodePatchForProse(patch); filtered != "" {
+				patch = filtered
+			}
+		}
+
 		files = append(
 			files,
 			diff.FileContext{
 				Path:              normalizedPath,
 				Status:            file.Status,
-				Patch:             file.Patch,
+				Patch:             patch,
 				CurrentContent:    "",
 				Oversized:         nil,
 				OversizedPreview:  "",
@@ -543,6 +551,156 @@ func patchHasAddedProse(patch string) bool {
 	}
 
 	return false
+}
+
+type prosePatchFilter struct {
+	hunks          []string
+	inHunk         bool
+	oldLine        int
+	newLine        int
+	inBlockComment bool
+	inBacktick     bool
+	groupOldStart  int
+	groupNewStart  int
+	groupLines     []string
+}
+
+func (filter *prosePatchFilter) flush() {
+	if len(filter.groupLines) == 0 {
+		return
+	}
+
+	header := fmt.Sprintf(
+		"@@ -%d,0 +%d,%d @@",
+		filter.groupOldStart,
+		filter.groupNewStart,
+		len(filter.groupLines),
+	)
+	filter.hunks = append(filter.hunks, header+"\n"+strings.Join(filter.groupLines, "\n"))
+	filter.groupLines = nil
+}
+
+func (filter *prosePatchFilter) processLine(line string) bool {
+	if strings.HasPrefix(line, "@@") {
+		filter.flush()
+
+		parsedOld, parsedNew, ok := parseSimpleHunkStarts(line)
+		if !ok {
+			return false
+		}
+
+		filter.inHunk = true
+		filter.oldLine = parsedOld
+		filter.newLine = parsedNew
+		filter.inBlockComment = false
+		filter.inBacktick = false
+
+		return true
+	}
+
+	if !filter.inHunk {
+		return true
+	}
+
+	switch {
+	case strings.HasPrefix(line, "-"):
+		filter.flush()
+		filter.oldLine++
+	case strings.HasPrefix(line, " "):
+		filter.flush()
+		filter.inBlockComment, filter.inBacktick = advanceMultilineState(
+			line[1:],
+			filter.inBlockComment,
+			filter.inBacktick,
+		)
+		filter.oldLine++
+		filter.newLine++
+	case strings.HasPrefix(line, "+"):
+		filter.processAdded(line)
+	default:
+		filter.flush()
+	}
+
+	return true
+}
+
+func (filter *prosePatchFilter) processAdded(line string) {
+	added := line[1:]
+	isProse := addedLineHasProse(added, filter.inBlockComment, filter.inBacktick)
+	filter.inBlockComment, filter.inBacktick = advanceMultilineState(
+		added,
+		filter.inBlockComment,
+		filter.inBacktick,
+	)
+
+	if isProse {
+		if len(filter.groupLines) == 0 {
+			filter.groupOldStart = filter.oldLine
+			filter.groupNewStart = filter.newLine
+		}
+
+		filter.groupLines = append(filter.groupLines, line)
+	} else {
+		filter.flush()
+	}
+
+	filter.newLine++
+}
+
+func filterCodePatchForProse(patch string) string {
+	if strings.TrimSpace(patch) == "" {
+		return ""
+	}
+
+	filter := prosePatchFilter{
+		hunks:          nil,
+		inHunk:         false,
+		oldLine:        0,
+		newLine:        0,
+		inBlockComment: false,
+		inBacktick:     false,
+		groupOldStart:  0,
+		groupNewStart:  0,
+		groupLines:     nil,
+	}
+
+	for line := range strings.SplitSeq(patch, "\n") {
+		if !filter.processLine(line) {
+			return ""
+		}
+	}
+
+	filter.flush()
+
+	return strings.Join(filter.hunks, "\n")
+}
+
+func parseSimpleHunkStarts(header string) (int, int, bool) {
+	afterPrefix, hasPrefix := strings.CutPrefix(header, "@@ -")
+	if !hasPrefix {
+		return 0, 0, false
+	}
+
+	coords, _, hasSuffix := strings.Cut(afterPrefix, " @@")
+	if !hasSuffix {
+		return 0, 0, false
+	}
+
+	oldPart, newPart, hasSplit := strings.Cut(coords, " +")
+	if !hasSplit {
+		return 0, 0, false
+	}
+
+	oldStartText, _, _ := strings.Cut(oldPart, ",")
+	newStartText, _, _ := strings.Cut(newPart, ",")
+
+	oldStart, oldErr := strconv.Atoi(oldStartText)
+	newStart, newErr := strconv.Atoi(newStartText)
+	if oldErr != nil || newErr != nil {
+		return 0, 0, false
+	}
+
+	return oldStart, newStart, true
 }
 
 func isPatchHeaderOrDeletion(line string) bool {
