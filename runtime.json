@@ -64,16 +64,15 @@
     {
       "id": "clyde",
       "base_url": "https://clyde-suburban.goodkind.io/v1",
-      "model": "gpt-6-luna",
-      "reasoning_effort": "low",
+      "model": "gpt-6.3-astra",
+      "reasoning_effort": "high",
       "api_key_binding": "OPENAI_KEY",
       "omit_max_output_tokens": true,
-      "omit_text_format": true,
       "cf_access_client_id_binding": "CF_ACCESS_CLIENT_ID",
       "cf_access_client_secret_binding": "CF_ACCESS_CLIENT_SECRET"
     }
   ],
-  "PROVIDER_PRIORITY": ["gemini_4_hydrogen", "openai_goodkind_io", "openai_goodkindalex", "gemini_38", "gemini", "openrouter", "clyde"],
+  "PROVIDER_PRIORITY": ["clyde", "gemini_4_hydrogen", "openai_goodkind_io", "openai_goodkindalex", "gemini_38", "gemini", "openrouter"],
   "PROVIDER_FAILURE_POLICY": "any_failure",
   "SERVICE_FAILURE_APPEARANCE": {
     "daily_budget": "pass",
@@ -105,7 +104,7 @@
   "REVIEW_MAX_PROMPT_BYTES": "262144",
   "REVIEW_MAX_CHUNKS": "60",
   "REVIEW_MAX_FILES": "100",
-  "REVIEW_MIN_IMPORTANCE": "8",
+  "REVIEW_MIN_IMPORTANCE": "10",
   "REVIEW_RULES_FILE": "config/review-rules.json",
   "REVIEW_PROMPTS_FILE": "config/review-prompts.json",
   "REVIEW_SERVICE_FILE": "config/review-service.json",
