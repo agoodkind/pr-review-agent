@@ -3,7 +3,7 @@
   "REASSESSMENT": {
     "enabled": false,
     "metadata_settle_interval": "1m",
-    "queue_url": "https://agoodkind-nano-pr-reviewer.alex-ee7.workers.dev/internal/v1/reassessments",
+    "queue_url": "https://goodkind-io-pr-review-agent.alex-ee7.workers.dev/internal/v1/reassessments",
     "initial_delay": "5m",
     "maximum_delay": "1h",
     "maximum_attempts": 0,
@@ -79,7 +79,7 @@
     "usage_exceeded": "pass"
   },
   "SERVICE_FAILURE_VERDICT_POLICY": "dismiss_latest_block",
-  "PROVIDER_BUDGET_URL": "https://agoodkind-nano-pr-reviewer.alex-ee7.workers.dev/internal/v1/provider_budget",
+  "PROVIDER_BUDGET_URL": "https://goodkind-io-pr-review-agent.alex-ee7.workers.dev/internal/v1/provider_budget",
   "PROVIDER_USAGE_MAX_BYTES": "65536",
   "PROVIDER_USAGE_PAGE_BYTES": "131072",
   "PROVIDER_USAGE_QUERY_TIMEOUT": "15s",
@@ -96,7 +96,7 @@
   },
   "GITHUB_APP_ID": "4571682",
   "GITHUB_BOT_LOGIN": "goodkind-io-pr-agent[bot]",
-  "LOG_FORWARD_URL": "https://agoodkind-nano-pr-reviewer.alex-ee7.workers.dev/internal/v1/service_logs",
+  "LOG_FORWARD_URL": "https://goodkind-io-pr-review-agent.alex-ee7.workers.dev/internal/v1/service_logs",
   "PORT": "3000",
   "REVIEW_APPROVE_EACH_COMMIT": false,
   "REVIEW_CHUNK_TIMEOUT": "5m",

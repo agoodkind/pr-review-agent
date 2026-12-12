@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "agoodkind-nano-pr-reviewer",
+  "name": "goodkind-io-pr-review-agent",
   "account_id": "ee7d7ca7d611ef8c2a07885e8362de0c",
   "main": "worker/index.js",
   "compatibility_date": "2026-08-12",

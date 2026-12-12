@@ -25,7 +25,7 @@ const (
 	cloudflarePath    = "deploy/cloudflare"
 	checkName         = "PR-Agent Review"
 	checkApp          = "goodkind-io-pr-agent"
-	workerName        = "agoodkind-nano-pr-reviewer"
+	workerName        = "goodkind-io-pr-review-agent"
 	pollInterval      = 3 * time.Second
 	checkStartTimeout = 3 * time.Minute
 	recoveryTimeout   = 15 * time.Minute

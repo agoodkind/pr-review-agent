@@ -1,6 +1,6 @@
 # staticcheck-extra: generated_at=2026-11-10T07:57:10Z
 cmd/pr-review-agent/main.go:35:1: commandentry: delegate implementation to an importable package [id=cc97d4a5a9dff8c31974b176a263ee96:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z
-cmd/pragent-live-recovery/main.go:23:1: commandentry: delegate implementation to an importable package [id=0347d5f5ad4df7d79eea802d548e8b47:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z
+cmd/pragent-live-recovery/main.go:23:1: commandentry: delegate implementation to an importable package [id=a28a0c3e1286f21038eac0c9652d281a:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z
 cmd/pragent-live-recovery/main.go:270:1: commandentry: delegate implementation to an importable package [id=bd56315d81b806925a84b961d1740932:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z
 cmd/pragent-live-recovery/main.go:325:1: commandentry: delegate implementation to an importable package [id=66442093ade1a7fbf14951bc3665d074:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z
 cmd/pragent-live-recovery/main.go:337:1: commandentry: delegate implementation to an importable package [id=407fbc8df436323982cbf44d493eb13f:1]	# staticcheck-extra:first_added=2026-11-09T07:36:46Z last_seen=2026-11-10T07:57:10Z

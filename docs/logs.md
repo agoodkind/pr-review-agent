@@ -106,7 +106,7 @@ Provider API balances and subscription allowances are separate from the app's co
 2. Run the live tail from the [Cloudflare deployment directory](../deploy/cloudflare):
 
    ```bash
-   npx wrangler tail agoodkind-nano-pr-reviewer --format json
+   npx wrangler tail goodkind-io-pr-review-agent --format json
    ```
 
 Live tail starts with new events. Use historical collection for earlier runs.

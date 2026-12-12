@@ -81,7 +81,7 @@ Every check below is easier with the log open in another terminal:
 
 ```bash
 cd deploy/cloudflare
-npx wrangler tail agoodkind-nano-pr-reviewer --format json
+npx wrangler tail goodkind-io-pr-review-agent --format json
 ```
 
 The run identifier on the check and in the top level comment is the same string
