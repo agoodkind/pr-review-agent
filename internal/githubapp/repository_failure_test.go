@@ -164,13 +164,7 @@ func TestGitMalformedMappingStillFails(t *testing.T) {
 	gitCommand(t, fixture.directory, "commit", "-m", "Create an invalid submodule mapping fixture")
 	head := domain.HeadSHA(gitCommand(t, fixture.directory, "rev-parse", "HEAD"))
 
-	_, err := fixture.client.GetFileContent(
-		t.Context(),
-		77,
-		fixture.repo,
-		gitFixtureSourcePath,
-		head,
-	)
+	_, err := fixture.client.GetFileContent(t.Context(), 77, fixture.repo, "lib/module", head)
 	if err == nil {
 		t.Fatal("An existing malformed mapping did not fail source acquisition")
 	}

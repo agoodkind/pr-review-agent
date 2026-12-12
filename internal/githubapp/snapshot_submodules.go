@@ -3,7 +3,6 @@ package githubapp
 import (
 	"bytes"
 	"errors"
-	"io/fs"
 	"strings"
 
 	gitconfig "github.com/go-git/go-git/v5/plumbing/format/config"
@@ -11,46 +10,26 @@ import (
 
 var errSubmoduleRepositoryMetadata = errors.New("invalid submodule repository metadata")
 
-func loadSnapshotGitlinks(snapshot *repositorySnapshot) error {
-	if len(snapshot.gitlinks) == 0 {
-		return nil
-	}
-
-	data, err := snapshot.root.ReadFile(".gitmodules")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-
-	if err != nil {
-		return repositoryAccessError("read submodule metadata", err)
-	}
-
+func parseSubmoduleURL(gitmodules []byte, filePath string) (string, error) {
 	modules := gitconfig.New()
 
-	err = gitconfig.NewDecoder(bytes.NewReader(data)).Decode(modules)
+	err := gitconfig.NewDecoder(bytes.NewReader(gitmodules)).Decode(modules)
 	if err != nil {
-		return repositoryAccessError("decode submodule metadata", err)
+		return "", repositoryAccessError("decode submodule metadata", err)
 	}
-
-	urls := make(map[string]string)
 
 	for _, module := range modules.Section("submodule").Subsections {
-		urls[module.Option("path")] = module.Option("url")
-	}
-
-	for name, pointer := range snapshot.gitlinks {
-		address, mapped := urls[name]
-		if !mapped {
+		if module.Option("path") != filePath {
 			continue
 		}
 
+		address := module.Option("url")
 		if strings.TrimSpace(address) == "" || strings.ContainsAny(address, "\r\n\x00") {
-			return errSubmoduleRepositoryMetadata
+			return "", errSubmoduleRepositoryMetadata
 		}
 
-		pointer.Metadata = "Submodule repository: " + address
-		snapshot.gitlinks[name] = pointer
+		return "Submodule repository: " + address, nil
 	}
 
-	return nil
+	return "", nil
 }
