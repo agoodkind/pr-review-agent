@@ -126,6 +126,132 @@ func ReportPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "report.system")
 }
 
+// OrientPolicy renders Stage 1 pull request orientation instructions.
+//
+// The renderer populates the output writing policy, untrusted input policy,
+// and configured orientation request limit before evaluating orient.system.
+//
+// Example:
+//
+//	text, err := OrientPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func OrientPolicy(policy reviewrules.Policy) (string, error) {
+	return humanOutputPolicy(policy, "orient.system", policy.HumanReview().MaxOrientRequests)
+}
+
+// AreaPolicy renders Stage 2 technical area review instructions.
+//
+// The renderer loads only technical catalog rules and omits prose rules before
+// evaluating area.system.
+//
+// Example:
+//
+//	text, err := AreaPolicy(policy, 7, nil)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func AreaPolicy(
+	policy reviewrules.Policy,
+	minimumImportance int,
+	importance reviewrules.Importance,
+) (string, error) {
+	rules, err := policy.Catalog().TechnicalPrompt(importance)
+	if err != nil {
+		slog.Warn("Technical review catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render technical review catalog: %w", err)
+	}
+
+	return stageRulePolicy(policy, "area.system", minimumImportance, rules)
+}
+
+// ProseAuditPolicy renders Stage 2 dedicated prose audit instructions.
+//
+// The renderer loads only prose catalog rules and omits technical rules before
+// evaluating prose.system.
+//
+// Example:
+//
+//	text, err := ProseAuditPolicy(policy, 7, nil)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func ProseAuditPolicy(
+	policy reviewrules.Policy,
+	minimumImportance int,
+	importance reviewrules.Importance,
+) (string, error) {
+	rules, err := policy.Catalog().ProsePrompt(importance)
+	if err != nil {
+		slog.Warn("Prose review catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render prose review catalog: %w", err)
+	}
+
+	return stageRulePolicy(policy, "prose.system", minimumImportance, rules)
+}
+
+// SynthesisPolicy renders Stage 3 holistic review synthesis instructions.
+//
+// The renderer populates the output writing policy, untrusted input policy,
+// and configured synthesis verification request limit before evaluating
+// synthesis.system.
+//
+// Example:
+//
+//	text, err := SynthesisPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func SynthesisPolicy(policy reviewrules.Policy) (string, error) {
+	return humanOutputPolicy(policy, "synthesis.system", policy.HumanReview().MaxSynthesisRequests)
+}
+
+func humanOutputPolicy(policy reviewrules.Policy, name string, total int) (string, error) {
+	writing, err := policy.Catalog().OutputPolicy()
+	if err != nil {
+		slog.Warn("Output catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render output catalog: %w", err)
+	}
+
+	var data reviewrules.PromptData
+
+	untrusted, err := renderPrompt(policy, "untrusted.policy", data)
+	if err != nil {
+		return "", err
+	}
+
+	data.WritingPolicy = writing
+	data.UntrustedPolicy = untrusted
+	data.Total = total
+
+	return renderPrompt(policy, name, data)
+}
+
+func stageRulePolicy(
+	policy reviewrules.Policy,
+	name string,
+	minimumImportance int,
+	rules string,
+) (string, error) {
+	var data reviewrules.PromptData
+
+	untrusted, err := renderPrompt(policy, "untrusted.policy", data)
+	if err != nil {
+		return "", err
+	}
+
+	data.MinimumImportance = minimumImportance
+	data.Rules = rules
+	data.UntrustedPolicy = untrusted
+
+	return renderPrompt(policy, name, data)
+}
+
 func outputPolicy(policy reviewrules.Policy, name string) (string, error) {
 	return outputPolicyWithInput(policy, name, "")
 }
@@ -495,6 +621,49 @@ type Model interface {
 // Keeping it separate preserves models that only implement finding analysis.
 type Reporter interface {
 	Report(context.Context, string) (ReportCompletion, error)
+}
+
+// OrientCompletion stores one Stage 1 plan result and its producing model.
+type OrientCompletion struct {
+	Plan               domain.ReviewPlan
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// AreaCompletion stores one Stage 2 area review result and its model.
+type AreaCompletion struct {
+	Result             domain.AreaResult
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// ProseCompletion stores one Stage 2 prose audit result and its model.
+type ProseCompletion struct {
+	Findings []domain.Finding
+	Model    string
+}
+
+// SynthesisCompletion stores one Stage 3 synthesis result and its model.
+type SynthesisCompletion struct {
+	Result             domain.SynthesisResult
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// HumanReviewModel runs structured completions for hybrid review stages.
+type HumanReviewModel interface {
+	Orient(ctx context.Context, prompt string) (OrientCompletion, error)
+	ReviewArea(ctx context.Context, prompt string) (AreaCompletion, error)
+	AuditProse(ctx context.Context, prompt string) (ProseCompletion, error)
+	Synthesize(ctx context.Context, prompt string) (SynthesisCompletion, error)
+}
+
+// HumanReviewSizer measures provider requests for hybrid review stages.
+type HumanReviewSizer interface {
+	OrientRequestBytes(prompt string) (int, error)
+	AreaRequestBytes(prompt string) (int, error)
+	ProseRequestBytes(prompt string) (int, error)
+	SynthesisRequestBytes(prompt string) (int, error)
 }
 
 // Analysis is the aggregated result of every review chunk.
