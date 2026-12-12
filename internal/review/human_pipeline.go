@@ -603,9 +603,10 @@ func (run *humanPipelineRun) executeSmallPR(ctx context.Context) error {
 		return run.handleSmallPRStageFailure(ctx, smallErr, proseErr)
 	}
 
+	hasNewFindings := len(smallResult.Findings) > 0 || len(proseFindings) > 0
 	needsSynthesis := (len(smallResult.Findings) > 0 && len(proseFindings) > 0) ||
 		len(run.priorPRFindings) > 0 ||
-		hasUnresolvedBotThread(run.threads, run.service.botLogin)
+		(hasNewFindings && hasUnresolvedBotThread(run.threads, run.service.botLogin))
 
 	if needsSynthesis {
 		payload, err := run.synthesizeSmallPR(ctx, smallResult, proseFindings)

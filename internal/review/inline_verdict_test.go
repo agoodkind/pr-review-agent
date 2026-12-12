@@ -168,9 +168,9 @@ func TestInlineVerdictRechecksThreadsAfterFinalReport(t *testing.T) {
 		t.Fatal("Run succeeded after the last actionable thread disappeared before publication")
 	}
 
-	if model.reportCalls != 1 {
+	if model.reportCalls != 0 {
 		t.Fatalf(
-			"report calls = %d, want the thread resolved during final reporting",
+			"report calls = %d, want 0 when small pull request produces no new findings",
 			model.reportCalls,
 		)
 	}
