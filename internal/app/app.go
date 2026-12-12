@@ -93,10 +93,9 @@ func New(
 
 	cache := queue.NewDeliveryCache(config.DeliveryCacheCapacity, config.DeliveryCacheTTL, time.Now)
 	coordinator := &reassessment.Coordinator{
-		BotLogin:  cfg.GitHubBotLogin,
-		Discovery: githubClient,
-		Clock:     clock.System,
-		Settings:  cfg.Reassessment,
+		BotLogin: cfg.GitHubBotLogin,
+		Clock:    clock.System,
+		Settings: cfg.Reassessment,
 		Store: &reassessment.Client{
 			URL:        cfg.Reassessment.QueueURL,
 			SigningKey: cfg.GitHubWebhookSecret,

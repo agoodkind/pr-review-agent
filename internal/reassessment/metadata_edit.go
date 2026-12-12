@@ -47,7 +47,7 @@ func (coordinator *Coordinator) ScheduleMetadataEdit(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: key, ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: key, ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return nil, false, err
@@ -119,7 +119,7 @@ func (coordinator *Coordinator) SupersedeMetadataEdit(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: key, ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: key, ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return nil, nil, err
@@ -156,7 +156,7 @@ func (coordinator *Coordinator) SupersedeMetadataEdit(
 	record.Job.ReassessmentGeneration = record.Generation
 	record.Head = job.Head
 	record.MetadataRevision = diff.PullRequestRevision(current)
-	record.Phase = "running"
+	record.Phase = phaseRunning
 	record.Reason = "metadata_edit_superseded"
 	record.AttemptID = job.DeliveryID
 	record.Attempts = 1
@@ -194,14 +194,14 @@ func (coordinator *Coordinator) WakeUnqueuedReview(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: key, ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: key, ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return err
 	}
 
 	record := response.Record
-	if record == nil || record.Phase != "running" || record.Job.DeliveryID != job.DeliveryID {
+	if record == nil || record.Phase != phaseRunning || record.Job.DeliveryID != job.DeliveryID {
 		return nil
 	}
 
@@ -226,7 +226,7 @@ func (coordinator *Coordinator) WakeUnqueuedReview(
 func (coordinator *Coordinator) planMetadataEdit(
 	ctx context.Context,
 	record Record,
-	live LiveSnapshot,
+	live liveSnapshot,
 	now time.Time,
 ) Record {
 	if live.FailureStage != "" {
@@ -240,7 +240,7 @@ func (coordinator *Coordinator) planMetadataEdit(
 	}
 
 	current := live.PullRequest
-	if current.State != "open" || current.Merged || current.Draft {
+	if current.State != pullRequestOpen || current.Merged || current.Draft {
 		return coordinator.terminal(record, "ineligible", now)
 	}
 

@@ -91,3 +91,34 @@ export function entryFromDelivery(deliveryId, path, headers, body, now) {
     firstSeen: now,
   };
 }
+
+const LEGACY_DRIFT_PREFIXES = ["target:", "target-due:"];
+const LEGACY_DRIFT_KEYS = ["inventory-sweep", "drift-transition-counts"];
+const LEGACY_DRIFT_PURGED_KEY = "legacy-drift-purged";
+const LEGACY_DRIFT_DELETE_BATCH = 128;
+const LEGACY_DRIFT_MAX_DELETES_PER_PASS = 1024;
+
+// Deletes stored drift registry and sweep keys in bounded batches per alarm.
+export async function purgeLegacyDriftStorage(storage) {
+  if (await storage.get(LEGACY_DRIFT_PURGED_KEY) === true) {
+    return false;
+  }
+  await storage.delete(LEGACY_DRIFT_KEYS);
+  let deleted = 0;
+  for (const prefix of LEGACY_DRIFT_PREFIXES) {
+    while (deleted < LEGACY_DRIFT_MAX_DELETES_PER_PASS) {
+      const limit = Math.min(LEGACY_DRIFT_DELETE_BATCH, LEGACY_DRIFT_MAX_DELETES_PER_PASS - deleted);
+      const batch = await storage.list({ prefix, limit });
+      if (batch.size === 0) {
+        break;
+      }
+      await storage.delete([...batch.keys()]);
+      deleted += batch.size;
+    }
+    if (deleted >= LEGACY_DRIFT_MAX_DELETES_PER_PASS) {
+      return true;
+    }
+  }
+  await storage.put(LEGACY_DRIFT_PURGED_KEY, true);
+  return false;
+}
