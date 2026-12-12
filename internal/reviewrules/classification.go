@@ -1,6 +1,7 @@
 package reviewrules
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -9,6 +10,10 @@ import (
 	"regexp/syntax"
 	"slices"
 	"strings"
+)
+
+var errPositiveHeaderByteLimit = errors.New(
+	"file classification requires a positive header byte limit",
 )
 
 // ContentKind identifies observed content independently of the review action.
@@ -38,9 +43,6 @@ type FileClassificationPolicy struct {
 	TrustedDetectors          []FileDetector       `json:"trusted_detectors"`
 	PathExclusions            []FilePathRule       `json:"path_exclusions"`
 	ReviewOverrides           []string             `json:"review_overrides"`
-	MaximumEvidenceBytes      int                  `json:"maximum_evidence_bytes"`
-	MaximumPreviewBytes       int                  `json:"maximum_preview_bytes"`
-	MaximumDirectReviewBytes  int                  `json:"maximum_direct_review_bytes"`
 	UncertainContentPrefixes  []string             `json:"uncertain_content_prefixes"`
 	HeaderPatterns            []string             `json:"header_patterns"`
 	MaximumHeaderBytes        int                  `json:"maximum_header_bytes"`
@@ -178,12 +180,8 @@ func (policy FileClassificationPolicy) validateEvidence() error {
 		return fmt.Errorf("file classification uncertain content prefixes must not be empty")
 	}
 
-	if policy.MaximumEvidenceBytes <= 0 || policy.MaximumPreviewBytes <= 0 ||
-		policy.MaximumDirectReviewBytes <= 0 ||
-		policy.MaximumHeaderBytes <= 0 {
-		return fmt.Errorf(
-			"file classification requires positive evidence, preview, and header limits",
-		)
+	if policy.MaximumHeaderBytes <= 0 {
+		return errPositiveHeaderByteLimit
 	}
 
 	for _, pattern := range policy.HeaderPatterns {

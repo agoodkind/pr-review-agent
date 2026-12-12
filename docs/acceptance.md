@@ -100,8 +100,8 @@ Expect:
 - exactly one top level comment, created once, carrying the summary, the
   detail table, the run identifier, and the state marker with `last_reviewed`
   at the head and `status=done`
-- the detail table carries duration, every reported token category, estimated
-  cost, and the current thread identifiers and counts
+- the detail table reports `head`, `result`, `retryable`, `retry_at`, `providers`,
+  token usage, `service_tiers`, estimated costs, and `priced_requests`
 - A native approval does not include a review body. Requested changes require actionable findings.
 - The editable summary stores review details and checkpoint data.
 - one run identifier on the check text, the comment marker, and every log line

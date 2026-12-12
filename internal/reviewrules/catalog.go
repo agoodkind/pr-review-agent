@@ -90,14 +90,13 @@ type classificationPrompts struct {
 }
 
 type settingsFile struct {
-	RelationshipReview      RelationshipReviewPolicy `json:"relationship_review"`
-	HumanReview             HumanReviewSettings      `json:"human_review"`
-	FileAssessmentsDisplay  FindingDisplay           `json:"file_assessments_display"`
-	FileClassification      classificationSettings   `json:"file_classification"`
-	MetadataFindingsDisplay FindingDisplay           `json:"metadata_findings_display"`
-	Limits                  FormattingLimits         `json:"limits"`
-	ProviderDetails         []ProviderDetailColumn   `json:"provider_details"`
-	FailureCodes            []FailureCode            `json:"failure_codes"`
+	HumanReview             HumanReviewSettings    `json:"human_review"`
+	FileAssessmentsDisplay  FindingDisplay         `json:"file_assessments_display"`
+	FileClassification      classificationSettings `json:"file_classification"`
+	MetadataFindingsDisplay FindingDisplay         `json:"metadata_findings_display"`
+	Limits                  FormattingLimits       `json:"limits"`
+	ProviderDetails         []ProviderDetailColumn `json:"provider_details"`
+	FailureCodes            []FailureCode          `json:"failure_codes"`
 }
 
 // FormattingLimits bounds generated reports and supporting evidence.
@@ -146,7 +145,6 @@ type Catalog struct {
 // Policy stores one loaded catalog and its configured prompt templates.
 type Policy struct {
 	fileClassificationHeaders []*regexp.Regexp
-	relationshipReview        RelationshipReviewPolicy
 	humanReview               HumanReviewSettings
 	fingerprint               string
 	fileAssessmentsDisplay    FindingDisplay
@@ -240,7 +238,6 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 
 	return Policy{
 		fileClassificationHeaders: headerPatterns,
-		relationshipReview:        settings.RelationshipReview,
 		humanReview:               settings.HumanReview,
 		fingerprint:               fingerprint,
 		fileAssessmentsDisplay:    settings.FileAssessmentsDisplay,
@@ -323,10 +320,6 @@ func validatePromptSettings(
 	}
 
 	if err := classification.Validate(); err != nil {
-		return err
-	}
-
-	if err := settings.RelationshipReview.Validate(); err != nil {
 		return err
 	}
 
