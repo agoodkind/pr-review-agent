@@ -120,20 +120,22 @@ func (service *Service) collectCurrentMetadataSources(
 ) ([]diff.MetadataSource, error) {
 	var commits []githubapp.PullRequestCommit
 
-	if reader, supported := service.github.(metadataCommitReader); supported {
-		listed, err := reader.ListPullRequestCommits(
-			ctx,
-			job.InstallationID,
-			job.Repository,
-			job.Number,
-		)
-		if err != nil {
-			slog.WarnContext(ctx, "Collect current pull request prose failed", "err", err)
+	if pullRequest.CommitCount > 0 {
+		if reader, supported := service.github.(metadataCommitReader); supported {
+			listed, err := reader.ListPullRequestCommits(
+				ctx,
+				job.InstallationID,
+				job.Repository,
+				job.Number,
+			)
+			if err != nil {
+				slog.WarnContext(ctx, "Collect current pull request prose failed", "err", err)
 
-			return nil, fmt.Errorf("collect current pull request prose: %w", err)
+				return nil, fmt.Errorf("collect current pull request prose: %w", err)
+			}
+
+			commits = listed
 		}
-
-		commits = listed
 	}
 
 	return diff.PullRequestMetadata(pullRequest, commits), nil
