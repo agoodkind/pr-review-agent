@@ -109,21 +109,21 @@ The renderer excludes findings with IDs that already appear in published inline 
 
 Edit the `human_review` object in `config/review-service.json` using the rule-change procedure below. The service validates every field at startup and requires positive limits.
 
-| Setting | Default | Behavior |
-| --- | --- | --- |
-| `human_review.small_pr_max_files` | `12` | Maximum changed non-auto-skipped files for the small pull request fast path |
-| `human_review.small_pr_max_diff_bytes` | `40000` | Maximum total diff bytes for the small pull request fast path |
-| `human_review.max_deep_areas` | `8` | Maximum `deep` priority areas that Stage 1 orientation keeps |
-| `human_review.max_skim_areas` | `4` | Maximum `skim` priority areas that Stage 1 orientation keeps |
-| `human_review.inline_area_diff_bytes` | `32000` | Diff byte budget that Stage 2 preloads into an area prompt before the model calls `read_diff` |
-| `human_review.max_deep_turns` | `6` | Maximum inspection and review turns for one `deep` priority Stage 2 area |
-| `human_review.max_skim_turns` | `2` | Maximum inspection and review turns for one `skim` priority Stage 2 area |
-| `human_review.max_area_evidence_bytes` | `160000` | Cumulative inspection evidence byte cap across turns for one Stage 2 area |
-| `human_review.max_orient_turns` | `2` | Maximum turns for Stage 1 orientation |
-| `human_review.max_orient_requests` | `6` | Maximum inspection requests per Stage 1 orientation turn |
-| `human_review.max_synthesis_requests` | `4` | Maximum verification inspection requests during Stage 3 synthesis |
-| `limits.inspection_requests` | `6` | Maximum inspection requests per turn when a stage does not set a stricter request cap |
-| `limits.inspection_bytes` | `120000` | Maximum bytes returned by one inspection request |
+| Setting | Behavior |
+| --- | --- |
+| `human_review.small_pr_max_files` | Maximum changed non-auto-skipped files for the small pull request fast path |
+| `human_review.small_pr_max_diff_bytes` | Maximum total diff bytes for the small pull request fast path |
+| `human_review.max_deep_areas` | Maximum `deep` priority areas that Stage 1 orientation keeps |
+| `human_review.max_skim_areas` | Maximum `skim` priority areas that Stage 1 orientation keeps |
+| `human_review.inline_area_diff_bytes` | Diff byte budget that Stage 2 preloads into an area prompt before the model calls `read_diff` |
+| `human_review.max_deep_turns` | Maximum inspection and review turns for one `deep` priority Stage 2 area |
+| `human_review.max_skim_turns` | Maximum inspection and review turns for one `skim` priority Stage 2 area |
+| `human_review.max_area_evidence_bytes` | Cumulative inspection evidence byte cap across turns for one Stage 2 area |
+| `human_review.max_orient_turns` | Maximum turns for Stage 1 orientation |
+| `human_review.max_orient_requests` | Maximum inspection requests per Stage 1 orientation turn |
+| `human_review.max_synthesis_requests` | Maximum verification inspection requests during Stage 3 synthesis |
+| `limits.inspection_requests` | Maximum inspection requests per turn when a stage does not set a stricter request cap |
+| `limits.inspection_bytes` | Maximum bytes returned by one inspection request |
 
 ## Configure file review scope
 
