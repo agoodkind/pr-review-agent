@@ -65,12 +65,17 @@ func TestHealthProbeChecksRunningServiceRevision(t *testing.T) {
 			"../../deploy/cloudflare/scripts/probe-health.sh",
 		)
 
+		maxAttempts := "10"
+		if expected != "" && expected != revision {
+			maxAttempts = "2"
+		}
+
 		command.Env = append(
 			os.Environ(),
 			"HEALTH_URL="+origin+"/",
 			"EXPECTED_REVISION="+expected,
-			"MAX_ATTEMPTS=10",
-			"RETRY_DELAY_SECONDS=0.1",
+			"MAX_ATTEMPTS="+maxAttempts,
+			"RETRY_DELAY_SECONDS=0.01",
 		)
 
 		output, err := command.CombinedOutput()

@@ -16,6 +16,7 @@ func TestStandingRejectionAcrossCommits(t *testing.T) {
 		t.Run(
 			strconv.FormatBool(approveEachCommit),
 			func(t *testing.T) {
+				t.Parallel()
 				verifyStandingRejectionAcrossCommits(t, approveEachCommit)
 			},
 		)

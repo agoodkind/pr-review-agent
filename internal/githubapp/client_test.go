@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1511,10 +1512,14 @@ func testRepo() domain.Repository {
 	return domain.Repository{Owner: "owner", Name: "repo"}
 }
 
+var cachedTestSigner = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func testPrivateKey(t *testing.T) *rsa.PrivateKey {
 	t.Helper()
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedTestSigner()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}

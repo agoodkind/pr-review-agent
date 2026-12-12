@@ -20,6 +20,7 @@ func TestCommitMetadataReassessmentUsesTheCompleteCurrentCommitSet(t *testing.T)
 			t.Run(
 				mode+"/"+scenario,
 				func(t *testing.T) {
+					t.Parallel()
 					prior := metadataPresentationFinding()
 					prior.Surface = domain.FindingCommitMessage
 					prior.CommitSHA = domain.HeadSHA(testStaleHeadSHA)

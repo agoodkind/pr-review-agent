@@ -131,6 +131,7 @@ func TestMetadataEditRequiresExplicitResolutionOfEachPriorFinding(t *testing.T) 
 			t.Run(
 				mode+"/"+outcome,
 				func(t *testing.T) {
+					t.Parallel()
 					current := "Timestamp repair calls SharedStore.UpdateRowScalars."
 					if outcome == "resolved" {
 						current = "Timestamp repair updates existing records without rebuilding the search index."
