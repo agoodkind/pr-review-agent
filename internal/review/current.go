@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"reflect"
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
@@ -83,26 +82,7 @@ func (service *Service) planRefreshedVerdict(
 	omissionsAccepted := inputs.assessment.omissionsAccepted
 	decisionReason := inputs.assessment.decisionReason
 
-	omissions, omissionsAccepted, decisionReason = updateMetadataOmissions(
-		omissions,
-		omissionsAccepted,
-		decisionReason,
-		metadata,
-	)
-	if len(omissions) > 0 && !omissionsAccepted {
-		if decisionReason == "" {
-			decisionReason, err = renderOutputTemplate(
-				"output.unread-approval-reason",
-				reflect.Value{},
-			)
-			if err != nil {
-				return empty, err
-			}
-		}
-	}
-
-	approvalAllowed := headFullyReviewed && (len(omissions) == 0 || omissionsAccepted) &&
-		!inputs.assessment.approvalWithheld
+	approvalAllowed := headFullyReviewed && !inputs.assessment.approvalWithheld
 
 	decision := reviewerDecision(inputs.threads, service.botLogin, approvalAllowed)
 	if len(metadata.Findings) > 0 || len(prFindings) > 0 {

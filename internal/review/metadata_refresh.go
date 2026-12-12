@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
@@ -18,6 +19,23 @@ func (service *Service) reviewCurrentMetadata(
 	prior []domain.Finding,
 ) (metadataReviewRecord, error) {
 	var empty metadataReviewRecord
+
+	if humanModel, ok := service.model.(HumanReviewModel); ok {
+		metadata, err := service.collectCurrentMetadataSources(ctx, job, pullRequest)
+		if err != nil {
+			return empty, err
+		}
+
+		return service.reviewCurrentMetadataHuman(
+			ctx,
+			job,
+			pullRequest,
+			settings,
+			prior,
+			metadata,
+			humanModel,
+		)
+	}
 
 	input, err := service.collector.CollectRange(ctx, job.PullRequestRef, pullRequest, "")
 	if err != nil {
@@ -83,6 +101,114 @@ func (service *Service) reviewCurrentMetadata(
 		job,
 		prior,
 		input.Metadata,
+		pullRequest,
+		settings,
+	)
+	if err != nil {
+		return empty, err
+	}
+
+	record.appendRetainedFindings(retained, seen)
+
+	return record, nil
+}
+
+func (service *Service) collectCurrentMetadataSources(
+	ctx context.Context,
+	job domain.ReviewJob,
+	pullRequest githubapp.PullRequest,
+) ([]diff.MetadataSource, error) {
+	var commits []githubapp.PullRequestCommit
+
+	if reader, supported := service.github.(metadataCommitReader); supported {
+		listed, err := reader.ListPullRequestCommits(
+			ctx,
+			job.InstallationID,
+			job.Repository,
+			job.Number,
+		)
+		if err != nil {
+			slog.WarnContext(ctx, "Collect current pull request prose failed", "err", err)
+
+			return nil, fmt.Errorf("collect current pull request prose: %w", err)
+		}
+
+		commits = listed
+	}
+
+	return diff.PullRequestMetadata(pullRequest, commits), nil
+}
+
+func (service *Service) reviewCurrentMetadataHuman(
+	ctx context.Context,
+	job domain.ReviewJob,
+	pullRequest githubapp.PullRequest,
+	settings reviewSettings,
+	prior []domain.Finding,
+	metadata []diff.MetadataSource,
+	humanModel HumanReviewModel,
+) (metadataReviewRecord, error) {
+	var empty metadataReviewRecord
+
+	manifest := diff.Manifest{
+		PullRequest:  pullRequest,
+		MergeBase:    "",
+		LastReviewed: "",
+		Files:        nil,
+		Commits:      nil,
+		Metadata:     metadata,
+		RepoGuidance: "",
+	}
+
+	thesis := "Re-audit pull request metadata."
+	if pullRequest.Title != "" {
+		thesis = "Re-audit pull request metadata: " + pullRequest.Title
+	}
+
+	proseFindings, _, _, err := runProseAudit(
+		ctx,
+		humanModel,
+		manifest,
+		thesis,
+		"",
+		service.reviewPolicy,
+		settings.maximumPromptBytes,
+		settings.minimumImportance,
+	)
+	if err != nil {
+		return empty, err
+	}
+
+	record := metadataReviewRecord{
+		Head:              pullRequest.Head,
+		Revision:          diff.PullRequestRevision(pullRequest),
+		Findings:          nil,
+		Checkpoint:        nil,
+		Omissions:         nil,
+		OmissionsAccepted: true,
+		DecisionReason:    "",
+	}
+	seen := make(map[string]struct{})
+
+	for _, finding := range proseFindings {
+		if finding.Importance < settings.minimumImportance {
+			continue
+		}
+
+		key := metadataFindingKey(finding)
+		if _, found := seen[key]; found {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		record.Findings = append(record.Findings, finding)
+	}
+
+	retained, err := service.reassessMetadataFindings(
+		ctx,
+		job,
+		prior,
+		metadata,
 		pullRequest,
 		settings,
 	)

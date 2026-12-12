@@ -193,10 +193,10 @@ func TestInspectorVerifiesRepositoryEvidenceAtTheReviewedGitHead(t *testing.T) {
 
 	head := string(fixture.ref.Head)
 
-	inspector, err := review.NewInspector(
+	inspector, err := review.NewManifestInspector(
 		fixture.source,
 		fixture.ref,
-		fixture.files,
+		diff.Manifest{},
 		policytest.Load(t),
 		8192,
 		6,
@@ -349,10 +349,10 @@ func testInspectionSnapshotFailure(t *testing.T, scenario string) {
 
 	t.Cleanup(func() { _ = closeSnapshot() })
 
-	inspector, err := review.NewInspector(
+	inspector, err := review.NewManifestInspector(
 		fixture.source,
 		fixture.ref,
-		nil,
+		diff.Manifest{},
 		policytest.Load(t),
 		maximumBytes,
 		6,

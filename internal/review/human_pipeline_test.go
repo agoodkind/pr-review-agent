@@ -2001,3 +2001,95 @@ func TestHumanPipelineSmallPRSkipsSynthesisWhenUnresolvedThreadHasNoNewFindings(
 		t.Fatalf("synthesisPrompts = %d, want 0", len(model.synthesisPrompts))
 	}
 }
+
+func TestHumanPipelineMetadataRefreshUsesAuditProse(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 11, 22, 15, 0, 0, time.UTC)
+
+	base := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int {\n\treturn 1\n}\n",
+		},
+		"Base commit",
+		now,
+	)
+
+	head := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int {\n\treturn 2\n}\n",
+		},
+		"Update Alpha",
+		now.Add(time.Minute),
+	)
+
+	pullRequest := githubapp.PullRequest{
+		Number:        89,
+		Base:          base,
+		Head:          head,
+		Title:         "Update Alpha return value",
+		Body:          "Change Alpha to return 2.",
+		MetadataKnown: true,
+		CommitCount:   1,
+	}
+	gh := newHumanPipelineGitHub(fixture, pullRequest)
+
+	model := &humanPipelineModel{
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:         smallPRAreaID,
+					Summary:        "Clean change.",
+					Findings:       nil,
+					FilesInspected: []string{"internal/core/a.go"},
+				},
+				Model: "test-small-model",
+			}, nil
+		},
+		proseHandler: func(_ int, _ string) (ProseCompletion, error) {
+			return ProseCompletion{Findings: nil, Model: "test-prose-model"}, nil
+		},
+	}
+
+	service := newHumanPipelineTestService(gh, model, policy)
+	settings := reviewSettings{
+		approveEachCommit:  false,
+		minimumImportance:  8,
+		maxFiles:           20,
+		maxChunks:          20,
+		chunkTimeout:       30 * time.Second,
+		chunkConcurrency:   1,
+		maximumPromptBytes: 64000,
+	}
+
+	record, err := service.reviewCurrentMetadata(
+		t.Context(),
+		makeHumanPipelineJob(head, "delivery-metadata-prose-audit"),
+		pullRequest,
+		settings,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("reviewCurrentMetadata failed: %v", err)
+	}
+
+	if !record.OmissionsAccepted || len(record.Omissions) != 0 {
+		t.Fatalf(
+			"omissions = %+v, accepted = %v, want empty accepted omissions",
+			record.Omissions,
+			record.OmissionsAccepted,
+		)
+	}
+
+	if len(model.prosePrompts) != 1 {
+		t.Fatalf("prosePrompts = %d, want 1", len(model.prosePrompts))
+	}
+
+	if !strings.Contains(model.prosePrompts[0], "Update Alpha return value") {
+		t.Fatalf("prose prompt missing PR title: %q", model.prosePrompts[0])
+	}
+}

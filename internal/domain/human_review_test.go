@@ -129,18 +129,12 @@ func TestFindingPullRequestValidation(t *testing.T) {
 }
 
 func TestReviewPlanValidation(t *testing.T) {
-	if priority, err := domain.ParseAreaPriority("deep"); err != nil ||
-		priority != domain.AreaPriorityDeep {
-		t.Fatalf(
-			"ParseAreaPriority(deep) = (%q, %v), want (%q, nil)",
-			priority,
-			err,
-			domain.AreaPriorityDeep,
-		)
+	if err := domain.AreaPriority("deep").Validate(); err != nil {
+		t.Fatalf("AreaPriority(deep).Validate() = %v, want nil", err)
 	}
 
-	if _, err := domain.ParseAreaPriority("urgent"); err == nil {
-		t.Fatal("ParseAreaPriority(urgent) returned nil, want error")
+	if err := domain.AreaPriority("urgent").Validate(); err == nil {
+		t.Fatal("AreaPriority(urgent).Validate() returned nil, want error")
 	}
 
 	validPlan := domain.ReviewPlan{

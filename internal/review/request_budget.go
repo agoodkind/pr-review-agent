@@ -13,57 +13,6 @@ type RequestSizer interface {
 	ReviewRequestBytes(string) (int, error)
 }
 
-// BoundReviewPrompt preserves required evidence and fits optional context into the full request.
-func BoundReviewPrompt(model Model, required, optional string, maximumBytes int) (string, error) {
-	measure := func(prompt string) (int, error) {
-		if sizer, ok := model.(RequestSizer); ok {
-			return sizer.ReviewRequestBytes(prompt)
-		}
-
-		return len(prompt), nil
-	}
-
-	return boundReviewPrompt(measure, required, optional, maximumBytes)
-}
-
-func boundReviewPrompt(
-	measure func(string) (int, error),
-	required string,
-	optional string,
-	maximumBytes int,
-) (string, error) {
-	size, err := measure(required)
-	if err != nil {
-		return "", err
-	}
-
-	if size > maximumBytes {
-		return "", &diff.PromptSizeError{Actual: size, Limit: maximumBytes}
-	}
-
-	best := required
-
-	lower, upper := 0, len(optional)
-	for lower <= upper {
-		middle := lower + (upper-lower)/2
-		candidate := required + truncateUTF8(optional, middle)
-
-		size, err := measure(candidate)
-		if err != nil {
-			return "", err
-		}
-
-		if size <= maximumBytes {
-			best = candidate
-			lower = middle + 1
-		} else {
-			upper = middle - 1
-		}
-	}
-
-	return best, nil
-}
-
 // BoundModelReviewChunks includes provider request overhead before partitioning content.
 func BoundModelReviewChunks(
 	model Model,

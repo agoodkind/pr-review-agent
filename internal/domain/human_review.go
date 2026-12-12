@@ -55,27 +55,6 @@ const (
 	AreaPrioritySkip AreaPriority = "skip"
 )
 
-// ParseAreaPriority parses a review area priority string.
-//
-// The function accepts deep, skim, or skip and returns an error for any other
-// value.
-//
-// Example:
-//
-//	priority, err := ParseAreaPriority("deep")
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(priority) // deep
-func ParseAreaPriority(value string) (AreaPriority, error) {
-	priority := AreaPriority(value)
-	if err := priority.Validate(); err != nil {
-		return "", err
-	}
-
-	return priority, nil
-}
-
 // Validate checks that the area priority uses a supported level.
 //
 // Only deep, skim, and skip are valid priorities for Stage 1 review plans.

@@ -249,58 +249,6 @@ func (inspector *ManifestInspector) InspectedDiffPaths() []string {
 	return inspector.inspector.InspectedDiffPaths()
 }
 
-// NewInspector creates an inspector for one immutable review head.
-//
-// The inspector restricts source operations to the supplied repository,
-// content policy, byte limit, and result limit.
-//
-// For example:
-//
-//	inspector, err := NewInspector(
-//		source,
-//		ref,
-//		files,
-//		policy,
-//		byteLimit,
-//		resultLimit,
-//	)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(inspector != nil)
-func NewInspector(
-	source InspectionSource,
-	ref domain.PullRequestRef,
-	files []diff.FileContext,
-	policy reviewrules.Policy,
-	maximumBytes int,
-	maximumResults int,
-) (Inspector, error) {
-	if source == nil || maximumBytes <= 0 || maximumResults <= 0 {
-		return nil, errors.New("inspection requires a source and positive byte and result limits")
-	}
-
-	if _, err := domain.ParseHeadSHA(string(ref.Head)); err != nil {
-		slog.Warn("Inspection head validation failed", "err", err)
-		return nil, fmt.Errorf("inspection requires an immutable reviewed head: %w", err)
-	}
-
-	return &repositoryInspector{
-		source:         source,
-		manifestSource: nil,
-		collector:      diff.NewCollector(source),
-		ref:            ref,
-		files:          slices.Clone(files),
-		manifest:       nil,
-		policy:         policy,
-		maximumBytes:   maximumBytes,
-		maximumResults: maximumResults,
-		publicClient:   newPublicInspectionClient(),
-		diffPathsMu:    sync.Mutex{},
-		diffPaths:      make(map[string]struct{}),
-	}, nil
-}
-
 func (inspector *repositoryInspector) Inspect(
 	ctx context.Context,
 	request InspectionRequest,

@@ -102,7 +102,10 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 
 								fixture.state.mu.Unlock()
 
-								result := domain.ReviewResult{OmissionsAcceptable: true}
+								result := domain.ReviewResult{
+									Findings:            []domain.Finding{},
+									OmissionsAcceptable: true,
+								}
 
 								if scenario.publicationFailure != "" {
 									finding := metadataPresentationFinding()

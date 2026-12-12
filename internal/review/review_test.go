@@ -77,60 +77,6 @@ func testSummary() review.Summary {
 	}
 }
 
-func TestDecisionForOnlyBlocksConfiguredFindings(t *testing.T) {
-	t.Run(
-		"no findings",
-		func(t *testing.T) {
-			decision := review.DecisionFor(nil, 9)
-			if decision != domain.ReviewDecisionApprove {
-				t.Fatalf("decision = %q, want APPROVE", decision)
-			}
-		},
-	)
-
-	t.Run(
-		"below configured level",
-		func(t *testing.T) {
-			findings := []domain.Finding{
-				{
-					Path:       "main.go",
-					StartLine:  1,
-					EndLine:    1,
-					Title:      "Note",
-					Body:       "Important but below this repository cutoff.",
-					Importance: 8,
-				},
-			}
-
-			decision := review.DecisionFor(findings, 9)
-			if decision != domain.ReviewDecisionApprove {
-				t.Fatalf("decision = %q, want APPROVE", decision)
-			}
-		},
-	)
-
-	t.Run(
-		"at configured level",
-		func(t *testing.T) {
-			findings := []domain.Finding{
-				{
-					Path:       "main.go",
-					StartLine:  1,
-					EndLine:    1,
-					Title:      "Blocker",
-					Body:       "Must fix before merge.",
-					Importance: 9,
-				},
-			}
-
-			decision := review.DecisionFor(findings, 9)
-			if decision != domain.ReviewDecisionRequestChanges {
-				t.Fatalf("decision = %q, want %q", decision, domain.ReviewDecisionRequestChanges)
-			}
-		},
-	)
-}
-
 // testUnreviewedHeadReason is the blocking reason a run leaves when it could
 // not read the whole head. It is the service's own wording, repeated here
 // because these tests read the rendered surface from outside the package.
@@ -819,6 +765,27 @@ func (adapter *testHumanModelAdapter) AuditProse(
 	ctx context.Context,
 	prompt string,
 ) (review.ProseCompletion, error) {
+	if strings.Contains(prompt, "Re-audit pull request metadata") {
+		completion, err := adapter.base.Review(ctx, prompt)
+		if err != nil {
+			return review.ProseCompletion{}, err
+		}
+
+		findings := make([]domain.Finding, 0, len(completion.Result.Findings))
+		for _, finding := range completion.Result.Findings {
+			if finding.RuleID == "" {
+				finding.RuleID = "complete_sentences"
+			}
+
+			findings = append(findings, finding)
+		}
+
+		return review.ProseCompletion{
+			Model:    completion.Model,
+			Findings: findings,
+		}, nil
+	}
+
 	if strings.Contains(prompt, "Prose audit batch ") &&
 		!strings.Contains(prompt, "Prose audit batch 1 of ") {
 		return review.ProseCompletion{

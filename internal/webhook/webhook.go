@@ -214,26 +214,6 @@ func ParseEvent(eventType string, deliveryID string, body []byte) (PullRequestEv
 	}
 }
 
-// ParseMentionedIssueComment accepts a new pull request comment that tags the app.
-//
-// The caller loads the current pull request before admitting the returned event.
-//
-// Example:
-//
-//	event, supported, err := ParseMentionedIssueComment(deliveryID, body, botLogin)
-//	if err != nil {
-//		return err
-//	}
-//	_ = event
-//	_ = supported
-func ParseMentionedIssueComment(
-	deliveryID string,
-	body []byte,
-	botLogin string,
-) (PullRequestEvent, bool, error) {
-	return parsePullRequestIssueComment(deliveryID, body, botLogin, true)
-}
-
 // ParsePullRequestIssueComment parses a new non-bot comment on a pull request.
 //
 // Comments that mention the bot request a forced full review. Other non-bot
