@@ -421,6 +421,16 @@ func validateCatalog(catalog catalogFile) error {
 	for category, settings := range catalog.CategorySettings {
 		if category == "" || settings.FixedImportance < 0 ||
 			settings.FixedImportance > MaximumImportance {
+			slog.Warn(
+				"Rule category importance validation failed",
+				"category",
+				category,
+				"fixed_importance",
+				settings.FixedImportance,
+				"err",
+				errCategoryImportance,
+			)
+
 			return fmt.Errorf("rule category %q: %w", category, errCategoryImportance)
 		}
 	}
@@ -474,6 +484,16 @@ func validateCatalogRules(catalog catalogFile) error {
 func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) error {
 	if entry.Deduplication != "" && entry.Deduplication != DeduplicateDefect &&
 		entry.Deduplication != DeduplicateLocation {
+		slog.Warn(
+			"Review rule deduplication validation failed",
+			"rule_id",
+			entry.ID,
+			"deduplication",
+			entry.Deduplication,
+			"err",
+			errRuleDeduplication,
+		)
+
 		return fmt.Errorf("review rule %q: %w", entry.ID, errRuleDeduplication)
 	}
 
@@ -483,6 +503,16 @@ func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) 
 	}
 
 	if entry.Category != categoryTechnical && entry.Category != categoryProse {
+		slog.Warn(
+			"Review rule category validation failed",
+			"rule_id",
+			entry.ID,
+			"category",
+			entry.Category,
+			"err",
+			errUnsupportedRuleCategory,
+		)
+
 		return fmt.Errorf(
 			"review rule %q category %q: %w",
 			entry.ID,
@@ -492,6 +522,16 @@ func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) 
 	}
 
 	if _, exists := catalog.CategorySettings[entry.Category]; !exists {
+		slog.Warn(
+			"Review rule category lookup failed",
+			"rule_id",
+			entry.ID,
+			"category",
+			entry.Category,
+			"err",
+			errUnknownRuleCategory,
+		)
+
 		return fmt.Errorf(
 			"review rule %q category %q: %w",
 			entry.ID,
@@ -501,6 +541,8 @@ func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) 
 	}
 
 	if _, duplicate := seen[entry.ID]; duplicate {
+		slog.Warn("Duplicate review rule ID", "rule_id", entry.ID, "err", errDuplicateRuleID)
+
 		return fmt.Errorf("%w %q", errDuplicateRuleID, entry.ID)
 	}
 
@@ -658,6 +700,7 @@ func (catalog Catalog) IDs() []ID {
 // For example:
 //
 //	ids := catalog.TechnicalIDs()
+//	fmt.Println(len(ids))
 func (catalog Catalog) TechnicalIDs() []ID {
 	return catalog.categoryIDs(categoryTechnical)
 }
@@ -669,6 +712,7 @@ func (catalog Catalog) TechnicalIDs() []ID {
 // For example:
 //
 //	ids := catalog.ProseIDs()
+//	fmt.Println(len(ids))
 func (catalog Catalog) ProseIDs() []ID {
 	return catalog.categoryIDs(categoryProse)
 }
@@ -778,6 +822,10 @@ func (catalog Catalog) Prompt(overrides Importance) (string, error) {
 // For example:
 //
 //	prompt, err := catalog.TechnicalPrompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
 func (catalog Catalog) TechnicalPrompt(importance Importance) (string, error) {
 	return catalog.categoryPrompt(
 		importance,
@@ -794,6 +842,10 @@ func (catalog Catalog) TechnicalPrompt(importance Importance) (string, error) {
 // For example:
 //
 //	prompt, err := catalog.ProsePrompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
 func (catalog Catalog) ProsePrompt(importance Importance) (string, error) {
 	return catalog.categoryPrompt(importance, categoryProse, catalog.configuration.ProsePreamble)
 }
