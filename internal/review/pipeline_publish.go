@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"slices"
 
@@ -15,6 +16,42 @@ import (
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
 )
+
+var errMetadataRevisionChanged = errors.New("pull request metadata changed during reassessment")
+
+func restoreHumanFindingCheckpoints(
+	record summaryCommentRecord,
+	head domain.HeadSHA,
+	pullRequest githubapp.PullRequest,
+) (metadataReviewRecord, fallbackReviewRecord, error) {
+	var (
+		metadata metadataReviewRecord
+		fallback fallbackReviewRecord
+	)
+
+	if !record.found {
+		return metadata, fallback, nil
+	}
+
+	decoded, found, err := decodeMetadataRecord(record.comment.Body)
+	if err != nil {
+		return metadata, fallback, err
+	}
+
+	revision := diff.PullRequestRevision(pullRequest)
+	if !found || decoded.Head != head || decoded.Revision != revision {
+		decoded.Checkpoint = nil
+	}
+
+	metadata = decoded
+
+	if saved, valid := readFallbackRecord(record.comment.Body, head); valid &&
+		(saved.Revision == "" || saved.Revision == revision) {
+		fallback = saved
+	}
+
+	return metadata, fallback, nil
+}
 
 func buildStage2WorkItems(checkpoint marker.CheckpointV2) []stage2WorkItem {
 	if checkpoint.Plan == nil {
@@ -181,7 +218,8 @@ func (run *humanPipelineRun) concludeIncomplete(
 		statuses,
 	)
 	if renderErr != nil {
-		gklog.L(pubCtx).WarnContext(
+		logger := gklog.L(pubCtx)
+		logger.WarnContext(
 			pubCtx,
 			"Render incomplete human review outputs failed",
 			"err",
@@ -296,25 +334,9 @@ func (run *humanPipelineRun) writeIncompleteOutputs(
 }
 
 func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicationPayload) error {
-	currentPullRequest, err := run.service.github.GetPullRequest(
-		ctx,
-		run.job.InstallationID,
-		run.job.Repository,
-		run.job.Number,
-	)
-	if err != nil {
-		return run.service.failCheck(
-			ctx,
-			run.job,
-			run.checkRun.ID,
-			run.progress.summary(run.service.now()),
-			checkFailureRefresh,
-			err,
-		)
-	}
-
-	if currentPullRequest.Head != run.job.Head {
-		return run.service.cancelCheck(ctx, run.job, run.checkRun.ID)
+	metadataFindings, canceled, err := run.preparePublicationState(ctx, payload.metadataFindings)
+	if err != nil || canceled {
+		return err
 	}
 
 	run.progress.reached("the head refresh")
@@ -322,8 +344,10 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 	pubCtx, cancel := run.service.publicationContext(ctx)
 	defer cancel()
 
-	published, err := run.publishInlineFindings(pubCtx, payload.fileFindings)
+	published, newFallback, err := run.publishInlineFindings(pubCtx, payload.fileFindings)
 	if err != nil {
+		run.progress.fallback = mergeFallbackFindings(run.priorFallback.Findings, newFallback)
+
 		return run.service.failCheck(
 			pubCtx,
 			run.job,
@@ -333,6 +357,8 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 			err,
 		)
 	}
+
+	run.progress.fallback = mergeFallbackFindings(run.priorFallback.Findings, newFallback)
 
 	liveThreads, err := run.service.openThreads(pubCtx, run.job, run.progress)
 	if err != nil {
@@ -354,14 +380,15 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 			reviews:       run.reviews,
 			threads:       liveThreads,
 			published:     published,
-			metadata:      payload.metadataFindings,
+			fallback:      newFallback,
+			metadata:      metadataFindings,
 			prFindings:    payload.prFindings,
 			report:        payload.report,
 			scopeNote:     payload.scopeNote,
 			models:        slices.Clone(run.models.names),
 			filesReviewed: payload.filesReviewed,
 			requests:      run.requests,
-			metadataRev:   diff.PullRequestRevision(currentPullRequest),
+			metadataRev:   diff.PullRequestRevision(run.pullRequest),
 			allStagesDone: true,
 			startedAt:     run.startedAt,
 			minImportance: run.settings.minimumImportance,
@@ -378,7 +405,66 @@ func (run *humanPipelineRun) publish(ctx context.Context, payload humanPublicati
 		)
 	}
 
+	if observedTraces, traceErr := traceFindings(pubCtx, summary.Observed); traceErr == nil {
+		gklog.L(pubCtx).InfoContext(
+			pubCtx,
+			"review analysis classified",
+			slog.Any("observed", observedTraces),
+		)
+	}
+
 	return run.finishHumanPublication(pubCtx, summary, payload.prFindings)
+}
+
+func (run *humanPipelineRun) preparePublicationState(
+	ctx context.Context,
+	observedMetadata []domain.Finding,
+) ([]domain.Finding, bool, error) {
+	metadataFindings, err := run.reassessPriorMetadata(ctx, observedMetadata)
+	if err != nil {
+		return nil, false, run.service.failCheck(
+			ctx,
+			run.job,
+			run.checkRun.ID,
+			run.progress.summary(run.service.now()),
+			checkFailureAnalysis,
+			err,
+		)
+	}
+
+	currentPullRequest, err := run.service.github.GetPullRequest(
+		ctx,
+		run.job.InstallationID,
+		run.job.Repository,
+		run.job.Number,
+	)
+	if err != nil {
+		return nil, false, run.service.failCheck(
+			ctx,
+			run.job,
+			run.checkRun.ID,
+			run.progress.summary(run.service.now()),
+			checkFailureRefresh,
+			err,
+		)
+	}
+
+	if currentPullRequest.Head != run.job.Head {
+		return nil, true, run.service.cancelCheck(ctx, run.job, run.checkRun.ID)
+	}
+
+	if diff.PullRequestRevision(currentPullRequest) != diff.PullRequestRevision(run.pullRequest) {
+		return nil, false, run.service.failCheck(
+			ctx,
+			run.job,
+			run.checkRun.ID,
+			run.progress.summary(run.service.now()),
+			checkFailureRefresh,
+			errMetadataRevisionChanged,
+		)
+	}
+
+	return metadataFindings, false, nil
 }
 
 func (run *humanPipelineRun) finishHumanPublication(
@@ -500,7 +586,25 @@ func (run *humanPipelineRun) writeFinalSummaryAndCheck(
 		)
 	}
 
-	if err := run.service.succeed(ctx, run.job, run.checkRun.ID, title, details); err != nil {
+	if summary.Decision == domain.ReviewDecisionComment {
+		if err := run.service.completeCheckRun(
+			ctx,
+			run.job.InstallationID,
+			run.job.Repository,
+			run.checkRun.ID,
+			checkConclusionDeclined,
+			title,
+			details,
+		); err != nil {
+			return err
+		}
+	} else if err := run.service.succeed(
+		ctx,
+		run.job,
+		run.checkRun.ID,
+		title,
+		details,
+	); err != nil {
 		return err
 	}
 
@@ -565,13 +669,24 @@ func (run *humanPipelineRun) checkpointBeforeVerdict(
 		return errHeadMoved
 	}
 
+	if diff.PullRequestRevision(currentPullRequest) != diff.PullRequestRevision(run.pullRequest) {
+		return run.service.failCheck(
+			ctx,
+			run.job,
+			run.checkRun.ID,
+			summary,
+			checkFailureRefresh,
+			errMetadataRevisionChanged,
+		)
+	}
+
 	return nil
 }
 
 func (run *humanPipelineRun) publishInlineFindings(
 	ctx context.Context,
 	findings []domain.Finding,
-) ([]domain.Finding, error) {
+) ([]domain.Finding, []domain.Finding, error) {
 	pubState := collectPublicationState(run.reviews, run.threads, run.service.botLogin)
 	selected := make([]domain.Finding, 0, len(findings))
 
@@ -593,15 +708,19 @@ func (run *humanPipelineRun) publishInlineFindings(
 	}
 
 	if len(selected) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	comments, err := RenderInline(run.job.Head, selected)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	for _, comment := range comments {
+	published := make([]domain.Finding, 0, len(selected))
+	fallback := make([]domain.Finding, 0)
+	logger := gklog.L(ctx)
+
+	for index, comment := range comments {
 		if err := run.service.github.CreateReviewComment(
 			ctx,
 			run.job.InstallationID,
@@ -610,7 +729,7 @@ func (run *humanPipelineRun) publishInlineFindings(
 			run.job.Head,
 			comment,
 		); err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"publish human review inline finding failed",
 				"path",
@@ -621,11 +740,107 @@ func (run *humanPipelineRun) publishInlineFindings(
 				err,
 			)
 
-			return nil, fmt.Errorf("publish inline finding: %w", err)
+			var apiErr githubapp.APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity {
+				fallback = append(fallback, selected[index])
+
+				continue
+			}
+
+			return published, fallback, fmt.Errorf("publish inline finding: %w", err)
 		}
+
+		published = append(published, selected[index])
 	}
 
-	return selected, nil
+	return published, fallback, nil
+}
+
+func (run *humanPipelineRun) reassessPriorMetadata(
+	ctx context.Context,
+	observed []domain.Finding,
+) ([]domain.Finding, error) {
+	if len(run.priorMetadata.Findings) == 0 {
+		return observed, nil
+	}
+
+	retained, err := run.service.reassessMetadataFindings(
+		ctx,
+		run.job,
+		run.priorMetadata.Findings,
+		run.manifest.Metadata,
+		run.pullRequest,
+		run.settings,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	merged := make([]domain.Finding, 0, len(observed)+len(retained))
+	seen := make(map[string]struct{}, len(observed)+len(retained))
+
+	for _, finding := range observed {
+		key := metadataFindingKey(finding)
+		if _, found := seen[key]; found {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		merged = append(merged, finding)
+	}
+
+	for _, finding := range retained {
+		key := metadataFindingKey(finding)
+		if _, found := seen[key]; found || containsReassessedMetadataFinding(observed, finding) {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		merged = append(merged, finding)
+	}
+
+	return merged, nil
+}
+
+func mergeFallbackFindings(prior []domain.Finding, added []domain.Finding) []domain.Finding {
+	if len(prior) == 0 {
+		return added
+	}
+
+	if len(added) == 0 {
+		return slices.Clone(prior)
+	}
+
+	merged := make([]domain.Finding, 0, len(prior)+len(added))
+	seen := make(map[string]struct{}, len(prior)+len(added))
+
+	for _, finding := range prior {
+		key := finding.Path + ":" + fmt.Sprintf(
+			"%d:%d:%s",
+			finding.StartLine,
+			finding.EndLine,
+			finding.Body,
+		)
+		seen[key] = struct{}{}
+		merged = append(merged, finding)
+	}
+
+	for _, finding := range added {
+		key := finding.Path + ":" + fmt.Sprintf(
+			"%d:%d:%s",
+			finding.StartLine,
+			finding.EndLine,
+			finding.Body,
+		)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+
+		seen[key] = struct{}{}
+		merged = append(merged, finding)
+	}
+
+	return merged
 }
 
 func (run *humanPipelineRun) recordUsage(models []string, requests int) {
@@ -670,7 +885,8 @@ func (service *Service) reevaluatePRFindings(
 		service.reviewPolicy,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(
+		logger := gklog.L(ctx)
+		logger.WarnContext(
 			ctx,
 			"Build manifest for pull request finding reevaluation failed",
 			"err",

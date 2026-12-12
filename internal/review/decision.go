@@ -27,6 +27,7 @@ type humanPublicationInputs struct {
 	reviews       []githubapp.Review
 	threads       []githubapp.ReviewThread
 	published     []domain.Finding
+	fallback      []domain.Finding
 	metadata      []domain.Finding
 	prFindings    []domain.Finding
 	report        Report
@@ -215,10 +216,24 @@ func (service *Service) decideHumanReviewPublication(
 		inputs.allStagesDone,
 	)
 
+	approvalWithheld := !inputs.allStagesDone || len(inputs.fallback) > 0
+	if len(inputs.fallback) > 0 && decision == domain.ReviewDecisionApprove {
+		decision = domain.ReviewDecisionComment
+	}
+
 	blocking, err := blockingReasons(inputs.threads, service.botLogin, job.PullRequestRef)
 	if err != nil {
 		return empty, err
 	}
+
+	observed := make(
+		[]domain.Finding,
+		0,
+		len(inputs.published)+len(inputs.fallback)+len(inputs.metadata),
+	)
+	observed = append(observed, inputs.published...)
+	observed = append(observed, inputs.fallback...)
+	observed = append(observed, inputs.metadata...)
 
 	var outcome domain.AssessmentOutcome
 
@@ -232,7 +247,7 @@ func (service *Service) decideHumanReviewPublication(
 		Head:                       inputs.head,
 		Decision:                   decision,
 		DecisionReason:             "",
-		ApprovalWithheld:           !inputs.allStagesDone,
+		ApprovalWithheld:           approvalWithheld,
 		Report:                     SanitizeReport(inputs.report, service.reviewPolicy.Limits()),
 		ScopeNote:                  sanitizeReportProse(inputs.scopeNote),
 		OmissionsAccepted:          false,
@@ -244,10 +259,10 @@ func (service *Service) decideHumanReviewPublication(
 		Chunks:                     inputs.requests,
 		CoverageComplete:           inputs.allStagesDone,
 		MinimumImportance:          inputs.minImportance,
-		Observed:                   inputs.published,
-		Eligible:                   inputs.published,
+		Observed:                   observed,
+		Eligible:                   observed,
 		Published:                  inputs.published,
-		Fallback:                   nil,
+		Fallback:                   inputs.fallback,
 		Metadata:                   inputs.metadata,
 		PRFindings:                 inputs.prFindings,
 		metadataForSummary:         nil,

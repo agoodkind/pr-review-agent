@@ -155,6 +155,8 @@ func BoundProseAuditChunks(
 		},
 	)
 	if err != nil {
+		slog.Warn("Bound prose audit chunks failed", "err", err)
+
 		return nil, fmt.Errorf("prepare bounded prose audit input: %w", err)
 	}
 
@@ -186,9 +188,11 @@ func runProseAudit(
 
 	reviewInput := proseReviewInput(ctx, manifest, inputs)
 
+	logger := gklog.L(ctx)
+
 	chunks, err := diff.ChunkInput(reviewInput, maxPromptBytes)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Prose audit chunking failed", "err", err)
+		logger.WarnContext(ctx, "Prose audit chunking failed", "err", err)
 
 		return nil, nil, 0, fmt.Errorf("chunk prose audit input: %w", err)
 	}
@@ -210,7 +214,7 @@ func runProseAudit(
 		sizer,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Prose audit chunk bounding failed", "err", err)
+		logger.WarnContext(ctx, "Prose audit chunk bounding failed", "err", err)
 
 		return nil, nil, 0, err
 	}
@@ -250,9 +254,11 @@ func executeProseAuditBatches(
 	findings := make([]domain.Finding, 0)
 	seen := make(map[string]struct{})
 
+	logger := gklog.L(ctx)
+
 	for _, chunk := range chunks {
 		if !chunk.CoverageComplete {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Skipping oversized incomplete prose audit batch",
 				slog.Int("batch", chunk.Index),
@@ -263,7 +269,7 @@ func executeProseAuditBatches(
 
 		prompt, err := renderProseAuditPrompt(chunk, thesis, minImportance, disputes, policy)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Prose audit prompt rendering failed",
 				slog.Int("batch", chunk.Index),
@@ -275,7 +281,7 @@ func executeProseAuditBatches(
 
 		size, err := measureProsePromptBytes(prompt, sizer)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Prose audit prompt measurement failed",
 				slog.Int("batch", chunk.Index),
@@ -296,7 +302,7 @@ func executeProseAuditBatches(
 
 		completion, callErr := model.AuditProse(ctx, prompt)
 		if callErr != nil {
-			gklog.L(ctx).WarnContext(
+			logger.WarnContext(
 				ctx,
 				"Stage 2 prose audit model request failed",
 				"batch",
@@ -391,6 +397,8 @@ func renderProseAuditPrompt(
 ) (string, error) {
 	rows, err := diff.ChangedSourceRows(chunk)
 	if err != nil {
+		slog.Warn("Prepare prose changed source rows failed", "err", err)
+
 		return "", fmt.Errorf("prepare prose changed source rows: %w", err)
 	}
 
@@ -398,6 +406,8 @@ func renderProseAuditPrompt(
 	if len(rows) > 0 {
 		encoded, marshalErr := json.Marshal(rows)
 		if marshalErr != nil {
+			slog.Warn("Encode prose changed source rows failed", "err", marshalErr)
+
 			return "", fmt.Errorf("encode prose changed source rows: %w", marshalErr)
 		}
 
@@ -437,6 +447,8 @@ func measureProsePromptBytes(prompt string, sizer HumanReviewSizer) (int, error)
 
 	size, err := sizer.ProseRequestBytes(prompt)
 	if err != nil {
+		slog.Warn("Measure prose request failed", "err", err)
+
 		return 0, fmt.Errorf("measure prose request: %w", err)
 	}
 

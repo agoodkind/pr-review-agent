@@ -21,6 +21,8 @@ const (
 	defaultHumanInspectionBytes   = 64 * 1024
 	defaultHumanInspectionResults = 10
 	smallPRParallelPasses         = 2
+	smallPRAreaChunkIndex         = 1
+	smallPRProseChunkIndex        = 2
 	proseAuditPendingID           = "prose-audit"
 	smallPRAreaID                 = "small-pr"
 )
@@ -50,7 +52,8 @@ func (wrapped timedHumanReviewModel) Orient(
 
 	completion, err := wrapped.base.Orient(callCtx, prompt)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 1 timed orient call failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 1 timed orient call failed", "err", err)
 
 		return OrientCompletion{}, fmt.Errorf("timed orient call: %w", err)
 	}
@@ -67,7 +70,8 @@ func (wrapped timedHumanReviewModel) ReviewArea(
 
 	completion, err := wrapped.base.ReviewArea(callCtx, prompt)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 2 timed area call failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 2 timed area call failed", "err", err)
 
 		return AreaCompletion{}, fmt.Errorf("timed area call: %w", err)
 	}
@@ -84,7 +88,8 @@ func (wrapped timedHumanReviewModel) AuditProse(
 
 	completion, err := wrapped.base.AuditProse(callCtx, prompt)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 2 timed prose call failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 2 timed prose call failed", "err", err)
 
 		return ProseCompletion{}, fmt.Errorf("timed prose call: %w", err)
 	}
@@ -101,7 +106,8 @@ func (wrapped timedHumanReviewModel) Synthesize(
 
 	completion, err := wrapped.base.Synthesize(callCtx, prompt)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 3 timed synthesis call failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 3 timed synthesis call failed", "err", err)
 
 		return SynthesisCompletion{}, fmt.Errorf("timed synthesis call: %w", err)
 	}
@@ -137,6 +143,8 @@ func (wrapped timedHumanReviewModel) measureWith(
 
 	size, err := measure(sizer, prompt)
 	if err != nil {
+		slog.Warn("Stage prompt measurement failed", "stage", stage, "err", err)
+
 		return 0, fmt.Errorf("measure %s prompt: %w", stage, err)
 	}
 
@@ -162,6 +170,8 @@ type humanPipelineRun struct {
 	allComments     []githubapp.IssueComment
 	disputeText     string
 	priorPRFindings []domain.Finding
+	priorMetadata   metadataReviewRecord
+	priorFallback   fallbackReviewRecord
 	cp              marker.CheckpointV2
 	models          *modelSet
 	requests        int
@@ -271,16 +281,15 @@ func (service *Service) prepareHumanPipelineRun(
 	humanModel HumanReviewModel,
 	manifestSource diff.ManifestSource,
 ) (*humanPipelineRun, error) {
-	record, err := service.readSummaryCommentRecord(ctx, job)
+	record, priorMetadata, priorFallback, err := service.loadHumanSummaryState(
+		ctx,
+		job,
+		checkRun.ID,
+		pullRequest,
+		progress,
+	)
 	if err != nil {
-		return nil, service.failCheck(
-			ctx,
-			job,
-			checkRun.ID,
-			progress.summary(service.now()),
-			checkFailureSummary,
-			err,
-		)
+		return nil, err
 	}
 
 	threads, err := service.reconcileThreads(ctx, job, checkRun.ID, progress)
@@ -350,10 +359,58 @@ func (service *Service) prepareHumanPipelineRun(
 		allComments:     record.comments,
 		disputeText:     disputeText,
 		priorPRFindings: priorPRFindings,
+		priorMetadata:   priorMetadata,
+		priorFallback:   priorFallback,
 		cp:              checkpoint,
 		models:          new(modelSet),
 		requests:        0,
 	}, nil
+}
+
+func (service *Service) loadHumanSummaryState(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRunID int64,
+	pullRequest githubapp.PullRequest,
+	progress *reviewProgress,
+) (summaryCommentRecord, metadataReviewRecord, fallbackReviewRecord, error) {
+	var (
+		emptyRecord   summaryCommentRecord
+		emptyMetadata metadataReviewRecord
+		emptyFallback fallbackReviewRecord
+	)
+
+	record, err := service.readSummaryCommentRecord(ctx, job)
+	if err != nil {
+		return emptyRecord, emptyMetadata, emptyFallback, service.failCheck(
+			ctx,
+			job,
+			checkRunID,
+			progress.summary(service.now()),
+			checkFailureSummary,
+			err,
+		)
+	}
+
+	priorMetadata, priorFallback, err := restoreHumanFindingCheckpoints(
+		record,
+		job.Head,
+		pullRequest,
+	)
+	if err != nil {
+		return emptyRecord, emptyMetadata, emptyFallback, service.failCheck(
+			ctx,
+			job,
+			checkRunID,
+			progress.summary(service.now()),
+			checkFailureSummary,
+			err,
+		)
+	}
+
+	progress.restoreFindings(priorMetadata, priorFallback)
+
+	return record, priorMetadata, priorFallback, nil
 }
 
 func (service *Service) loadHumanManifestAndInspector(
@@ -441,7 +498,8 @@ func (service *Service) newHumanInspector(
 		maxResults,
 	)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Create manifest inspector failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Create manifest inspector failed", "err", err)
 
 		return nil, fmt.Errorf("create manifest inspector: %w", err)
 	}
@@ -552,7 +610,7 @@ func (run *humanPipelineRun) executeSmallPR(ctx context.Context) error {
 	run.recordUsage(proseModels, proseRequests)
 
 	if smallErr != nil || proseErr != nil {
-		return run.handleStageError(ctx, errors.Join(smallErr, proseErr))
+		return run.handleSmallPRStageFailure(ctx, smallErr, proseErr)
 	}
 
 	needsSynthesis := (len(smallResult.Findings) > 0 && len(proseFindings) > 0) ||
@@ -569,6 +627,35 @@ func (run *humanPipelineRun) executeSmallPR(ctx context.Context) error {
 	}
 
 	return run.publish(ctx, run.directSmallPRPayload(smallResult, proseFindings))
+}
+
+func (run *humanPipelineRun) handleSmallPRStageFailure(
+	ctx context.Context,
+	smallErr error,
+	proseErr error,
+) error {
+	if ctx.Err() != nil ||
+		errors.Is(smallErr, errHeadMoved) ||
+		errors.Is(proseErr, errHeadMoved) ||
+		errors.Is(smallErr, errHumanWorkerPanic) ||
+		errors.Is(proseErr, errHumanWorkerPanic) {
+		return run.handleStageError(ctx, errors.Join(smallErr, proseErr))
+	}
+
+	failures := make([]chunkFailure, 0, smallPRParallelPasses)
+	if smallErr != nil {
+		run.cp.PendingAreas = []string{smallPRAreaID}
+		failures = append(failures, chunkFailure{chunk: smallPRAreaChunkIndex, err: smallErr})
+	}
+
+	if proseErr != nil {
+		run.cp.ProseCompleted = false
+		failures = append(failures, chunkFailure{chunk: smallPRProseChunkIndex, err: proseErr})
+	} else {
+		run.cp.ProseCompleted = true
+	}
+
+	return run.concludeIncomplete(ctx, failures)
 }
 
 func (run *humanPipelineRun) handleStageError(ctx context.Context, err error) error {

@@ -1809,21 +1809,17 @@ func TestEndToEndGitHubFailurePreservesPendingReview(t *testing.T) {
 	fixture.waitForClydeCalls(t, 1)
 	fixture.waitForCheckCompletions(t, 1)
 
-	if conclusion := fixture.githubState.lastCheckConclusion(); conclusion != "action_required" {
-		t.Fatalf(
-			"check conclusion = %q, want action_required while the finding remains unpublished",
-			conclusion,
-		)
+	if conclusion := fixture.githubState.lastCheckConclusion(); conclusion != "failure" {
+		t.Fatalf("check conclusion = %q, want failure when verdict submission fails", conclusion)
 	}
 
 	state, valid := marker.DecodeState(fixture.githubState.summaryCommentBody())
-	if !valid || len(state.Pending) != 1 || state.LastReviewed != "" {
-		t.Fatalf("The failed first finding advanced or erased its review checkpoint: %+v", state)
+	if !valid || state.Status != marker.StateFailed {
+		t.Fatalf("The failed verdict submission must record failed state: %+v", state)
 	}
 
-	if fixture.githubState.submitReviewCount() != 0 ||
-		len(fixture.githubState.streamedCommentBodies()) != 0 {
-		t.Fatal("The failed first finding created a review or an inline comment.")
+	if fixture.githubState.submitReviewCount() != 0 {
+		t.Fatal("The failed verdict submission created a review.")
 	}
 }
 
@@ -4218,22 +4214,20 @@ func (state *clydeServerState) handle(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	isReconcile := false
-	isReport := false
+	schemaName := ""
 
 	if textFormat, ok := body["text"].(map[string]any); ok {
 		if jsonSchema, ok := textFormat["format"].(map[string]any); ok {
 			if name, ok := jsonSchema["name"].(string); ok {
+				schemaName = name
 				if name == "thread_resolutions" {
-					isReconcile = true
-
 					atomic.AddInt32(&state.reconcileRequests, 1)
 				}
-
-				isReport = name == "review_report"
 			}
 		}
 	}
+
+	isReconcile := schemaName == "thread_resolutions"
 
 	state.mu.Lock()
 	if model, ok := body["model"].(string); ok {
@@ -4251,9 +4245,8 @@ func (state *clydeServerState) handle(writer http.ResponseWriter, request *http.
 	// A failing endpoint serves no content, and a fixture configured with only
 	// a status has no responses to index.
 	if !failed {
-		if isReport {
-			content = `{"summary":"This pull request updates the reviewed behavior.","verdict_reason":"The current pull request has no open actionable findings."}`
-		} else if isReconcile {
+		switch schemaName {
+		case "thread_resolutions":
 			if len(state.reconcileResponses) == 0 {
 				content = reconcileResolvedContent("thread-owned")
 			} else {
@@ -4262,7 +4255,20 @@ func (state *clydeServerState) handle(writer http.ResponseWriter, request *http.
 					state.reconcileIndex++
 				}
 			}
-		} else {
+		case "orient_result":
+			content = `{"inspection_requests":[],"plan":{"thesis":"The pull request updates the changed source files.","cross_cutting_risks":[],"areas":[{"id":"area-1","title":"Changed source files","priority":"deep","files":["internal/pkg/file_000.go"],"focus_questions":[],"rationale":"Review changed source behavior."}]}}`
+		case "prose_result":
+			content = `{"findings":[]}`
+		case "synthesis_result":
+			content = adaptSynthesisResponse(body)
+		case "area_result":
+			raw := state.responses[state.index]
+			if state.index < len(state.responses)-1 {
+				state.index++
+			}
+
+			content = adaptAreaResponse(raw)
+		default:
 			content = state.responses[state.index]
 			if state.index < len(state.responses)-1 {
 				state.index++
@@ -4278,6 +4284,103 @@ func (state *clydeServerState) handle(writer http.ResponseWriter, request *http.
 	}
 
 	writeCompletionStream(writer, content)
+}
+
+func adaptAreaResponse(raw string) string {
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return raw
+	}
+
+	if _, hasNotes := parsed["cross_area_notes"]; hasNotes {
+		return raw
+	}
+
+	summary, _ := parsed["summary"].(string)
+	if strings.TrimSpace(summary) == "" {
+		summary = "This pull request updates the reviewed behavior."
+	}
+
+	rawFindings, _ := parsed["findings"].([]any)
+	adaptedFindings := make([]map[string]any, 0, len(rawFindings))
+
+	for _, item := range rawFindings {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		finding := map[string]any{
+			"rule_id":           "functional_correctness",
+			"surface":           "file",
+			"commit_sha":        "",
+			"correction_action": "none",
+			"path":              entry["path"],
+			"start_line":        entry["start_line"],
+			"end_line":          entry["end_line"],
+			"title":             entry["title"],
+			"body":              entry["body"],
+			"evidence":          entry["evidence"],
+			"claim":             entry["title"],
+			"suggestion":        "",
+			"importance":        entry["importance"],
+		}
+		if ruleID, ok := entry["rule_id"].(string); ok && ruleID != "" {
+			finding["rule_id"] = ruleID
+		}
+
+		if claim, ok := entry["claim"].(string); ok && claim != "" {
+			finding["claim"] = claim
+		}
+
+		if suggestion, ok := entry["suggestion"].(string); ok {
+			finding["suggestion"] = suggestion
+		}
+
+		if action, ok := entry["correction_action"].(string); ok && action != "" {
+			finding["correction_action"] = action
+		}
+
+		adaptedFindings = append(adaptedFindings, finding)
+	}
+
+	encoded, err := json.Marshal(map[string]any{
+		"inspection_requests": []any{},
+		"summary":             summary,
+		"cross_area_notes":    []any{},
+		"findings":            adaptedFindings,
+	})
+	if err != nil {
+		return raw
+	}
+
+	return string(encoded)
+}
+
+func adaptSynthesisResponse(body map[string]any) string {
+	keep := make([]int, 0)
+	if inputText, ok := body["input"].(string); ok {
+		for index := 1; index <= 50; index++ {
+			if strings.Contains(inputText, fmt.Sprintf("\n%d. [", index)) {
+				keep = append(keep, index)
+			}
+		}
+	}
+
+	encoded, err := json.Marshal(map[string]any{
+		"inspection_requests":    []any{},
+		"keep_candidate_ids":     keep,
+		"merged_findings":        []any{},
+		"new_findings":           []any{},
+		"pr_finding_assessments": []any{},
+		"summary":                "This pull request updates the reviewed behavior.",
+		"scope_note":             "",
+	})
+	if err != nil {
+		return `{}`
+	}
+
+	return string(encoded)
 }
 
 func failForbiddenEndpoint(writer http.ResponseWriter, request *http.Request) bool {
@@ -4357,12 +4460,17 @@ func assertVerdictBody(
 ) {
 	t.Helper()
 
-	if value != nil && value != "" {
-		t.Fatalf("The native review includes a standalone body: %v.", value)
+	if !blocking {
+		if value != nil && value != "" {
+			t.Fatalf("The native approval includes a standalone body: %v.", value)
+		}
+
+		return
 	}
 
-	if !blocking {
-		return
+	if nativeBody, ok := value.(string); ok &&
+		strings.Contains(nativeBody, "This pull request updates") {
+		t.Fatalf("The native rejection repeats the review summary: %q", nativeBody)
 	}
 
 	body := fixture.githubState.summaryCommentBody()

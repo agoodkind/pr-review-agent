@@ -30,6 +30,9 @@ type metadataFallbackStage string
 
 const (
 	metadataFallbackReview      metadataFallbackStage = "review_result"
+	metadataFallbackArea        metadataFallbackStage = "area_result"
+	metadataFallbackProse       metadataFallbackStage = "prose_result"
+	metadataFallbackSynthesis   metadataFallbackStage = "synthesis_result"
 	metadataFallbackReport      metadataFallbackStage = "review_report"
 	metadataFallbackAssessments metadataFallbackStage = "metadata_finding_assessments"
 	metadataFallbackConsolidate metadataFallbackStage = "finding_consolidation"
@@ -139,6 +142,37 @@ func TestMetadataProviderFallbackPreservesUsageAndTheStandingDecision(t *testing
 						var err error
 
 						switch payload.Text.Format.Name {
+						case metadataFallbackArea:
+							response, err = json.Marshal(
+								struct {
+									domain.AreaResult
+									InspectionRequests []review.InspectionRequest `json:"inspection_requests"`
+								}{
+									AreaResult: domain.AreaResult{
+										Summary:        metadataFallbackDescription,
+										Findings:       []domain.Finding{},
+										CrossAreaNotes: []string{},
+									},
+									InspectionRequests: []review.InspectionRequest{},
+								},
+							)
+						case metadataFallbackProse:
+							proseFindings := []domain.Finding{}
+							if capture.initial {
+								proseFindings = []domain.Finding{finding}
+							}
+
+							response, err = json.Marshal(
+								struct {
+									Findings []domain.Finding `json:"findings"`
+								}{
+									Findings: proseFindings,
+								},
+							)
+						case metadataFallbackSynthesis:
+							response = []byte(
+								`{"summary":"` + metadataFallbackDescription + `","scope_note":"","keep_candidate_ids":[1],"merged_findings":[],"new_findings":[],"pr_finding_assessments":[],"inspection_requests":[]}`,
+							)
 						case metadataFallbackReview:
 							result := domain.ReviewResult{OmissionsAcceptable: true}
 							if capture.initial {

@@ -210,7 +210,8 @@ func (session *synthesisSession) call(ctx context.Context) (SynthesisCompletion,
 
 	completion, callErr := session.model.Synthesize(ctx, prompt)
 	if callErr != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 3 synthesis model request failed", "err", callErr)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 3 synthesis model request failed", "err", callErr)
 
 		return empty, fmt.Errorf("synthesize review: %w", callErr)
 	}
@@ -823,7 +824,8 @@ func (session *synthesisSession) finalize(
 	var empty synthesizedOutcome
 
 	if err := result.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 3 synthesis returned an invalid result", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Stage 3 synthesis returned an invalid result", "err", err)
 
 		return empty, fmt.Errorf("%w: %w", errSynthesisResultInvalid, err)
 	}
@@ -1086,22 +1088,22 @@ func finalizeSynthesisFileFindings(
 		return nil
 	}
 
-	collapsed := collapseChunkCandidates(ctx, findings)
-	filtered := make([]domain.Finding, 0, len(collapsed))
+	unanswered := make([]domain.Finding, 0, len(findings))
 
-	for _, finding := range collapsed {
+	for _, finding := range findings {
 		if match, answered := disputes.answered(finding); answered {
 			logSuppressed(ctx, layerOpenThreads, finding, match)
 
 			continue
 		}
 
-		filtered = append(filtered, finding)
+		unanswered = append(unanswered, finding)
 	}
 
-	sortFindings(filtered)
+	collapsed := collapseChunkCandidates(ctx, unanswered)
+	sortFindings(collapsed)
 
-	return filtered
+	return collapsed
 }
 
 func dedupeFindingsBy(

@@ -150,7 +150,8 @@ func reviewSmallPullRequest(
 
 		completion, callErr := model.ReviewArea(ctx, prompt)
 		if callErr != nil {
-			gklog.L(ctx).WarnContext(ctx, "Small pull request review call failed", "err", callErr)
+			logger := gklog.L(ctx)
+			logger.WarnContext(ctx, "Small pull request review call failed", "err", callErr)
 
 			return empty, fmt.Errorf("review small pull request: %w", callErr)
 		}
@@ -235,7 +236,8 @@ func collectSmallPRInlinedDiffs(
 
 		diffText, fileRows, err := diff.ReadFileDiff(manifest, file.Path, 0, 0, 0)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Read manifest diff for small pull request failed",
 				"path",
@@ -275,7 +277,8 @@ func encodeChangedRowsAnchor(
 
 	encoded, err := json.Marshal(rows)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Encode changed source rows failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Encode changed source rows failed", "err", err)
 
 		return "", fmt.Errorf("encode changed source rows: %w", err)
 	}
@@ -444,13 +447,20 @@ func (tracker *inspectionTracker) runBatch(
 
 		key := request
 		key.Reason = ""
+		if key.Operation == InspectionReadFile &&
+			key.StartLine == 0 &&
+			(key.Query == "" || key.EndLine > 0) {
+			key.StartLine = 1
+		}
+
 		if _, seen := tracker.completed[key]; seen {
 			continue
 		}
 
 		output, err := tracker.inspector.Inspect(ctx, request)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			gklog.L(ctx).WarnContext(ctx, "Inspection request interrupted", "err", ctxErr)
+			logger := gklog.L(ctx)
+			logger.WarnContext(ctx, "Inspection request interrupted", "err", ctxErr)
 
 			return executed, fmt.Errorf("inspection interrupted: %w", ctxErr)
 		}
@@ -557,7 +567,8 @@ func measureStageRequestBytes(
 	if sizer, ok := model.(HumanReviewSizer); ok {
 		size, err := measure(sizer, prompt)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Provider request measurement failed",
 				"stage",

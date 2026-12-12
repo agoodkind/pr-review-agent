@@ -118,7 +118,8 @@ func runAreaAgent(
 
 		completion, callErr := model.ReviewArea(ctx, prompt)
 		if callErr != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Stage 2 area review model request failed",
 				"area_id",
@@ -178,7 +179,8 @@ func validateAreaAgentInputs(
 	}
 
 	if err := area.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(
+		logger := gklog.L(ctx)
+		logger.WarnContext(
 			ctx,
 			"Stage 2 review area validation failed",
 			"area_id",
@@ -303,7 +305,8 @@ func collectAreaInlinedDiffs(
 	for _, file := range areaFiles {
 		diffText, fileRows, err := diff.ReadFileDiff(manifest, file.Path, 0, 0, 0)
 		if err != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Read manifest diff for area review failed",
 				"path",

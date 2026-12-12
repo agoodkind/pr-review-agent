@@ -139,7 +139,8 @@ func orientPullRequest(
 
 		completion, err := model.Orient(ctx, prompt)
 		if err != nil {
-			gklog.L(ctx).WarnContext(ctx, "Stage 1 orientation model request failed", "err", err)
+			logger := gklog.L(ctx)
+			logger.WarnContext(ctx, "Stage 1 orientation model request failed", "err", err)
 
 			return emptyPlan, models.names, requestCount, fmt.Errorf("orient pull request: %w", err)
 		}
@@ -175,15 +176,17 @@ func finalizeOrientPlan(
 ) (domain.ReviewPlan, error) {
 	var emptyPlan domain.ReviewPlan
 
+	logger := gklog.L(ctx)
+
 	if err := plan.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 1 orientation returned an invalid plan", "err", err)
+		logger.WarnContext(ctx, "Stage 1 orientation returned an invalid plan", "err", err)
 
 		return emptyPlan, fmt.Errorf("%w: %w", errOrientPlanIncomplete, err)
 	}
 
 	normalized, err := normalizeReviewPlan(ctx, plan, manifest, settings)
 	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Stage 1 plan normalization failed", "err", err)
+		logger.WarnContext(ctx, "Stage 1 plan normalization failed", "err", err)
 
 		return emptyPlan, fmt.Errorf("normalize review plan: %w", err)
 	}
@@ -259,7 +262,8 @@ func normalizeReviewPlan(
 	}
 
 	if err := normalized.Validate(); err != nil {
-		gklog.L(ctx).WarnContext(ctx, "Normalized review plan validation failed", "err", err)
+		logger := gklog.L(ctx)
+		logger.WarnContext(ctx, "Normalized review plan validation failed", "err", err)
 
 		return emptyPlan, fmt.Errorf("validate normalized review plan: %w", err)
 	}
@@ -309,7 +313,8 @@ func filterPlanAreas(
 		}
 
 		if err := area.Priority.Validate(); err != nil {
-			gklog.L(ctx).WarnContext(
+			logger := gklog.L(ctx)
+			logger.WarnContext(
 				ctx,
 				"Review area priority validation failed",
 				"area_id",
