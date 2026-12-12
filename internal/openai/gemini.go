@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4/responses"
 	"google.golang.org/genai"
 
 	"goodkind.io/gklog"

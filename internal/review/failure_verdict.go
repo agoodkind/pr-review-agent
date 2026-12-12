@@ -353,10 +353,6 @@ func (service *Service) terminalFailureDetail(
 	job domain.ReviewJob,
 	cause error,
 ) (string, error) {
-	if _, validation := errors.AsType[*AssessmentValidationError](cause); validation {
-		return "", nil
-	}
-
 	var rendering renderState
 	detail := rendering.capture(publicFailureDetail(job))
 	if cause == nil || !unexpectedFailure(cause) {

@@ -53,11 +53,15 @@ func parseAssessmentSnapshot(body string) assessmentSnapshot {
 		snapshot.omissionsAccepted = accepted
 	}
 
-	for _, path := range assessmentPaths(structuralShortfall{Hunks: snapshot.omissions}) {
+	for _, hunk := range snapshot.omissions {
+		if hunk.Target != nil {
+			continue
+		}
+
 		covered := false
 
 		for _, assessment := range snapshot.fileAssessments {
-			if assessment.Path == path &&
+			if assessment.Path == hunk.Path &&
 				(assessment.PermitsContentExclusion() || assessment.Action == domain.FileActionReview && assessment.Reviewed) {
 				covered = true
 			}

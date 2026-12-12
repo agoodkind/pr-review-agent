@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/review"
 )
@@ -21,10 +22,10 @@ func TestLivePublicInspectionPrimarySources(t *testing.T) {
 		t.Skip("Set PR_AGENT_LIVE_PUBLIC_INSPECTION=1 to read the public primary sources.")
 	}
 	fixture := newInspectionGitFixture(t)
-	inspector, err := review.NewInspector(
+	inspector, err := review.NewManifestInspector(
 		fixture.source,
 		fixture.ref,
-		fixture.files,
+		diff.Manifest{},
 		policytest.Load(t),
 		12000,
 		6,

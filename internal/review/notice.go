@@ -156,10 +156,6 @@ func (service *Service) reportFailedCheck(
 // A failed model call never reaches here. It leaves its chunk pending rather
 // than failing the run, so the neutral check reports it instead.
 func failureTitle(stage string, cause error) string {
-	if _, valid := errors.AsType[*AssessmentValidationError](cause); valid {
-		return checkFailureAssessmentValidation
-	}
-
 	switch terminalFailureClass(cause) {
 	case config.FailureDailyBudget:
 		return checkFailureDailyBudget

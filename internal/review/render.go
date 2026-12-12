@@ -31,6 +31,7 @@ type Summary struct {
 	DecisionReason             string
 	ApprovalWithheld           bool
 	Report                     Report
+	ScopeNote                  string
 	OmissionsAccepted          bool
 	// Blocking states what a requesting-changes verdict is waiting on, one
 	// entry per cause. A block that names nothing reads as a silent repeat, so
@@ -48,6 +49,7 @@ type Summary struct {
 	Published               []domain.Finding
 	Fallback                []domain.Finding
 	Metadata                []domain.Finding
+	PRFindings              []domain.Finding
 	metadataForSummary      []domain.Finding
 	metadataCheckpoint      *findingCheckpoint
 	fallbackCheckpoint      *findingCheckpoint
@@ -82,12 +84,16 @@ func (summary Summary) Verdict() (string, error) {
 						Decision          domain.ReviewDecision
 						Metadata          bool
 						MetadataInSummary bool
+						PRFindings        bool
+						HasInline         bool
 					}{
 						Decision: summary.Decision,
 						Metadata: len(
 							unpublishedSummaryFindings(summary, summary.Metadata),
 						) > 0,
 						MetadataInSummary: len(summary.metadataForSummary) > 0,
+						PRFindings:        len(summary.PRFindings) > 0,
+						HasInline:         len(summary.Blocking) > 0 || len(summary.Published) > 0,
 					},
 				),
 			),
@@ -120,35 +126,6 @@ func RenderDetails(summary Summary, statuses ...ProviderStatus) (string, error) 
 	return rendering.finish(rendering.capture(renderRawDetails(summary)))
 }
 
-func acceptedFileScope(summary Summary) bool {
-	if !summary.OmissionsAccepted || summary.Failed {
-		return false
-	}
-
-	excluded := false
-
-	for _, assessment := range summary.FileAssessments {
-		switch assessment.Action {
-		case domain.FileActionExclude:
-			if !assessment.PermitsContentExclusion() {
-				return false
-			}
-
-			excluded = true
-		case domain.FileActionReview:
-			if !assessment.Reviewed {
-				return false
-			}
-		case domain.FileActionInspectRelated, domain.FileActionGap:
-			return false
-		default:
-			return false
-		}
-	}
-
-	return excluded
-}
-
 // RenderBody renders the single visible GitHub review summary.
 func RenderBody(summary Summary) (string, error) {
 	var rendering renderState
@@ -156,6 +133,10 @@ func RenderBody(summary Summary) (string, error) {
 	if summary.Decision != domain.ReviewDecisionApprove ||
 		strings.TrimSpace(summary.Report.Summary) != "" {
 		parts = append(parts, rendering.capture(renderReportSection(summary.Report)))
+	}
+
+	if scopeNote := rendering.capture(renderScopeNoteSection(summary.ScopeNote)); scopeNote != "" {
+		parts = append(parts, scopeNote)
 	}
 
 	if summary.FileAssessmentsDisplay == reviewrules.FindingsExpanded {
@@ -208,6 +189,58 @@ func renderReportSection(report Report) (string, error) {
 	)
 }
 
+func renderScopeNoteSection(scopeNote string) (string, error) {
+	var rendering renderState
+
+	value := sanitizeReportText(scopeNote)
+	if value == "" {
+		return rendering.finish("")
+	}
+
+	return rendering.finish(
+		rendering.capture(renderOutputTemplate("output.scope_note", reflect.ValueOf(value))),
+	)
+}
+
+func renderPRFindings(findings []domain.Finding) (string, error) {
+	var rendering renderState
+
+	if len(findings) == 0 {
+		return rendering.finish("")
+	}
+
+	sorted := append([]domain.Finding(nil), findings...)
+	sortFindings(sorted)
+
+	type prFindingDisplay struct {
+		Title string
+		Body  string
+	}
+
+	sections := make([]prFindingDisplay, 0, len(sorted))
+	for _, finding := range sorted {
+		if finding.EffectiveSurface() != domain.FindingPullRequest || finding.Validate() != nil {
+			continue
+		}
+
+		sections = append(
+			sections,
+			prFindingDisplay{
+				Title: sanitizeReportText(finding.Title),
+				Body:  sanitizeReportText(finding.Body),
+			},
+		)
+	}
+
+	if len(sections) == 0 {
+		return rendering.finish("")
+	}
+
+	return rendering.finish(
+		rendering.capture(renderOutputTemplate("output.pr_findings", reflect.ValueOf(sections))),
+	)
+}
+
 func renderReportSummary(report Report) (string, error) {
 	var rendering renderState
 	value := sanitizeReportText(report.Summary)
@@ -241,7 +274,8 @@ const (
 func renderVerdictSection(summary Summary, blockWithdrawn bool) (string, error) {
 	var rendering renderState
 	if summary.Decision == domain.ReviewDecisionApprove &&
-		strings.TrimSpace(summary.Report.Summary) == "" {
+		strings.TrimSpace(summary.Report.Summary) == "" &&
+		len(summary.PRFindings) == 0 {
 		return "", nil
 	}
 
@@ -695,17 +729,6 @@ func renderFailureNotice(outcome domain.AssessmentOutcome) (string, error) {
 	return renderOutputTemplate("output.failure_notice", reflect.ValueOf(data))
 }
 
-// RenderSkipBody renders the notice when admission declines a delta.
-// The notice omits the review marker because the admission gate declines the
-// delta before any model call and does not operate on review objects.
-func RenderSkipBody(reason string) (string, error) {
-	var rendering renderState
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.skipped", reflect.ValueOf(reason))),
-	)
-}
-
 // RenderProgressBody shows the commit under review.
 func RenderProgressBody(head domain.HeadSHA, _ int) (string, error) {
 	return RenderStartedBody(head)
@@ -765,17 +788,6 @@ func RenderIncompleteBody(
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.review_body", reflect.ValueOf(parts))),
 	)
-}
-
-func replaceBlockingReason(reasons []string, oldReason string, newReason string) []string {
-	replaced := append([]string{}, reasons...)
-	for index, reason := range replaced {
-		if reason == oldReason {
-			replaced[index] = newReason
-		}
-	}
-
-	return replaced
 }
 
 // chunkCount names a number of chunks without the plural mismatch a bare

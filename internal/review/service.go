@@ -253,6 +253,10 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 // For example:
 //
 //	job, admitted, err := service.Admit(ctx, job)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(admitted, job.CheckRunID)
 func (service *Service) Admit(
 	parent context.Context,
 	job domain.ReviewJob,
@@ -301,7 +305,9 @@ func (service *Service) Admit(
 //
 // For example:
 //
-//	err := service.Reject(ctx, job, cause)
+//	if err := service.Reject(ctx, job, cause); err != nil {
+//		return err
+//	}
 func (service *Service) Reject(parent context.Context, job domain.ReviewJob, cause error) error {
 	if job.CheckRunID == 0 || job.CheckRunStatus == "completed" {
 		return nil
@@ -409,43 +415,7 @@ func (service *Service) reviewOwedWork(
 		)
 	}
 
-	previousPolicy := state.PolicyRevision
-	state = bindCheckpointPolicy(state, pullRequest, service.reviewPolicy, settings)
-	policyChanged := previousPolicy != state.PolicyRevision
-	// Forcing is something a delivery does once, not on every attempt of itself.
-	// A delivery is admitted again whenever its check run is short of completed,
-	// and the check run is created before the review publishes anything, so the
-	// same force request can reach here after an earlier attempt already reviewed
-	// the pull request and posted what it found. Forcing again there re-reads
-	// every chunk and republishes the verdict to say what the pull request
-	// already says.
-	//
-	// The state naming this delivery as the one that cleared it is the record
-	// that the forcing already happened, and it is the only record there is: the
-	// review queue is in memory and dies with the container. An attempt that died
-	// before writing anything leaves no such record, so it forces from scratch,
-	// which is right, because none of its forced work landed either.
-	fromScratch := job.Forced && !stateClearedByThisDelivery(state, hasState, job)
-	if fromScratch {
-		// The clearing is recorded before it is done, so the run that resumes
-		// this one finds the record whatever it interrupted.
-		state.ForcedBy = job.DeliveryID
-		// A label asks for the whole pull request again, so nothing an earlier
-		// run recorded may narrow this one. The marker itself stays where it is:
-		// this run rewrites it the way any run does, so the next ordinary push
-		// resumes from what this run actually reviewed.
-		//
-		// The baseline goes with the chunk lists, and it has to. This pass
-		// derives its chunks from the whole pull request, so the ids it leaves
-		// pending name whole pull request chunks. Writing those beside the old
-		// baseline would leave a marker that contradicts itself: the next run
-		// would compare that commit against the head, derive an empty range,
-		// find none of the pending ids in it, and advance the baseline over
-		// chunks nobody ever read.
-		state.LastReviewed = ""
-		state.Pending = nil
-		state.Completed = nil
-	}
+	state, fromScratch := service.prepareOwedState(state, hasState, pullRequest, job, settings)
 
 	// Nothing is owed when the checkpoint already names this head with no chunk
 	// pending. Deciding that here, rather than letting the collector compare a
@@ -455,110 +425,38 @@ func (service *Service) reviewOwedWork(
 		return service.refreshReviewedCheck(ctx, job, reviews, settings)
 	}
 
-	// Admission runs before reconciliation. Reconciliation makes a model call
-	// and resolves threads, so running it first would spend both on the exact
-	// delta admission exists to refuse.
-	work, stop, err := service.collectAndAdmit(
-		ctx,
-		job,
-		pullRequest,
-		checkRun,
-		"",
-		progress,
-		settings,
-	)
-	if stop {
-		return err
-	}
-
-	// The pull request is told the review began here, and no earlier. Every exit
-	// above this line is a run that reviews nothing, admission included, and it
-	// writes its own account of why. One of them announcing a start first would
-	// leave the comment saying a review is under way that nobody is having, and
-	// a declined delta would say it twice and contradict itself.
-	pass, err := service.prepareOwedPass(
+	return service.reviewOwedWorkHuman(
 		ctx,
 		job,
 		checkRun,
 		pullRequest,
 		reviews,
-		work,
 		startedAt,
 		progress,
 		settings,
-		owedPreparation{
-			state:         &state,
-			hasState:      hasState,
-			fromScratch:   fromScratch,
-			policyChanged: policyChanged,
-		},
-	)
-	if err != nil {
-		return err
-	}
-
-	state, err = service.reviewDelta(ctx, job, head, state, pass)
-	service.applyPass(ctx, pass, progress)
-
-	if err != nil {
-		if errors.Is(err, errHeadMoved) {
-			return service.cancelCheck(ctx, job, checkRun.ID)
-		}
-
-		return service.failCheck(
-			ctx,
-			job,
-			checkRun.ID,
-			progress.summary(service.now()),
-			checkFailureAnalysis,
-			err,
-		)
-	}
-
-	return service.publish(
-		ctx,
-		job,
-		head,
-		checkRun,
-		reviews,
-		pass,
 		state,
-		startedAt,
-		progress,
-		settings,
+		fromScratch,
 	)
 }
 
-// applyPass records what the chunk loop learned on the progress the failure and
-// summary outputs both render from.
-func (service *Service) applyPass(ctx context.Context, pass *chunkPass, progress *reviewProgress) {
-	logger := gklog.L(ctx)
-	analysis := pass.analysis()
-	unread := pass.unreadChunks()
-	posted, failed, _ := pass.delivery()
+func (service *Service) prepareOwedState(
+	state marker.State,
+	hasState bool,
+	pullRequest githubapp.PullRequest,
+	job domain.ReviewJob,
+	settings reviewSettings,
+) (marker.State, bool) {
+	state = bindCheckpointPolicy(state, pullRequest, service.reviewPolicy, settings)
+	fromScratch := job.Forced && !stateClearedByThisDelivery(state, hasState, job)
 
-	progress.applyAnalysis(analysis)
-	progress.applyPublished(pass.publishedFindings())
-	progress.metadata, progress.metadataCheckpoint = pass.metadataSnapshot()
-	progress.fallback, progress.fallbackCheckpoint = pass.fallbackSnapshot()
-	progress.metadataRevision = diff.PullRequestRevision(pass.work.PullRequest)
-	progress.fileAssessments = pass.fileAssessments()
-	logChunkFailures(ctx, unread, len(pass.work.Chunks), pass.requestCount())
-	logger.InfoContext(
-		ctx,
-		"review model analysis completed",
-		slog.Int("chunks", len(pass.work.Chunks)),
-		slog.Int("chunks_failed", len(unread)),
-		slog.Int("comments_posted", posted),
-		slog.Int("comments_undelivered", failed),
-		slog.Bool("coverage_complete", analysis.CoverageComplete),
-	)
-
-	if err := logAnalysis(ctx, analysis); err != nil {
-		logger.ErrorContext(ctx, "trace review analysis", slog.String("err", err.Error()))
+	if fromScratch {
+		state.ForcedBy = job.DeliveryID
+		state.LastReviewed = ""
+		state.Pending = nil
+		state.Completed = nil
 	}
 
-	progress.reached("model analysis")
+	return state, fromScratch
 }
 
 // stateClearedByThisDelivery reports whether this forced delivery already
@@ -764,185 +662,6 @@ func (service *Service) checkAlreadySucceeded(
 	return true
 }
 
-func logAnalysis(ctx context.Context, analysis Analysis) error {
-	logger := gklog.L(ctx)
-
-	observedTrace, err := traceFindings(ctx, analysis.Observed)
-	if err != nil {
-		logger.ErrorContext(ctx, "trace observed findings", slog.String("err", err.Error()))
-		return fmt.Errorf("trace observed findings: %w", err)
-	}
-
-	eligibleTrace, err := traceFindings(ctx, analysis.Anchored)
-	if err != nil {
-		logger.ErrorContext(ctx, "trace eligible findings", slog.String("err", err.Error()))
-		return fmt.Errorf("trace eligible findings: %w", err)
-	}
-
-	logger.InfoContext(
-		ctx,
-		"review analysis classified",
-		slog.Bool("coverage_complete", analysis.CoverageComplete),
-		slog.String("decision", string(analysis.Decision)),
-		slog.Any("observed_findings", observedTrace),
-		slog.Any("eligible_findings", eligibleTrace),
-	)
-
-	return nil
-}
-
-// publish closes a review after reloading its current verdict inputs.
-func (service *Service) publish(
-	ctx context.Context,
-	job domain.ReviewJob,
-	head domain.HeadSHA,
-	checkRun githubapp.CheckRun,
-	reviews []githubapp.Review,
-	pass *chunkPass,
-	state marker.State,
-	startedAt time.Time,
-	progress *reviewProgress,
-	settings reviewSettings,
-) error {
-	if len(state.Pending) == 0 && len(state.Unread) == 0 {
-		retained, assessmentErr := service.reassessMetadataFindings(
-			ctx,
-			job,
-			pass.retainedMetadata,
-			pass.work.Metadata,
-			pass.work.PullRequest,
-			settings,
-		)
-		if assessmentErr != nil {
-			return service.failCheck(
-				ctx,
-				job,
-				checkRun.ID,
-				progress.summary(service.now()),
-				checkFailureAnalysis,
-				assessmentErr,
-			)
-		}
-
-		pass.retainedMetadata = retained
-	}
-
-	return service.publishReassessed(
-		ctx,
-		job,
-		head,
-		checkRun,
-		reviews,
-		pass,
-		state,
-		startedAt,
-		progress,
-		settings,
-	)
-}
-
-func (service *Service) publishReassessed(
-	ctx context.Context,
-	job domain.ReviewJob,
-	head domain.HeadSHA,
-	checkRun githubapp.CheckRun,
-	reviews []githubapp.Review,
-	pass *chunkPass,
-	state marker.State,
-	startedAt time.Time,
-	progress *reviewProgress,
-	settings reviewSettings,
-) error {
-	// Reading a commit proves it was reviewed, not that it is still the head. A
-	// verdict submitted here would judge a commit this run never read, so a
-	// moved head ends the run and leaves the work to the push that moved it.
-	currentPullRequest, err := service.publicationPullRequest(
-		ctx,
-		job,
-		diff.PullRequestRevision(pass.work.PullRequest),
-	)
-	if errors.Is(err, errHeadMoved) {
-		return service.cancelCheck(ctx, job, checkRun.ID)
-	}
-
-	if err != nil {
-		return service.failCheck(
-			ctx,
-			job,
-			checkRun.ID,
-			progress.summary(service.now()),
-			checkFailureRefresh,
-			err,
-		)
-	}
-
-	progress.reached("the head refresh")
-
-	inputs, err := service.loadPublicationInputs(ctx, job, checkRun, pass, progress)
-	if err != nil {
-		return err
-	}
-
-	decision, err := service.decidePublication(
-		ctx,
-		job,
-		head,
-		reviews,
-		pass,
-		state,
-		startedAt,
-		settings,
-		inputs,
-	)
-	if err != nil {
-		return err
-	}
-
-	// A head holding something no run can read is settled first. Its shortfall
-	// outlives every later push, so the pending path's promise that the next
-	// push covers it would be false even when chunks are pending too.
-	if decision.shortfall.present() && !decision.omissionsDecided || len(state.Pending) > 0 {
-		if decision.shortfall.present() && !decision.omissionsDecided {
-			return service.concludeStructurallyIncomplete(
-				ctx,
-				job,
-				checkRun,
-				currentPullRequest,
-				state,
-				decision.shortfall,
-				decision.summary,
-				progress,
-				pass,
-			)
-		}
-
-		publicationCtx, cancelPublication := service.publicationContext(ctx)
-		defer cancelPublication()
-
-		return service.concludeIncomplete(
-			publicationCtx,
-			job,
-			checkRun,
-			state,
-			pass,
-			decision.summary,
-			progress,
-		)
-	}
-
-	return service.publishCompletedReview(
-		ctx,
-		job,
-		checkRun,
-		currentPullRequest,
-		head,
-		decision.summary,
-		state,
-		progress,
-		pass,
-	)
-}
-
 // openThreads reads the service's own threads as they stand now, which is one
 // of the two inputs the verdict is computed from.
 //
@@ -977,113 +696,6 @@ func (service *Service) openThreads(
 	logger.InfoContext(ctx, "verdict threads loaded", slog.Any("bot_threads", progress.threads))
 
 	return threads, nil
-}
-
-// publishVerdict writes a changed verdict, then updates the one top level
-// comment and completes the check. An unchanged verdict at this head remains
-// the reviewer's single standing decision.
-func (service *Service) publishVerdict(
-	ctx context.Context,
-	job domain.ReviewJob,
-	checkRun githubapp.CheckRun,
-	summary Summary,
-	state marker.State,
-) error {
-	service.enrichProviderPeriodUsage(ctx, &summary)
-
-	ctx, cancel := service.publicationContext(ctx)
-	defer cancel()
-
-	logger := gklog.L(ctx)
-
-	if acceptedFileScope(summary) {
-		var data reviewrules.PromptData
-
-		note, err := renderPrompt(service.reviewPolicy, "coverage.accepted", data)
-		if err != nil {
-			return err
-		}
-
-		summary.FileAssessmentNote = note
-	}
-
-	var rendered renderState
-	title := rendered.capture(summary.Title())
-	if rendered.err != nil {
-		return rendered.err
-	}
-
-	if err := service.checkpointCompletedPublication(
-		ctx,
-		job,
-		checkRun.ID,
-		summary,
-		state,
-	); err != nil {
-		return err
-	}
-
-	reviews, err := service.github.ListReviews(ctx, job.InstallationID, job.Repository, job.Number)
-	if err != nil {
-		logger.ErrorContext(ctx, "refresh reviews for the verdict", slog.String("err", err.Error()))
-
-		return service.failCheck(ctx, job, checkRun.ID, summary, checkFailureReviews, err)
-	}
-
-	if err := service.publishStandingVerdict(
-		ctx,
-		job,
-		checkRun,
-		&summary,
-		reviews,
-		logger,
-	); err != nil {
-		return err
-	}
-
-	// The one top level comment carries the same body plus the durable state
-	// the chunk loop advanced, so a later invocation resumes from a checkpoint
-	// this run actually reached rather than one it asserted.
-	if err := persistVerdictOutcome(ctx, checkRun.ID, &summary); err != nil {
-		return err
-	}
-
-	body := rendered.capture(RenderBody(summary))
-	details := rendered.capture(RenderDetails(summary))
-	if rendered.err != nil {
-		return rendered.err
-	}
-
-	if err := service.upsertSummaryComment(
-		ctx,
-		job,
-		summaryCommentContent{
-			Prose: body,
-			State: state,
-		},
-	); err != nil {
-		return service.failCheck(ctx, job, checkRun.ID, summary, checkFailureSummary, err)
-	}
-
-	if summary.Decision == domain.ReviewDecisionComment {
-		return service.completeCheckRun(
-			ctx,
-			job.InstallationID,
-			job.Repository,
-			checkRun.ID,
-			checkConclusionDeclined,
-			title,
-			details,
-		)
-	}
-
-	if err := service.succeed(ctx, job, checkRun.ID, title, details); err != nil {
-		return err
-	}
-
-	logger.InfoContext(ctx, "review job completed", slog.Int64("check_run_id", checkRun.ID))
-
-	return nil
 }
 
 func repositoryURL(repo domain.Repository) string {

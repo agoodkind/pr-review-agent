@@ -3,6 +3,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -13,6 +14,16 @@ import (
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
+var (
+	errInspectionRequestRange  = errors.New("inspection requires a reason and a valid line range")
+	errInspectionRefInvalid    = errors.New("inspection ref must be empty, head, or base")
+	errInspectionRefOperation  = errors.New("inspection ref applies only to read_file")
+	errInspectionHunkOperation = errors.New("inspection hunk_index applies only to read_diff")
+	errInspectionQueryRequired = errors.New("repository inspection requires a literal search query")
+	errInspectionURLRequired   = errors.New("URL inspection requires a public source URL")
+	errInspectionUnsupportedOp = errors.New("unsupported inspection operation")
+)
+
 // PolicyHeader renders the finding policy and loaded catalog.
 //
 // The renderer applies the configured importance settings and untrusted
@@ -21,6 +32,10 @@ import (
 // For example:
 //
 //	header, err := PolicyHeader(policy, minimumImportance, importance)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(header)
 func PolicyHeader(
 	policy reviewrules.Policy,
 	minimumImportance int,
@@ -64,18 +79,6 @@ func PolicyHeader(
 	return header, nil
 }
 
-// ClassificationPolicy renders file scope instructions.
-//
-// The classification policy omits the finding catalog and includes file
-// review instructions.
-//
-// For example:
-//
-//	text, err := ClassificationPolicy(policy)
-func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
-	return outputPolicyWithInput(policy, "classification.system", policy.FileReviewInstructions())
-}
-
 // ReconciliationPolicy renders instructions for thread decisions.
 //
 // The renderer combines the configured prose rules with the reconciliation
@@ -84,19 +87,138 @@ func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
 // For example:
 //
 //	text, err := ReconciliationPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "reconcile.system")
 }
 
-// ReportPolicy renders instructions for the final review summary.
+// OrientPolicy renders Stage 1 pull request orientation instructions.
 //
-// The renderer combines the configured prose rules with the report template.
+// The renderer populates the output writing policy, untrusted input policy,
+// and configured orientation request limit before evaluating orient.system.
 //
-// For example:
+// Example:
 //
-//	text, err := ReportPolicy(policy)
-func ReportPolicy(policy reviewrules.Policy) (string, error) {
-	return outputPolicy(policy, "report.system")
+//	text, err := OrientPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func OrientPolicy(policy reviewrules.Policy) (string, error) {
+	return humanOutputPolicy(policy, "orient.system", policy.HumanReview().MaxOrientRequests)
+}
+
+// AreaPolicy renders Stage 2 technical area review instructions.
+//
+// The renderer loads only technical catalog rules and omits prose rules before
+// evaluating area.system.
+//
+// Example:
+//
+//	text, err := AreaPolicy(policy, 7, nil)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func AreaPolicy(
+	policy reviewrules.Policy,
+	minimumImportance int,
+	importance reviewrules.Importance,
+) (string, error) {
+	rules, err := policy.Catalog().TechnicalPrompt(importance)
+	if err != nil {
+		slog.Warn("Technical review catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render technical review catalog: %w", err)
+	}
+
+	return stageRulePolicy(policy, "area.system", minimumImportance, rules)
+}
+
+// ProseAuditPolicy renders Stage 2 dedicated prose audit instructions.
+//
+// The renderer loads only prose catalog rules and omits technical rules before
+// evaluating prose.system.
+//
+// Example:
+//
+//	text, err := ProseAuditPolicy(policy, 7, nil)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func ProseAuditPolicy(
+	policy reviewrules.Policy,
+	minimumImportance int,
+	importance reviewrules.Importance,
+) (string, error) {
+	rules, err := policy.Catalog().ProsePrompt(importance)
+	if err != nil {
+		slog.Warn("Prose review catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render prose review catalog: %w", err)
+	}
+
+	return stageRulePolicy(policy, "prose.system", minimumImportance, rules)
+}
+
+// SynthesisPolicy renders Stage 3 holistic review synthesis instructions.
+//
+// The renderer populates the output writing policy, untrusted input policy,
+// and configured synthesis verification request limit before evaluating
+// synthesis.system.
+//
+// Example:
+//
+//	text, err := SynthesisPolicy(policy)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(text) > 0) // true
+func SynthesisPolicy(policy reviewrules.Policy) (string, error) {
+	return humanOutputPolicy(policy, "synthesis.system", policy.HumanReview().MaxSynthesisRequests)
+}
+
+func humanOutputPolicy(policy reviewrules.Policy, name string, total int) (string, error) {
+	writing, err := policy.Catalog().OutputPolicy()
+	if err != nil {
+		slog.Warn("Output catalog rendering failed", "err", err)
+		return "", fmt.Errorf("render output catalog: %w", err)
+	}
+
+	var data reviewrules.PromptData
+
+	untrusted, err := renderPrompt(policy, "untrusted.policy", data)
+	if err != nil {
+		return "", err
+	}
+
+	data.WritingPolicy = writing
+	data.UntrustedPolicy = untrusted
+	data.Total = total
+
+	return renderPrompt(policy, name, data)
+}
+
+func stageRulePolicy(
+	policy reviewrules.Policy,
+	name string,
+	minimumImportance int,
+	rules string,
+) (string, error) {
+	var data reviewrules.PromptData
+
+	untrusted, err := renderPrompt(policy, "untrusted.policy", data)
+	if err != nil {
+		return "", err
+	}
+
+	data.MinimumImportance = minimumImportance
+	data.Rules = rules
+	data.UntrustedPolicy = untrusted
+
+	return renderPrompt(policy, name, data)
 }
 
 func outputPolicy(policy reviewrules.Policy, name string) (string, error) {
@@ -157,6 +279,7 @@ const truncatedReplyNote = " [reply truncated]"
 // For example:
 //
 //	lines, omitted := FormatReplies(replies, botLogin, budget)
+//	fmt.Println(len(lines), omitted)
 func FormatReplies(replies []domain.ReviewComment, botLogin string, budget int) ([]string, int) {
 	lines := make([]string, 0, len(replies))
 	used := 0
@@ -190,6 +313,7 @@ func FormatReplies(replies []domain.ReviewComment, botLogin string, budget int) 
 // For example:
 //
 //	speaker := ReplySpeaker(reply, botLogin)
+//	fmt.Println(speaker)
 func ReplySpeaker(reply domain.ReviewComment, botLogin string) string {
 	if strings.EqualFold(reply.Author, botLogin) {
 		return reply.Author + " (this service, not a reply from a person)"
@@ -295,6 +419,8 @@ type InspectionRequest struct {
 	Operation InspectionOperation `json:"operation"`
 	Target    string              `json:"target"`
 	Query     string              `json:"query"`
+	Ref       string              `json:"ref,omitempty"`
+	HunkIndex int                 `json:"hunk_index,omitempty"`
 	StartLine int                 `json:"start_line"`
 	EndLine   int                 `json:"end_line"`
 	Reason    string              `json:"reason"`
@@ -304,7 +430,9 @@ type InspectionRequest struct {
 type InspectionOperation string
 
 const (
-	// InspectionReadFile reads source at the reviewed repository head.
+	// InspectionReadDiff reads unified diff hunks from the pull request manifest.
+	InspectionReadDiff InspectionOperation = "read_diff"
+	// InspectionReadFile reads source at the reviewed head or merge base.
 	InspectionReadFile InspectionOperation = "read_file"
 	// InspectionSearchRepository discovers and verifies repository references.
 	InspectionSearchRepository InspectionOperation = "search_repository"
@@ -315,33 +443,48 @@ const (
 // Validate rejects unsupported or malformed inspection requests.
 //
 // Each operation requires the corresponding path, query, or URL and a valid
-// reason and line range.
+// reason, reference selector, hunk index, and line range.
 //
 // For example:
 //
-//	err := request.Validate()
+//	if err := request.Validate(); err != nil {
+//		return err
+//	}
 func (request InspectionRequest) Validate() error {
 	if strings.TrimSpace(request.Reason) == "" || request.StartLine < 0 || request.EndLine < 0 ||
+		request.HunkIndex < 0 ||
 		(request.EndLine > 0 && request.EndLine < request.StartLine) {
-		return fmt.Errorf("inspection requires a reason and a valid line range")
+		return errInspectionRequestRange
+	}
+
+	if request.Ref != "" && request.Ref != "head" && request.Ref != "base" {
+		return errInspectionRefInvalid
+	}
+
+	if request.Ref != "" && request.Operation != InspectionReadFile {
+		return errInspectionRefOperation
+	}
+
+	if request.HunkIndex > 0 && request.Operation != InspectionReadDiff {
+		return errInspectionHunkOperation
 	}
 
 	switch request.Operation {
-	case InspectionReadFile:
+	case InspectionReadDiff, InspectionReadFile:
 		if err := inspectionPath(request.Target, false); err != nil {
 			return err
 		}
 	case InspectionSearchRepository:
 		if strings.TrimSpace(request.Query) == "" ||
 			strings.ContainsAny(request.Query, "\r\n\x00") {
-			return fmt.Errorf("repository inspection requires a literal search query")
+			return errInspectionQueryRequired
 		}
 	case InspectionReadURL:
 		if request.Target == "" || strings.ContainsAny(request.Target, "\r\n\x00") {
-			return fmt.Errorf("URL inspection requires a public source URL")
+			return errInspectionURLRequired
 		}
 	default:
-		return fmt.Errorf("unsupported inspection operation")
+		return errInspectionUnsupportedOp
 	}
 
 	return nil
@@ -359,7 +502,9 @@ type Report struct {
 //
 // For example:
 //
-//	err := report.Validate()
+//	if err := report.Validate(); err != nil {
+//		return err
+//	}
 func (report Report) Validate() error {
 	if err := validateFullSentence("report summary", report.Summary); err != nil {
 		return err
@@ -375,6 +520,7 @@ func (report Report) Validate() error {
 // For example:
 //
 //	report = SanitizeReport(report, limits)
+//	fmt.Println(report.Summary)
 func SanitizeReport(report Report, limits reviewrules.FormattingLimits) Report {
 	report.Summary = firstReportSentences(
 		sanitizeReportProse(report.Summary),
@@ -428,22 +574,52 @@ func validateFullSentence(name string, value string) error {
 	return fmt.Errorf("%s must end as a full sentence", name)
 }
 
-// ReportCompletion is one final report and the model that produced it.
-type ReportCompletion struct {
-	Report Report
-	Model  string
-}
-
 // Model performs the structured completions that decide findings.
 type Model interface {
 	Review(context.Context, string) (Completion, error)
-	Consolidate(context.Context, string) (Consolidation, error)
 }
 
-// Reporter writes the final explanation without changing the review result.
-// Keeping it separate preserves models that only implement finding analysis.
-type Reporter interface {
-	Report(context.Context, string) (ReportCompletion, error)
+// OrientCompletion stores one Stage 1 plan result and its producing model.
+type OrientCompletion struct {
+	Plan               domain.ReviewPlan
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// AreaCompletion stores one Stage 2 area review result and its model.
+type AreaCompletion struct {
+	Result             domain.AreaResult
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// ProseCompletion stores one Stage 2 prose audit result and its model.
+type ProseCompletion struct {
+	Findings []domain.Finding
+	Model    string
+}
+
+// SynthesisCompletion stores one Stage 3 synthesis result and its model.
+type SynthesisCompletion struct {
+	Result             domain.SynthesisResult
+	InspectionRequests []InspectionRequest
+	Model              string
+}
+
+// HumanReviewModel runs structured completions for hybrid review stages.
+type HumanReviewModel interface {
+	Orient(ctx context.Context, prompt string) (OrientCompletion, error)
+	ReviewArea(ctx context.Context, prompt string) (AreaCompletion, error)
+	AuditProse(ctx context.Context, prompt string) (ProseCompletion, error)
+	Synthesize(ctx context.Context, prompt string) (SynthesisCompletion, error)
+}
+
+// HumanReviewSizer measures provider requests for hybrid review stages.
+type HumanReviewSizer interface {
+	OrientRequestBytes(prompt string) (int, error)
+	AreaRequestBytes(prompt string) (int, error)
+	ProseRequestBytes(prompt string) (int, error)
+	SynthesisRequestBytes(prompt string) (int, error)
 }
 
 // Analysis is the aggregated result of every review chunk.
@@ -455,24 +631,6 @@ type Analysis struct {
 	FilesReviewed    int
 	Chunks           int
 	Models           []string
-}
-
-// DecisionFor selects the review decision from finding importance.
-//
-// A finding at or above the configured minimum requests changes. Otherwise
-// the function approves the review.
-//
-// For example:
-//
-//	decision := DecisionFor(findings, minimumImportance)
-func DecisionFor(findings []domain.Finding, minimumImportance int) domain.ReviewDecision {
-	for _, finding := range findings {
-		if finding.Importance >= minimumImportance {
-			return domain.ReviewDecisionRequestChanges
-		}
-	}
-
-	return domain.ReviewDecisionApprove
 }
 
 func sanitizeProse(value string) string {

@@ -34,27 +34,6 @@ func (client *Client) ReviewRequestBytes(prompt string) (int, error) {
 	return maximumPayloadBytes(payloads, err)
 }
 
-// ClassificationRequestBytes measures complete scope requests for enabled providers.
-func (client *Client) ClassificationRequestBytes(prompt string) (int, error) {
-	payloads, err := client.ClassificationRequestPayloads(prompt)
-	return maximumPayloadBytes(payloads, err)
-}
-
-// ClassificationRequestPayloads uses the classification task and native request builders.
-func (client *Client) ClassificationRequestPayloads(prompt string) ([]ReviewRequestPayload, error) {
-	schema, err := MarshalClassificationSchema(client.reviewPolicy)
-	if err != nil {
-		return nil, err
-	}
-
-	return client.stageRequestPayloads(
-		prompt,
-		review.ClassificationPolicy,
-		classificationSchemaName,
-		schema,
-	)
-}
-
 func maximumPayloadBytes(payloads []ReviewRequestPayload, err error) (int, error) {
 	if err != nil {
 		return 0, err
@@ -83,30 +62,6 @@ func (client *Client) ReconcileRequestPayloads(prompt string) ([]ReviewRequestPa
 		reconcileSchemaName,
 		reconcileSchemaJSON,
 	)
-}
-
-// ConsolidateRequestBytes measures complete finding consolidation requests.
-func (client *Client) ConsolidateRequestBytes(prompt string) (int, error) {
-	payloads, err := client.stageRequestPayloads(
-		prompt,
-		review.ConsolidationPolicy,
-		consolidateSchemaName,
-		consolidateSchemaJSON,
-	)
-
-	return maximumPayloadBytes(payloads, err)
-}
-
-// ReportRequestBytes measures complete final report requests.
-func (client *Client) ReportRequestBytes(prompt string) (int, error) {
-	payloads, err := client.stageRequestPayloads(
-		prompt,
-		review.ReportPolicy,
-		reportSchemaName,
-		MarshalReportSchema(client.reviewPolicy),
-	)
-
-	return maximumPayloadBytes(payloads, err)
 }
 
 func (client *Client) stageRequestPayloads(

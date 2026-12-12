@@ -18,6 +18,10 @@ import (
 // For example:
 //
 //	file, err := collector.CollectInspectionFile(ctx, ref, "README.md")
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(file.Path)
 func (collector *Collector) CollectInspectionFile(
 	ctx context.Context,
 	ref domain.PullRequestRef,

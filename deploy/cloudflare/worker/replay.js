@@ -1,9 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import runtime from "../../../runtime.json" with { type: "json" };
 
-import { deliverySettled, dueEntries, isOverdue, nextWakeAt, replayDelayMs } from "./replaylogic.js";
+import { deliverySettled, dueEntries, isOverdue, nextWakeAt, purgeLegacyDriftStorage, replayDelayMs } from "./replaylogic.js";
 import { reassessmentCallback } from "./reassessment.js";
-import { countQueueTransition, driftMutation, driftSnapshot, nextDriftWake, reconcileDrift } from "./drift.js";
 import { fetchActiveReviewService } from "./active-service.js";
 
 const KEY_PREFIX = "delivery:";
@@ -52,12 +51,13 @@ export class WebhookReplayQueue extends DurableObject {
 
   async alarm() {
     const now = Date.now();
-    await reconcileDrift(this.ctx.storage, this.env, now);
+    const moreLegacyDrift = await purgeLegacyDriftStorage(this.ctx.storage);
     const entries = [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()];
     for (const entry of dueEntries(entries, now)) {
       await this.replayOne(entry, now);
     }
     const records = await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX });
+    const reassessmentEnabled = Boolean(runtime.REASSESSMENT?.enabled);
     let dispatched = 0;
     for (const [key, record] of records) {
       if (record.phase === "terminal") {
@@ -69,12 +69,12 @@ export class WebhookReplayQueue extends DurableObject {
             }
           });
         }
-      } else if (record.not_before_ms <= now && dispatched < Number(runtime.REVIEW_WORKERS)) {
+      } else if (reassessmentEnabled && record.not_before_ms <= now && dispatched < Number(runtime.REVIEW_WORKERS)) {
         dispatched += 1;
         await this.reassessOne(record);
       }
     }
-    await this.armAlarm();
+    await this.armAlarm(moreLegacyDrift);
   }
 
   async replayOne(entry, now) {
@@ -113,19 +113,23 @@ export class WebhookReplayQueue extends DurableObject {
     });
   }
 
-  async armAlarm() {
+  async armAlarm(moreLegacyDrift = false) {
     const entries = [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()];
     let wakeAt = nextWakeAt(entries);
     const records = [...(await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX })).values()];
+    const reassessmentEnabled = Boolean(runtime.REASSESSMENT?.enabled);
     for (const record of records) {
+      if (record.phase !== "terminal" && !reassessmentEnabled) {
+        continue;
+      }
       const due = record.phase === "terminal" ? record.retain_until_ms : record.not_before_ms;
       if (wakeAt === null || due < wakeAt) {
         wakeAt = due;
       }
     }
-    const driftWake = await nextDriftWake(this.ctx.storage);
-    if (driftWake !== null && (wakeAt === null || driftWake < wakeAt)) {
-      wakeAt = driftWake;
+    if (moreLegacyDrift) {
+      const nextPurgeAt = Date.now() + 1000;
+      wakeAt = wakeAt === null ? nextPurgeAt : Math.min(wakeAt, nextPurgeAt);
     }
     if (wakeAt === null) {
       await this.ctx.storage.deleteAlarm();
@@ -135,17 +139,10 @@ export class WebhookReplayQueue extends DurableObject {
   }
 
   async reassessmentMutation(payload) {
-    const drift = await driftMutation(this.ctx.storage, payload);
-    if (drift !== null) {
-      if (payload.action !== "query_target" && payload.action !== "read_sweep") {
-        await this.armAlarm();
-      }
-      return drift;
-    }
     if (payload.action === "query") {
       if (payload.key === "") {
         const records = [...(await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX })).values()];
-        return Response.json({ applied: false, record: null, records, ...await driftSnapshot(this.ctx.storage) });
+        return Response.json({ applied: false, record: null, records, next_alarm_ms: await this.ctx.storage.getAlarm() });
       }
       const record = await this.ctx.storage.get(REASSESSMENT_PREFIX + payload.key);
       return Response.json({ applied: false, record: record ?? null });
@@ -161,7 +158,6 @@ export class WebhookReplayQueue extends DurableObject {
       }
       const record = { ...payload.record, version: payload.expected_version + 1 };
       await transaction.put(key, record);
-      await countQueueTransition(transaction, current, record);
       return { applied: true, record };
     });
     await this.armAlarm();

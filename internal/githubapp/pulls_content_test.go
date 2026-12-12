@@ -4,8 +4,17 @@ import (
 	"crypto/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5/plumbing"
+	gitcache "github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/filesystem"
 
 	"goodkind.io/pr-review-agent/internal/domain"
 )
@@ -136,6 +145,7 @@ func TestGetFilePreservesTheExistingContentLimit(t *testing.T) {
 // identity separation and bounded cache entries.
 func TestGitCacheSeparatesInstallationsAndEvictsInactiveRepositories(t *testing.T) {
 	fixture := newGitFixture(t)
+	fixture.cacheResponses = true
 
 	for installation := int64(1); installation <= 33; installation++ {
 		_, installationError := fixture.client.GetFile(
@@ -202,18 +212,115 @@ func TestGitCacheSeparatesInstallationsAndEvictsInactiveRepositories(t *testing.
 func TestGitComparisonBatchesMissingAncestry(t *testing.T) {
 	fixture := newGitFixture(t)
 
-	for index := range 100 {
-		writeGitFixtureFile(
-			t,
-			fixture.directory,
-			"history.txt",
-			strings.Repeat("history\n", index+1),
-		)
-		gitCommand(t, fixture.directory, "add", "history.txt")
-		gitCommand(t, fixture.directory, "commit", "-m", "Extend feature history")
+	store := filesystem.NewStorage(
+		osfs.New(filepath.Join(fixture.directory, ".git")),
+		gitcache.NewObjectLRUDefault(),
+	)
+	parentHash := plumbing.NewHash(string(fixture.head))
+	parentCommit, err := object.GetCommit(store, parentHash)
+	if err != nil {
+		t.Fatalf("get head commit: %v", err)
 	}
 
-	head := domain.HeadSHA(gitCommand(t, fixture.directory, "rev-parse", "HEAD"))
+	baseTree, err := object.GetTree(store, parentCommit.TreeHash)
+	if err != nil {
+		t.Fatalf("get head tree: %v", err)
+	}
+
+	commitTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for index := range 100 {
+		content := strings.Repeat("history\n", index+1)
+		blobObj := store.NewEncodedObject()
+		blobObj.SetType(plumbing.BlobObject)
+		blobObj.SetSize(int64(len(content)))
+
+		writer, writerErr := blobObj.Writer()
+		if writerErr != nil {
+			t.Fatal(writerErr)
+		}
+
+		if _, writeErr := writer.Write([]byte(content)); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+
+		if closeErr := writer.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+
+		blobHash, storeErr := store.SetEncodedObject(blobObj)
+		if storeErr != nil {
+			t.Fatal(storeErr)
+		}
+
+		entries := make([]object.TreeEntry, 0, len(baseTree.Entries)+1)
+		entries = append(entries, baseTree.Entries...)
+		entries = append(
+			entries,
+			object.TreeEntry{
+				Name: "history.txt",
+				Mode: filemode.Regular,
+				Hash: blobHash,
+			},
+		)
+		sort.Slice(
+			entries,
+			func(i, j int) bool {
+				left := entries[i].Name
+				if entries[i].Mode == filemode.Dir {
+					left += "/"
+				}
+
+				right := entries[j].Name
+				if entries[j].Mode == filemode.Dir {
+					right += "/"
+				}
+
+				return left < right
+			},
+		)
+
+		treeObj := store.NewEncodedObject()
+		if encodeErr := (&object.Tree{Entries: entries}).Encode(treeObj); encodeErr != nil {
+			t.Fatal(encodeErr)
+		}
+
+		treeHash, treeErr := store.SetEncodedObject(treeObj)
+		if treeErr != nil {
+			t.Fatal(treeErr)
+		}
+
+		sig := object.Signature{
+			Name:  "Fixture",
+			Email: "fixture@example.test",
+			When:  commitTime,
+		}
+		commitObj := store.NewEncodedObject()
+		if encodeErr := (&object.Commit{
+			Author:       sig,
+			Committer:    sig,
+			Message:      "Extend feature history\n",
+			TreeHash:     treeHash,
+			ParentHashes: []plumbing.Hash{parentHash},
+		}).Encode(
+			commitObj,
+		); encodeErr != nil {
+			t.Fatal(encodeErr)
+		}
+
+		parentHash, err = store.SetEncodedObject(commitObj)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.SetReference(
+		plumbing.NewHashReference(plumbing.ReferenceName("refs/heads/feature"), parentHash),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	head := domain.HeadSHA(parentHash.String())
 
 	comparison, err := fixture.client.Compare(t.Context(), 77, fixture.repo, fixture.base, head)
 	if err != nil || comparison.MergeBase != fixture.root {

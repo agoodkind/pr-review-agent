@@ -8,10 +8,7 @@ async function forwardToContainer(request, env) {
   if (!env.RUNTIME_CONFIGURATION || !env.REVIEW_CONTAINER) {
     throw new Error("review service requires RUNTIME_CONFIGURATION and REVIEW_CONTAINER bindings");
   }
-  const configuration = await env.RUNTIME_CONFIGURATION.getConfiguration();
-  const container = env.REVIEW_CONTAINER.getByName("review-service");
-  await container.configureRuntime(configuration);
-  return container.fetch(request);
+  return env.REVIEW_CONTAINER.getByName("review-service").fetch(request);
 }
 
 export class ReviewService extends WorkerEntrypoint {

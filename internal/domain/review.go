@@ -15,13 +15,14 @@ import (
 // Zero numeric fields and nil Boolean fields use process configuration.
 // An explicit Boolean overrides process configuration, including false.
 type ReviewSettings struct {
-	ApproveEachCommit *bool         `json:"ApproveEachCommit,omitempty"`
-	MinimumImportance int           `json:"MinimumImportance"`
-	MaxFiles          int           `json:"MaxFiles"`
-	MaxChunks         int           `json:"MaxChunks"`
-	ChunkTimeout      time.Duration `json:"ChunkTimeout"`
-	ChunkConcurrency  int           `json:"ChunkConcurrency"`
-	MaxPromptBytes    int           `json:"MaxPromptBytes"`
+	ApproveEachCommit *bool `json:"ApproveEachCommit,omitempty"`
+	MinimumImportance int   `json:"MinimumImportance"`
+	// MaxFiles and MaxChunks remain accepted compatibility fields that the hybrid review pipeline ignores.
+	MaxFiles         int           `json:"MaxFiles"`
+	MaxChunks        int           `json:"MaxChunks"`
+	ChunkTimeout     time.Duration `json:"ChunkTimeout"`
+	ChunkConcurrency int           `json:"ChunkConcurrency"`
+	MaxPromptBytes   int           `json:"MaxPromptBytes"`
 }
 
 // HeadSHA is a validated pull request head commit identifier.
@@ -141,6 +142,28 @@ const (
 	FindingPullRequestDescription FindingSurface = "pull_request_description"
 	// FindingCommitMessage requires the commit's immutable identifier.
 	FindingCommitMessage FindingSurface = "commit_message"
+	// FindingPullRequest attaches a defect to the pull request itself.
+	FindingPullRequest FindingSurface = "pull_request"
+)
+
+var (
+	errPullRequestFindingLocation = errors.New(
+		"pull request findings cannot set path or commit_sha",
+	)
+	errPullRequestFindingCorrection = errors.New(
+		"pull request findings require correction_action to be none or empty",
+	)
+	errPullRequestFindingSuggestion = errors.New(
+		"pull request findings cannot include a suggestion",
+	)
+	errPullRequestFindingLines = errors.New(
+		"pull request findings require start_line and end_line to be zero",
+	)
+	errPullRequestFindingTitle      = errors.New("finding title is required")
+	errPullRequestFindingBody       = errors.New("finding body is required")
+	errPullRequestFindingEvidence   = errors.New("pull request findings require evidence")
+	errPullRequestFindingRuleID     = errors.New("pull request findings require rule_id")
+	errPullRequestFindingImportance = errors.New("finding importance must be between 1 and 10")
 )
 
 // CorrectionAction distinguishes an unavailable correction from an empty deletion.
@@ -218,6 +241,10 @@ func (finding Finding) Validate() error {
 		return errors.New("finding correction_action is invalid")
 	}
 
+	if finding.EffectiveSurface() == FindingPullRequest {
+		return finding.validatePullRequestFinding()
+	}
+
 	if finding.EffectiveSurface() != FindingFile {
 		if finding.CorrectionAction == CorrectionReplace &&
 			strings.TrimSpace(finding.Suggestion) == "" {
@@ -284,6 +311,10 @@ func (finding Finding) validateSurface() error {
 		if _, err := ParseHeadSHA(string(finding.CommitSHA)); err != nil {
 			return errors.New("commit prose findings require a valid commit_sha")
 		}
+	case FindingPullRequest:
+		if finding.Path != "" || finding.CommitSHA != "" {
+			return errPullRequestFindingLocation
+		}
 	default:
 		return errors.New("finding surface is invalid")
 	}
@@ -303,6 +334,43 @@ func (finding Finding) EffectiveSurface() FindingSurface {
 // Target scopes commit prose to one immutable commit.
 func (finding Finding) Target() FindingTarget {
 	return FindingTarget{Surface: finding.EffectiveSurface(), CommitSHA: finding.CommitSHA}
+}
+
+func (finding Finding) validatePullRequestFinding() error {
+	if finding.CorrectionAction != "" && finding.CorrectionAction != CorrectionNone {
+		return errPullRequestFindingCorrection
+	}
+
+	if finding.Suggestion != "" {
+		return errPullRequestFindingSuggestion
+	}
+
+	if finding.StartLine != 0 || finding.EndLine != 0 {
+		return errPullRequestFindingLines
+	}
+
+	if strings.TrimSpace(finding.Title) == "" {
+		return errPullRequestFindingTitle
+	}
+
+	if strings.TrimSpace(finding.Body) == "" {
+		return errPullRequestFindingBody
+	}
+
+	if strings.TrimSpace(finding.Evidence) == "" {
+		return errPullRequestFindingEvidence
+	}
+
+	if strings.TrimSpace(string(finding.RuleID)) == "" {
+		return errPullRequestFindingRuleID
+	}
+
+	if finding.Importance < MinimumFindingImportance ||
+		finding.Importance > MaximumFindingImportance {
+		return errPullRequestFindingImportance
+	}
+
+	return nil
 }
 
 // ReviewResult is the structured model output for one review pass.

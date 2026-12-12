@@ -8,13 +8,10 @@ package review
 // exists, so the same defect is raised once and not once per push.
 
 import (
-	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 
-	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -327,41 +324,6 @@ func reviewStateFor(decision domain.ReviewDecision) string {
 	default:
 		return ""
 	}
-}
-
-// logPublishedFindings records what the review found against what reached the
-// pull request, so a reader can tell a suppressed finding from a lost one.
-func logPublishedFindings(
-	ctx context.Context,
-	eligible []domain.Finding,
-	published []domain.Finding,
-	posted int,
-	failed int,
-) {
-	logger := gklog.L(ctx)
-
-	eligibleTrace, err := traceFindings(ctx, eligible)
-	if err != nil {
-		logger.ErrorContext(ctx, "trace eligible findings", slog.String("err", err.Error()))
-		return
-	}
-
-	publishedTrace, err := traceFindings(ctx, published)
-	if err != nil {
-		logger.ErrorContext(ctx, "trace published findings", slog.String("err", err.Error()))
-		return
-	}
-
-	logger.InfoContext(
-		ctx,
-		"review findings published",
-		slog.Int("eligible", len(eligible)),
-		slog.Int("published", len(published)),
-		slog.Int("comments_posted", posted),
-		slog.Int("comments_rejected", failed),
-		slog.Any("eligible_findings", eligibleTrace),
-		slog.Any("published_findings", publishedTrace),
-	)
 }
 
 // publicationState decides which findings a run may publish.

@@ -32,6 +32,10 @@ var (
 //
 //	data := reflect.ValueOf(result)
 //	text, err := templates.Render("output.multiline_result", data)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func Render(name string, data reflect.Value) (string, error) {
 	compiled, err := loadTemplates()
 	if err != nil {

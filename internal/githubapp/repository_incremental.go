@@ -31,6 +31,7 @@ type IncrementalHistoryUnavailableError struct {
 // Example:
 //
 //	message := unavailable.Error()
+//	fmt.Println(message)
 func (unavailable *IncrementalHistoryUnavailableError) Error() string {
 	return fmt.Sprintf(
 		"previous review revision %s is unavailable in current Git history",
@@ -47,6 +48,10 @@ func (unavailable *IncrementalHistoryUnavailableError) Error() string {
 // Example:
 //
 //	comparison, err := client.CompareIncremental(ctx, installationID, repo, previous, current)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(comparison.Files))
 func (client *Client) CompareIncremental(
 	ctx context.Context,
 	installationID int64,

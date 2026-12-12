@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
+
+var cachedPolicies sync.Map
 
 // Load resolves policy paths from the repository runtime configuration.
 func Load(tb testing.TB) reviewrules.Policy {
@@ -22,6 +25,11 @@ func Load(tb testing.TB) reviewrules.Policy {
 
 	for {
 		runtimePath := filepath.Join(directory, "runtime.json")
+		if cached, ok := cachedPolicies.Load(runtimePath); ok {
+			if policy, valid := cached.(reviewrules.Policy); valid {
+				return policy
+			}
+		}
 
 		data, readErr := os.ReadFile(runtimePath)
 		if readErr == nil {
@@ -57,6 +65,8 @@ func Load(tb testing.TB) reviewrules.Policy {
 			if err != nil {
 				tb.Fatal(err)
 			}
+
+			cachedPolicies.Store(runtimePath, policy)
 
 			return policy
 		}

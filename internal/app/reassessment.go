@@ -14,17 +14,13 @@ import (
 type callbackAction string
 
 const (
-	callbackPlan      callbackAction = "plan"
-	callbackExecute   callbackAction = "execute"
-	callbackReconcile callbackAction = "reconcile_target"
-	callbackInventory callbackAction = "inventory"
+	callbackPlan    callbackAction = "plan"
+	callbackExecute callbackAction = "execute"
 )
 
 type reassessmentRequest struct {
-	Target *reassessment.Target      `json:"target"`
-	Sweep  *reassessment.SweepCursor `json:"sweep"`
-	Action callbackAction            `json:"action"`
-	Record reassessment.Record       `json:"record"`
+	Action callbackAction      `json:"action"`
+	Record reassessment.Record `json:"record"`
 }
 
 func (handler *handler) handleReassessment(writer http.ResponseWriter, request *http.Request) {
@@ -47,11 +43,6 @@ func (handler *handler) handleReassessment(writer http.ResponseWriter, request *
 	var payload reassessmentRequest
 	if json.Unmarshal(body, &payload) != nil {
 		http.Error(writer, "invalid record", http.StatusBadRequest)
-		return
-	}
-
-	if payload.Action == callbackReconcile || payload.Action == callbackInventory {
-		handler.handleDriftReassessment(writer, request, payload)
 		return
 	}
 
@@ -183,44 +174,6 @@ func (handler *handler) planReassessment(
 	}
 }
 
-func (handler *handler) handleDriftReassessment(
-	writer http.ResponseWriter,
-	request *http.Request,
-	payload reassessmentRequest,
-) {
-	writer.Header().Set("Content-Type", "application/json")
-
-	if payload.Action == callbackInventory && payload.Sweep != nil {
-		result := handler.reassessment.Inventory(request.Context(), *payload.Sweep)
-		if err := json.NewEncoder(writer).Encode(result); err != nil {
-			handler.logger.WarnContext(
-				request.Context(),
-				"encode reassessment inventory",
-				"err",
-				err.Error(),
-			)
-		}
-
-		return
-	}
-
-	if payload.Action == callbackReconcile && payload.Target != nil {
-		result := handler.reassessment.Reconcile(request.Context(), *payload.Target)
-		if err := json.NewEncoder(writer).Encode(result); err != nil {
-			handler.logger.WarnContext(
-				request.Context(),
-				"encode reassessment repair",
-				"err",
-				err.Error(),
-			)
-		}
-
-		return
-	}
-
-	http.Error(writer, "reassessment payload is incomplete", http.StatusBadRequest)
-}
-
 func (handler *handler) suppressScheduledDelivery(
 	ctx context.Context,
 	writer http.ResponseWriter,
@@ -229,13 +182,6 @@ func (handler *handler) suppressScheduledDelivery(
 ) bool {
 	if handler.reassessment == nil {
 		return false
-	}
-
-	if trackErr := handler.reassessment.Track(ctx, *job); trackErr != nil {
-		handler.cache.Release(job.DeliveryID)
-		http.Error(writer, "target registry unavailable", http.StatusBadGateway)
-
-		return true
 	}
 
 	var (

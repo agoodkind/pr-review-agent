@@ -47,37 +47,3 @@ func (service *Service) checkpointRefreshedMetadata(
 		},
 	)
 }
-
-func (service *Service) checkpointCompletedPublication(
-	ctx context.Context,
-	job domain.ReviewJob,
-	checkRunID int64,
-	summary Summary,
-	state marker.State,
-) error {
-	if !completedHeadState(state, job.Head) {
-		return nil
-	}
-
-	pendingPublication := state
-
-	pendingPublication.Status = marker.StateFailed
-	prose, err := RenderBody(summary)
-	if err != nil {
-		return err
-	}
-
-	if err := service.upsertSummaryComment(
-		ctx,
-		job,
-		summaryCommentContent{Prose: prose, State: pendingPublication},
-	); err != nil {
-		return service.failCheck(ctx, job, checkRunID, summary, checkFailureSummary, err)
-	}
-
-	if _, err := service.publicationPullRequest(ctx, job, summary.MetadataRevision); err != nil {
-		return service.failCheck(ctx, job, checkRunID, summary, checkFailureRefresh, err)
-	}
-
-	return nil
-}

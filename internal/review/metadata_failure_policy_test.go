@@ -26,6 +26,7 @@ func TestMetadataReassessmentFailurePreservesTheStandingRejection(t *testing.T) 
 			t.Run(
 				mode+"/"+failure,
 				func(t *testing.T) {
+					t.Parallel()
 					finding := metadataPresentationFinding()
 					current := finding.Evidence
 					model := &sequenceModel{

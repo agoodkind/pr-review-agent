@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"reflect"
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
@@ -58,6 +57,7 @@ func (service *Service) planRefreshedVerdict(
 	inputs verdictRefreshInputs,
 	metadata metadataReviewRecord,
 	metadataReassessed bool,
+	prFindings []domain.Finding,
 	settings reviewSettings,
 ) (refreshedVerdict, error) {
 	var empty refreshedVerdict
@@ -82,29 +82,10 @@ func (service *Service) planRefreshedVerdict(
 	omissionsAccepted := inputs.assessment.omissionsAccepted
 	decisionReason := inputs.assessment.decisionReason
 
-	omissions, omissionsAccepted, decisionReason = updateMetadataOmissions(
-		omissions,
-		omissionsAccepted,
-		decisionReason,
-		metadata,
-	)
-	if len(omissions) > 0 && !omissionsAccepted {
-		if decisionReason == "" {
-			decisionReason, err = renderOutputTemplate(
-				"output.unread-approval-reason",
-				reflect.Value{},
-			)
-			if err != nil {
-				return empty, err
-			}
-		}
-	}
-
-	approvalAllowed := headFullyReviewed && (len(omissions) == 0 || omissionsAccepted) &&
-		!inputs.assessment.approvalWithheld
+	approvalAllowed := headFullyReviewed && !inputs.assessment.approvalWithheld
 
 	decision := reviewerDecision(inputs.threads, service.botLogin, approvalAllowed)
-	if len(metadata.Findings) > 0 {
+	if len(metadata.Findings) > 0 || len(prFindings) > 0 {
 		decision = domain.ReviewDecisionRequestChanges
 	}
 
@@ -126,6 +107,9 @@ func (service *Service) planRefreshedVerdict(
 		metadataCheckpoint: metadata.Checkpoint,
 		metadataRevision:   metadata.Revision,
 		metadataReassessed: metadataReassessed,
+		prFindings:         prFindings,
+		checkpointV2:       inputs.checkpointV2,
+		hasCheckpoint:      inputs.hasCheckpoint,
 	}, nil
 }
 
@@ -157,6 +141,7 @@ func (service *Service) refreshedSummary(
 		Report: Report{
 			Summary: "",
 		},
+		ScopeNote:               "",
 		Blocking:                blocking,
 		Models:                  nil,
 		Usage:                   UsageFromContext(ctx),
@@ -170,6 +155,7 @@ func (service *Service) refreshedSummary(
 		Published:               nil,
 		Fallback:                nil,
 		Metadata:                refreshed.metadata,
+		PRFindings:              refreshed.prFindings,
 		metadataForSummary:      nil,
 		metadataCheckpoint:      refreshed.metadataCheckpoint,
 		fallbackCheckpoint:      nil,

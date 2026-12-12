@@ -8,12 +8,17 @@ import (
 	"encoding/pem"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/quota"
 )
+
+var cachedExternalConfigSigner = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
 
 func TestRuntimeBudgetReportPolicy(t *testing.T) {
 	t.Chdir("../..")
@@ -40,7 +45,7 @@ func TestRuntimeBudgetReportPolicy(t *testing.T) {
 		values[name] = encoded
 	}
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedExternalConfigSigner()
 	if err != nil {
 		t.Fatal(err)
 	}

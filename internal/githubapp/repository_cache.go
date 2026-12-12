@@ -290,7 +290,9 @@ func repositoryDiskBytes(directory string) (int64, error) {
 //
 // Example:
 //
-//	defer client.Close()
+//	if err := client.Close(); err != nil {
+//		log.Printf("close git cache: %v", err)
+//	}
 func (client *Client) Close() error {
 	cache := client.repositories
 	cache.initialize()

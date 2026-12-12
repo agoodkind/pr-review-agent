@@ -18,7 +18,9 @@ import (
 //
 // For example:
 //
-//	err := Write(writer, "repository", contents)
+//	if err := Write(writer, "repository", contents); err != nil {
+//		return err
+//	}
 func Write(writer io.Writer, root string, contents map[string]string) (writeErr error) {
 	defer func() {
 		if writeErr != nil {

@@ -9,7 +9,7 @@ export { signServiceBody as reassessmentSignature };
 export const REASSESSMENT_PATH = "/internal/v1/reassessments";
 export const REASSESSMENT_SIGNATURE = "X-Pr-Agent-Reassessment-Signature";
 
-/** @param {Request} request @param {import("./drift.js").WorkerEnvironment} env @returns {Promise<Response>} */
+/** @param {Request} request @param {Record<string, unknown>} env @returns {Promise<Response>} */
 export async function handleReassessments(request, env) {
   if (request.method !== "POST") {
     return new Response("method not allowed", { status: 405 });
@@ -35,7 +35,7 @@ export async function handleReassessments(request, env) {
   return env.REPLAY_QUEUE.getByName("webhook-replays").fetch(new Request("https://replay/reassessments", { method: "POST", body }));
 }
 
-/** @param {import("./drift.js").WorkerEnvironment} env @param {Record<string, unknown>} payload @returns {Promise<Response>} */
+/** @param {Record<string, unknown>} env @param {Record<string, unknown>} payload @returns {Promise<Response>} */
 export async function reassessmentCallback(env, payload) {
   const body = JSON.stringify(payload);
   const signature = await signServiceBody(env.GITHUB_WEBHOOK_SECRET, body);
@@ -46,19 +46,4 @@ export async function reassessmentCallback(env, payload) {
     headers: { "Content-Type": "application/json", [REASSESSMENT_SIGNATURE]: signature, [REVIEW_SETTINGS_HEADER]: settings, [REVIEW_SETTINGS_SIGNATURE_HEADER]: settingsSignature },
     body,
   }), env);
-}
-
-/** @param {ScheduledController} controller @param {import("./drift.js").WorkerEnvironment} env @param {ExecutionContext} context @returns {void} */
-export function scheduledReassessment(controller, env, context) {
-  context.waitUntil(ensureReassessmentSchedule(env));
-}
-
-/** @param {import("./drift.js").WorkerEnvironment} env @returns {Promise<void>} */
-async function ensureReassessmentSchedule(env) {
-  const response = await env.REPLAY_QUEUE.getByName("webhook-replays").fetch(new Request("https://replay/reassessments", {
-    method: "POST", body: JSON.stringify({ action: "ensure_sweep" }),
-  }));
-  if (!response.ok) {
-    throw new Error("reassessment schedule initialization failed");
-  }
 }

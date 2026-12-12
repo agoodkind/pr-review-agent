@@ -65,6 +65,173 @@ type gitFixture struct {
 	tokenStatuses    []int
 	tokenLifetime    time.Duration
 	responsePack     []byte
+	cacheResponses   bool
+	cachedResponses  map[string]cachedGitResponse
+}
+
+type cachedGitResponse struct {
+	status  int
+	headers http.Header
+	body    []byte
+}
+
+type gitFixtureTemplate struct {
+	rootDir   string
+	directory string
+	root      domain.HeadSHA
+	base      domain.HeadSHA
+	head      domain.HeadSHA
+}
+
+var (
+	gitFixtureTemplateOnce sync.Once
+	gitFixtureTemplateData gitFixtureTemplate
+	gitFixtureTemplateErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if gitFixtureTemplateData.rootDir != "" {
+		_ = os.RemoveAll(gitFixtureTemplateData.rootDir)
+	}
+
+	os.Exit(code)
+}
+
+func buildGitFixtureTemplate(t *testing.T) gitFixtureTemplate {
+	t.Helper()
+
+	gitFixtureTemplateOnce.Do(func() {
+		projectRoot, err := os.MkdirTemp("", "githubapp-git-fixture-*")
+		if err != nil {
+			gitFixtureTemplateErr = err
+
+			return
+		}
+
+		directory := filepath.Join(projectRoot, "owner", "repository.git")
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			_ = os.RemoveAll(projectRoot)
+			gitFixtureTemplateErr = err
+
+			return
+		}
+
+		gitCommand(t, directory, "init", "--initial-branch=main")
+		gitCommand(t, directory, "config", "uploadpack.allowAnySHA1InWant", "true")
+		gitCommand(t, directory, "config", "commit.gpgsign", "false")
+		writeGitFixtureFile(t, directory, gitFixtureSourcePath, "package fixture\nvar Value = 1\n")
+		writeGitFixtureFile(t, directory, "old.go", "package fixture\nvar Old = true\n")
+		writeGitFixtureFile(
+			t,
+			directory,
+			"removed.go",
+			"// This obsolete source has a distinct implementation.\nfunc Removed() { panic(\"obsolete\") }\n",
+		)
+		gitCommand(t, directory, "add", ".")
+		gitCommand(t, directory, "commit", "-m", "Add original sources")
+
+		root := domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
+		writeGitFixtureFile(t, directory, "base-only.go", "package fixture\nvar Base = true\n")
+		gitCommand(t, directory, "add", ".")
+		gitCommand(t, directory, "commit", "-m", "Add base branch file")
+		base := domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
+		gitCommand(t, directory, "checkout", "-b", "feature", string(root))
+		writeGitFixtureFile(t, directory, gitFixtureSourcePath, gitFixtureSourceContent)
+		writeGitFixtureFile(t, directory, "added.go", "package fixture\nvar Added = true\n")
+		writeGitFixtureFile(t, directory, ".gitattributes", "added.go linguist-generated=true\n")
+		writeGitFixtureFile(
+			t,
+			directory,
+			".gitmodules",
+			"[submodule \"module\"]\npath = lib/module\nurl = https://example.invalid/nested.git\n",
+		)
+		gitCommand(t, directory, "mv", "old.go", "renamed.go")
+		gitCommand(t, directory, "rm", "removed.go")
+
+		if symlinkErr := os.Symlink(
+			gitFixtureSourcePath,
+			filepath.Join(directory, "link.go"),
+		); symlinkErr != nil {
+			_ = os.RemoveAll(projectRoot)
+			gitFixtureTemplateErr = symlinkErr
+
+			return
+		}
+
+		gitCommand(t, directory, "add", ".")
+		gitCommand(
+			t,
+			directory,
+			"update-index",
+			"--add",
+			"--cacheinfo",
+			"160000,"+string(root)+",lib/module",
+		)
+		gitCommand(t, directory, "commit", "-m", "Change feature sources")
+		head := domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
+
+		gitFixtureTemplateData = gitFixtureTemplate{
+			rootDir:   projectRoot,
+			directory: directory,
+			root:      root,
+			base:      base,
+			head:      head,
+		}
+	})
+
+	if gitFixtureTemplateErr != nil {
+		t.Fatal(gitFixtureTemplateErr)
+	}
+
+	return gitFixtureTemplateData
+}
+
+func copyFixtureTree(t *testing.T, sourceDir, targetDir string) {
+	t.Helper()
+
+	err := filepath.WalkDir(
+		sourceDir,
+		func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+
+			rel, err := filepath.Rel(sourceDir, path)
+			if err != nil {
+				return err
+			}
+
+			destination := filepath.Join(targetDir, rel)
+			if entry.IsDir() {
+				return os.MkdirAll(destination, 0o700)
+			}
+
+			if entry.Type()&os.ModeSymlink != 0 {
+				linkTarget, err := os.Readlink(path)
+				if err != nil {
+					return err
+				}
+
+				return os.Symlink(linkTarget, destination)
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+
+			return os.WriteFile(destination, data, info.Mode().Perm())
+		},
+	)
+	if err != nil {
+		t.Fatalf("copy git fixture: %v", err)
+	}
 }
 
 func gitCommand(t *testing.T, directory string, arguments ...string) string {
@@ -84,68 +251,19 @@ func writeGitFixtureFile(t *testing.T, directory, name, content string) {
 
 func newGitFixtureRepository(t *testing.T) *gitFixture {
 	t.Helper()
+
+	template := buildGitFixtureTemplate(t)
 	projectRoot := t.TempDir()
-
 	directory := filepath.Join(projectRoot, "owner", "repository.git")
+	copyFixtureTree(t, template.directory, directory)
 
-	err := os.MkdirAll(directory, 0o700)
-	if err != nil {
-		t.Fatal(err)
+	return &gitFixture{
+		repo:      domain.Repository{Owner: "owner", Name: gitFixtureRepositoryName},
+		directory: directory,
+		root:      template.root,
+		base:      template.base,
+		head:      template.head,
 	}
-
-	gitCommand(t, directory, "init", "--initial-branch=main")
-	gitCommand(t, directory, "config", "uploadpack.allowAnySHA1InWant", "true")
-	gitCommand(t, directory, "config", "commit.gpgsign", "false")
-	writeGitFixtureFile(t, directory, gitFixtureSourcePath, "package fixture\nvar Value = 1\n")
-	writeGitFixtureFile(t, directory, "old.go", "package fixture\nvar Old = true\n")
-	writeGitFixtureFile(
-		t,
-		directory,
-		"removed.go",
-		"// This obsolete source has a distinct implementation.\nfunc Removed() { panic(\"obsolete\") }\n",
-	)
-	gitCommand(t, directory, "add", ".")
-	gitCommand(t, directory, "commit", "-m", "Add original sources")
-
-	fixture := new(gitFixture)
-	fixture.repo = domain.Repository{Owner: "owner", Name: gitFixtureRepositoryName}
-	fixture.directory = directory
-	fixture.root = domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
-	writeGitFixtureFile(t, directory, "base-only.go", "package fixture\nvar Base = true\n")
-	gitCommand(t, directory, "add", ".")
-	gitCommand(t, directory, "commit", "-m", "Add base branch file")
-	fixture.base = domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
-	gitCommand(t, directory, "checkout", "-b", "feature", string(fixture.root))
-	writeGitFixtureFile(t, directory, gitFixtureSourcePath, gitFixtureSourceContent)
-	writeGitFixtureFile(t, directory, "added.go", "package fixture\nvar Added = true\n")
-	writeGitFixtureFile(t, directory, ".gitattributes", "added.go linguist-generated=true\n")
-	writeGitFixtureFile(
-		t,
-		directory,
-		".gitmodules",
-		"[submodule \"module\"]\npath = lib/module\nurl = https://example.invalid/nested.git\n",
-	)
-	gitCommand(t, directory, "mv", "old.go", "renamed.go")
-	gitCommand(t, directory, "rm", "removed.go")
-
-	symlinkErr := os.Symlink(gitFixtureSourcePath, filepath.Join(directory, "link.go"))
-	if symlinkErr != nil {
-		t.Fatal(symlinkErr)
-	}
-
-	gitCommand(t, directory, "add", ".")
-	gitCommand(
-		t,
-		directory,
-		"update-index",
-		"--add",
-		"--cacheinfo",
-		"160000,"+string(fixture.root)+",lib/module",
-	)
-	gitCommand(t, directory, "commit", "-m", "Change feature sources")
-	fixture.head = domain.HeadSHA(gitCommand(t, directory, "rev-parse", "HEAD"))
-
-	return fixture
 }
 
 func newGitFixture(t *testing.T) *gitFixture {
@@ -347,6 +465,11 @@ func serveGitFixture(
 		t.Error("Git HTTPS did not use installation Basic authentication")
 	}
 
+	var cacheKey string
+	if fixture.cacheResponses {
+		cacheKey = request.Method + "\n" + request.URL.RequestURI()
+	}
+
 	if request.Method == http.MethodPost {
 		fixture.transfers++
 
@@ -355,6 +478,10 @@ func serveGitFixture(
 			t.Error(err)
 
 			return
+		}
+
+		if fixture.cacheResponses {
+			cacheKey += "\n" + string(payload)
 		}
 
 		fixture.haves = append(fixture.haves, bytes.Count(payload, []byte("have ")))
@@ -384,6 +511,46 @@ func serveGitFixture(
 
 			return
 		}
+	}
+
+	if fixture.cacheResponses {
+		if cached, ok := fixture.cachedResponses[cacheKey]; ok {
+			for key, values := range cached.headers {
+				writer.Header()[key] = slices.Clone(values)
+			}
+
+			writer.WriteHeader(cached.status)
+			_, _ = writer.Write(cached.body)
+			fixture.gitBytes += int64(len(cached.body))
+
+			return
+		}
+
+		recorder := httptest.NewRecorder()
+		backend.ServeHTTP(
+			gitCountingWriter{ResponseWriter: recorder, bytes: &fixture.gitBytes},
+			request,
+		)
+
+		if fixture.cachedResponses == nil {
+			fixture.cachedResponses = make(map[string]cachedGitResponse)
+		}
+
+		cached := cachedGitResponse{
+			status:  recorder.Code,
+			headers: recorder.Header().Clone(),
+			body:    slices.Clone(recorder.Body.Bytes()),
+		}
+		fixture.cachedResponses[cacheKey] = cached
+
+		for key, values := range cached.headers {
+			writer.Header()[key] = slices.Clone(values)
+		}
+
+		writer.WriteHeader(cached.status)
+		_, _ = writer.Write(cached.body)
+
+		return
 	}
 
 	backend.ServeHTTP(gitCountingWriter{ResponseWriter: writer, bytes: &fixture.gitBytes}, request)

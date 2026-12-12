@@ -65,44 +65,6 @@ func (attempt *chunkReviewAttempt) complete(
 		err = attempt.observe(attempt.chunk, completion.Result)
 	}
 
-	inspection, _ := ctx.Value(inspectionPromptKey{}).(inspectionPrompt)
-	if err != nil || len(completion.InspectionRequests) == 0 || inspection.final {
-		return analysis, err
-	}
-
-	next, err := attempt.prepareInspectionPrompt(ctx, completion.InspectionRequests)
-	if _, oversized := errors.AsType[*diff.PromptSizeError](err); oversized {
-		logger.WarnContext(
-			ctx,
-			"The final inspection prompt exceeds the provider request limit",
-			"err",
-			err,
-		)
-
-		return analysis, nil
-	}
-
-	if err != nil {
-		return analysis, err
-	}
-
-	continued, err := reviewChunkObserved(
-		context.WithValue(ctx, inspectionPromptKey{}, next),
-		attempt.model,
-		attempt.chunk,
-		attempt.minimumImportance,
-		attempt.policy,
-		attempt.maximumBytes,
-		attempt.files,
-		attempt.disputes,
-		attempt.models,
-		attempt.requests,
-		attempt.now,
-		attempt.observe,
-		attempt.required,
-	)
-	analysis.merge(continued)
-
 	return analysis, err
 }
 

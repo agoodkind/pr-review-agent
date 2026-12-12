@@ -17,14 +17,18 @@ import (
 )
 
 const (
+	actionQuery     = "query"
 	phaseConfirming = "confirming"
+	phaseRunning    = "running"
 	phaseTerminal   = "terminal"
+	pullRequestOpen = "open"
 	completed       = "completed"
 )
 
+var errPullRequestUnavailable = errors.New("pull request state is unavailable")
+
 // Record retains one generation and its stable attempt identity across restarts.
 type Record struct {
-	RebuildEvidence     bool                      `json:"rebuild_evidence"`
 	Dispatch            bool                      `json:"dispatch"`
 	SourceDeliveries    []string                  `json:"source_deliveries"`
 	ID                  string                    `json:"id"`
@@ -50,12 +54,6 @@ type Record struct {
 
 // GitHub rereads eligibility and check outcomes before retry admission.
 type GitHub interface {
-	ListIssueComments(
-		context.Context,
-		int64,
-		domain.Repository,
-		int,
-	) ([]githubapp.IssueComment, error)
 	GetPullRequest(context.Context, int64, domain.Repository, int) (githubapp.PullRequest, error)
 	FindCheckRun(
 		context.Context,
@@ -82,7 +80,6 @@ type Availability interface {
 // Coordinator resumes checkpointed review work without forcing another full review.
 type Coordinator struct {
 	BotLogin  string
-	Discovery InventoryGitHub
 	Clock     clock.Clock
 	Settings  config.Reassessment
 	Store     *Client
@@ -158,7 +155,7 @@ func (coordinator *Coordinator) Observe(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: key, ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: key, ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return outcome, err
@@ -170,10 +167,6 @@ func (coordinator *Coordinator) Observe(
 	retry := outcome.RetryEligibility(coordinator.Settings.RetryDeclined)
 	if job.AutomaticReassessment && prior == nil || prior != nil && !prior.AcceptsOutcome(job) {
 		return outcome, nil
-	}
-
-	if err := coordinator.recordPrivateOutcome(ctx, job, outcome, prior); err != nil {
-		return outcome, err
 	}
 
 	if !retry && prior == nil {
@@ -249,7 +242,7 @@ func (coordinator *Coordinator) DeliveryScheduled(
 
 	response, err := coordinator.Store.Send(
 		ctx,
-		Mutation{Action: "query", Key: coordinator.key(*job), ExpectedVersion: 0, Record: nil},
+		Mutation{Action: actionQuery, Key: coordinator.key(*job), ExpectedVersion: 0, Record: nil},
 	)
 	if err != nil {
 		return false, err
@@ -284,65 +277,19 @@ func (coordinator *Coordinator) Plan(ctx context.Context, record Record) Record 
 		return record
 	}
 
-	target, err := coordinator.Store.ReadTarget(ctx, record.Key)
-	if err != nil {
-		return coordinator.deferAfterFailure(ctx, record, now, "target", err)
-	}
-
-	if target == nil {
-		if err := coordinator.Track(ctx, record.Job); err != nil {
-			return coordinator.deferAfterFailure(ctx, record, now, "target", err)
-		}
-
-		target, err = coordinator.Store.ReadTarget(ctx, record.Key)
-		if err != nil || target == nil {
-			return coordinator.deferAfterFailure(
-				ctx,
-				record,
-				now,
-				"target",
-				errors.New("target registration could not be verified"),
-			)
-		}
-	}
-
-	live := coordinator.ReadLive(ctx, record.Job)
-	if record.Job.MetadataOnly {
-		return coordinator.planMetadataEdit(ctx, record, live, now)
-	}
-
-	repair := coordinator.Repair(*target, &record, live, now)
-
-	applied, err := coordinator.Store.WriteTarget(
-		ctx,
-		repair.Target,
-		repair.ExpectedTargetVersion,
-		record.Version,
-		record.Generation,
-	)
-	if err != nil {
-		return coordinator.deferAfterFailure(ctx, record, now, "target", err)
-	}
-
-	if !applied {
+	live := coordinator.readLive(ctx, record.Job)
+	if live.FailureStage != "" {
 		return coordinator.deferAfterFailure(
 			ctx,
 			record,
 			now,
-			"target",
-			errors.New("target observation changed before persistence"),
+			live.FailureStage,
+			errPullRequestUnavailable,
 		)
 	}
 
-	if repair.Record != nil {
-		return *repair.Record
-	}
-
-	if repair.RepairKind != "consistent_pending" {
-		record.Reason = repair.RepairKind
-		record.NotBeforeMS = repair.Target.NotBeforeMS
-
-		return record
+	if record.Job.MetadataOnly {
+		return coordinator.planMetadataEdit(ctx, record, live, now)
 	}
 
 	return coordinator.planConsistent(ctx, record, live, now)
@@ -373,7 +320,7 @@ func (coordinator *Coordinator) Decide(record Record, snapshot Snapshot, now tim
 		return record
 	}
 
-	if pr.State != "open" || pr.Merged || pr.Draft {
+	if pr.State != pullRequestOpen || pr.Merged || pr.Draft {
 		reason := "closed"
 		if pr.Merged {
 			reason = "merged"
@@ -421,7 +368,7 @@ func (coordinator *Coordinator) Decide(record Record, snapshot Snapshot, now tim
 		return record
 	}
 
-	if record.Phase != "running" && record.Phase != phaseConfirming &&
+	if record.Phase != phaseRunning && record.Phase != phaseConfirming &&
 		coordinator.Settings.MaximumAttempts > 0 &&
 		record.Attempts >= coordinator.Settings.MaximumAttempts {
 		return coordinator.terminal(record, "attempts_exhausted", now)
@@ -431,7 +378,7 @@ func (coordinator *Coordinator) Decide(record Record, snapshot Snapshot, now tim
 		record.NotBeforeMS = snapshot.AvailableAt.UnixMilli() + 1000
 
 		record.Reason = "quota_wait"
-		if record.Phase != "running" {
+		if record.Phase != phaseRunning {
 			record.Phase = "waiting"
 		}
 
@@ -444,7 +391,7 @@ func (coordinator *Coordinator) Decide(record Record, snapshot Snapshot, now tim
 func (coordinator *Coordinator) planConsistent(
 	ctx context.Context,
 	record Record,
-	live LiveSnapshot,
+	live liveSnapshot,
 	now time.Time,
 ) Record {
 	pr := live.PullRequest
@@ -455,11 +402,8 @@ func (coordinator *Coordinator) planConsistent(
 	snapshot.LatestCheck = live.Check
 
 	snapshot.LatestFound = live.CheckFound
-	if record.RebuildEvidence {
-		snapshot.LatestFound = false
-	}
 
-	if record.Phase == "running" || record.Phase == phaseConfirming {
+	if record.Phase == phaseRunning || record.Phase == phaseConfirming {
 		priorCheck, priorFound, priorErr := coordinator.GitHub.FindCheckRunByExternalID(
 			ctx,
 			record.Job.InstallationID,
@@ -488,7 +432,7 @@ func (coordinator *Coordinator) planConsistent(
 
 func (coordinator *Coordinator) dispatchRecord(record Record, now time.Time) Record {
 	if record.Job.MetadataOnly {
-		if record.Phase != "running" && record.Phase != phaseConfirming {
+		if record.Phase != phaseRunning && record.Phase != phaseConfirming {
 			if record.AttemptID != "" {
 				record.Job.DeliveryID = "reassessment-" + rand.Text()
 				record.Job.CheckRunID = 0
@@ -508,14 +452,14 @@ func (coordinator *Coordinator) dispatchRecord(record Record, now time.Time) Rec
 		record.Job.AutomaticReassessment = true
 		record.Job.ReassessmentID = record.ID
 		record.Job.ReassessmentGeneration = record.Generation
-		record.Phase = "running"
+		record.Phase = phaseRunning
 		record.Dispatch = true
 		record.NotBeforeMS = coordinator.delayed(now, 0).UnixMilli()
 
 		return record
 	}
 
-	if record.Phase != "running" && record.Phase != phaseConfirming {
+	if record.Phase != phaseRunning && record.Phase != phaseConfirming {
 		record.AttemptID = "reassessment-" + rand.Text()
 		record.Attempts++
 	}
@@ -525,7 +469,7 @@ func (coordinator *Coordinator) dispatchRecord(record Record, now time.Time) Rec
 	record.Job.CheckRunID = 0
 	record.Job.CheckRunStatus = ""
 	record.Job.CheckRunConclusion = ""
-	record.Job.Forced = record.Phase == "running" && record.Job.Forced
+	record.Job.Forced = record.Phase == phaseRunning && record.Job.Forced
 
 	var settings domain.ReviewSettings
 
@@ -533,7 +477,7 @@ func (coordinator *Coordinator) dispatchRecord(record Record, now time.Time) Rec
 	record.Job.AutomaticReassessment = true
 	record.Job.ReassessmentID = record.ID
 	record.Job.ReassessmentGeneration = record.Generation
-	record.Phase = "running"
+	record.Phase = phaseRunning
 	record.Dispatch = true
 	record.NotBeforeMS = coordinator.delayed(now, 0).UnixMilli()
 
@@ -649,7 +593,7 @@ func unsuccessfulNotRetryableAt(
 }
 
 func attemptSettled(record Record, snapshot Snapshot) bool {
-	return (record.Phase == "running" || record.Phase == phaseConfirming) &&
+	return (record.Phase == phaseRunning || record.Phase == phaseConfirming) &&
 		snapshot.AttemptFound &&
 		checkFinished(snapshot.AttemptCheck) &&
 		snapshot.AttemptCheck.Conclusion != "cancelled"

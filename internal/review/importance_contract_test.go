@@ -103,7 +103,16 @@ func TestPublishedVerdictUsesTheFindingThreshold(t *testing.T) {
 
 				summary.MinimumImportance = scenario.minimum
 
-				summary.Decision = review.DecisionFor(decoded.Findings, scenario.minimum)
+				summary.Decision = domain.ReviewDecisionApprove
+
+				for _, finding := range decoded.Findings {
+					if finding.Importance >= scenario.minimum {
+						summary.Decision = domain.ReviewDecisionRequestChanges
+
+						break
+					}
+				}
+
 				if summary.Decision != scenario.decision {
 					t.Fatalf(
 						"The decision is %s; expected %s.",

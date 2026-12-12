@@ -55,7 +55,7 @@ func TestRealGitPartitionIncludesCompleteProviderRequests(t *testing.T) {
 	}
 
 	for _, chunk := range bounded {
-		prompt, err := review.BuildPrompt(chunk, 7, "", policy, maximum)
+		prompt, err := review.BuildModelReviewPrompt(client, chunk, 7, "", "", policy, maximum)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,38 +271,6 @@ func TestCompleteProviderBudgetPreservesIndivisibleGitGap(t *testing.T) {
 	rows, err := diff.ChangedSourceRows(bounded[0])
 	if err != nil || len(rows) != 0 {
 		t.Fatal("The indivisible source line must not become completed review coverage.")
-	}
-}
-
-func TestFullRequestContextBudgetPreservesRequiredUnicodeEvidence(t *testing.T) {
-	policy := policytest.Load(t)
-	client := requestBudgetClient(policy, 80000)
-	required := "Required source evidence: café 雪.\n"
-
-	size, err := client.ReviewRequestBytes(required)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	maximum := size + 3000
-	optional := strings.Repeat("Supplementary café 雪 context.\n", 2000)
-
-	prompt, err := review.BoundReviewPrompt(client, required, optional, maximum)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	actualSize, err := client.ReviewRequestBytes(prompt)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.HasPrefix(prompt, required) || !utf8.ValidString(prompt) ||
-		len(prompt) >= len(required)+len(optional) ||
-		actualSize > maximum {
-		t.Fatal(
-			"The complete context budget must preserve required evidence and valid UTF-8 within the provider request limit.",
-		)
 	}
 }
 

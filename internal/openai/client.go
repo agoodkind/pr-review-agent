@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	openaigo "github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/responses"
-	"github.com/openai/openai-go/v3/shared"
+	openaigo "github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
+	"github.com/openai/openai-go/v4/shared"
 
 	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/clock"
@@ -102,6 +102,11 @@ type Client struct {
 // For example:
 //
 //	client := NewClient(cfg, http.DefaultClient)
+//	completion, err := client.Review(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Model)
 func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
@@ -271,6 +276,10 @@ func newProviderSDK(
 // For example:
 //
 //	completion, err := client.Review(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(completion.Model)
 func (client *Client) Review(ctx context.Context, prompt string) (review.Completion, error) {
 	schema, err := MarshalReviewSchema(client.reviewPolicy)
 	if err != nil {
@@ -389,54 +398,6 @@ func inspectionRequests(
 	return requests, nil
 }
 
-// Report requests prose for a completed deterministic review.
-//
-// The client applies the configured report policy and decodes the structured
-// report.
-//
-// For example:
-//
-//	completion, err := client.Report(ctx, prompt)
-func (client *Client) Report(ctx context.Context, prompt string) (review.ReportCompletion, error) {
-	policy, err := review.ReportPolicy(client.reviewPolicy)
-	if err != nil {
-		logger := gklog.L(ctx)
-		logger.WarnContext(ctx, "Report policy rendering failed")
-
-		return review.ReportCompletion{}, fmt.Errorf("render report policy: %w", err)
-	}
-
-	var report review.Report
-
-	model, err := client.complete(
-		ctx,
-		prompt,
-		policy,
-		reportSchemaName,
-		MarshalReportSchema(client.reviewPolicy),
-		func(content string) error {
-			var candidate review.Report
-			if decodeErr := json.Unmarshal([]byte(content), &candidate); decodeErr != nil {
-				return errors.New("decode structured output: " + decodeErr.Error())
-			}
-
-			candidate = review.SanitizeReport(candidate, client.reviewPolicy.Limits())
-			if validateErr := candidate.Validate(); validateErr != nil {
-				return errors.New("validate review report: " + validateErr.Error())
-			}
-
-			report = candidate
-
-			return nil
-		},
-	)
-	if err != nil {
-		return review.ReportCompletion{}, err
-	}
-
-	return review.ReportCompletion{Report: report, Model: model}, nil
-}
-
 // Reconcile requests structured thread decisions.
 //
 // The client applies the reconciliation policy before decoding thread
@@ -445,6 +406,10 @@ func (client *Client) Report(ctx context.Context, prompt string) (review.ReportC
 // For example:
 //
 //	resolutions, err := client.Reconcile(ctx, prompt)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(resolutions))
 func (client *Client) Reconcile(
 	ctx context.Context,
 	prompt string,
@@ -489,57 +454,6 @@ func (client *Client) Reconcile(
 	}
 
 	return resolutions, nil
-}
-
-// Consolidate requests a grouping of one chunk's findings.
-//
-// The client applies the consolidation policy and decodes the resulting
-// groups.
-//
-// For example:
-//
-//	consolidation, err := client.Consolidate(ctx, prompt)
-func (client *Client) Consolidate(
-	ctx context.Context,
-	prompt string,
-) (review.Consolidation, error) {
-	logger := gklog.L(ctx)
-
-	policy, err := review.ConsolidationPolicy(client.reviewPolicy)
-	if err != nil {
-		logger.WarnContext(ctx, "Consolidation policy rendering failed")
-		return review.Consolidation{}, fmt.Errorf("render consolidation policy: %w", err)
-	}
-
-	var consolidation review.Consolidation
-
-	_, err = client.complete(
-		ctx,
-		prompt,
-		policy,
-		consolidateSchemaName,
-		consolidateSchemaJSON,
-		func(content string) error {
-			var candidate review.Consolidation
-			if decodeErr := json.Unmarshal([]byte(content), &candidate); decodeErr != nil {
-				return errors.New("decode structured output: " + decodeErr.Error())
-			}
-
-			if validateErr := candidate.ValidateShape(); validateErr != nil {
-				return errors.New("validate consolidation: " + validateErr.Error())
-			}
-
-			consolidation = candidate
-
-			return nil
-		},
-	)
-	if err != nil {
-		logger.WarnContext(ctx, "Consolidation provider selection failed")
-		return review.Consolidation{}, err
-	}
-
-	return consolidation, nil
 }
 
 // complete validates each provider response before selecting its result.

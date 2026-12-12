@@ -27,7 +27,9 @@ type TextParts []string
 //
 // For example:
 //
-//	err := json.Unmarshal(data, &parts)
+//	var parts TextParts
+//	err := parts.UnmarshalJSON([]byte(`["First.", "Second."]`))
+//	fmt.Println(len(parts), err) // 2 <nil>
 func (parts *TextParts) UnmarshalJSON(data []byte) error {
 	var encoded []json.RawMessage
 	if err := json.Unmarshal(data, &encoded); err != nil {

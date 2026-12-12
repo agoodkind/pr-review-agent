@@ -37,7 +37,11 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 		moveHead           bool
 		publicationFailure string
 	}{
-		{name: "model exceeds publication budget", modelDelay: 65 * time.Second, success: true},
+		{
+			name:       "model exceeds publication budget",
+			modelDelay: 200 * time.Millisecond,
+			success:    true,
+		},
 		{name: "current reassessment usage", success: true},
 		{name: "unchanged metadata avoids provider work", success: true, unchanged: true},
 		{name: "head moves during model work", success: true, moveHead: true},
@@ -53,13 +57,14 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 		t.Run(
 			scenario.name,
 			func(t *testing.T) {
+				t.Parallel()
 				var (
 					refreshing atomic.Bool
 					requests   atomic.Int32
 					fixture    *serviceFixture
 				)
 
-				provider := httptest.NewServer(
+				provider := httptest.NewTLSServer(
 					http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 						var payload struct {
 							Text struct {
@@ -102,7 +107,10 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 
 								fixture.state.mu.Unlock()
 
-								result := domain.ReviewResult{OmissionsAcceptable: true}
+								result := domain.ReviewResult{
+									Findings:            []domain.Finding{},
+									OmissionsAcceptable: true,
+								}
 
 								if scenario.publicationFailure != "" {
 									finding := metadataPresentationFinding()
@@ -150,6 +158,24 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 						}
 
 						switch payload.Text.Format.Name {
+						case metadataFallbackArea:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"summary":"The service preserves unresolved findings.","findings":[],"cross_area_notes":[],"inspection_requests":[]}`,
+								requestIndex,
+							)
+						case metadataFallbackProse:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"findings":[]}`,
+								requestIndex,
+							)
+						case metadataFallbackSynthesis:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"summary":"The service preserves unresolved findings.","scope_note":"","keep_candidate_ids":[],"merged_findings":[],"new_findings":[],"pr_finding_assessments":[],"inspection_requests":[]}`,
+								requestIndex,
+							)
 						case metadataFallbackReview:
 							writeInspectionServiceCompletion(
 								writer,
@@ -244,6 +270,9 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 					policy,
 				)
 				fixture.service.SetFailureVerdictPolicy(config.DismissLatestFailureVerdict)
+				if scenario.modelDelay > 0 {
+					fixture.service.SetPublicationTimeoutForTest(150 * time.Millisecond)
+				}
 
 				job := fixture.job()
 				if err := fixture.run(t.Context(), job); err != nil {

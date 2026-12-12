@@ -53,7 +53,8 @@ func TestLargeGitHunkRetainsChangedRowsWithinPromptBudget(t *testing.T) {
 
 				policy := policytest.Load(t)
 
-				bounded, err := review.BoundReviewChunks(
+				bounded, err := review.BoundModelReviewChunks(
+					nil,
 					chunks,
 					input.Files,
 					7,
@@ -70,7 +71,15 @@ func TestLargeGitHunkRetainsChangedRowsWithinPromptBudget(t *testing.T) {
 				}
 
 				for _, chunk := range bounded {
-					prompt, err := review.BuildPrompt(chunk, 7, "", policy, largeGitPromptBytes)
+					prompt, err := review.BuildModelReviewPrompt(
+						nil,
+						chunk,
+						7,
+						"",
+						"",
+						policy,
+						largeGitPromptBytes,
+					)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -147,7 +156,8 @@ func TestGitPrefixDeletionKeepsBoundedContextAtZeroNewStart(t *testing.T) {
 
 	policy := policytest.Load(t)
 
-	bounded, err := review.BoundReviewChunks(
+	bounded, err := review.BoundModelReviewChunks(
+		nil,
 		chunks,
 		input.Files,
 		7,
@@ -160,7 +170,15 @@ func TestGitPrefixDeletionKeepsBoundedContextAtZeroNewStart(t *testing.T) {
 	}
 
 	for _, chunk := range bounded {
-		if _, err := review.BuildPrompt(chunk, 7, "", policy, largeGitPromptBytes); err != nil {
+		if _, err := review.BuildModelReviewPrompt(
+			nil,
+			chunk,
+			7,
+			"",
+			"",
+			policy,
+			largeGitPromptBytes,
+		); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -190,7 +208,8 @@ func TestIndivisibleGitLineRetainsAnExplicitCoverageGap(t *testing.T) {
 
 	policy := policytest.Load(t)
 
-	bounded, err := review.BoundReviewChunks(
+	bounded, err := review.BoundModelReviewChunks(
+		nil,
 		chunks,
 		input.Files,
 		7,
@@ -215,7 +234,15 @@ func TestIndivisibleGitLineRetainsAnExplicitCoverageGap(t *testing.T) {
 		t.Fatal("The unread line must not appear as reviewed source.")
 	}
 
-	if _, err := review.BuildPrompt(bounded[0], 7, "", policy, largeGitPromptBytes); err != nil {
+	if _, err := review.BuildModelReviewPrompt(
+		nil,
+		bounded[0],
+		7,
+		"",
+		"",
+		policy,
+		largeGitPromptBytes,
+	); err != nil {
 		t.Fatalf("The gap report must fit the complete request budget: %v", err)
 	}
 }

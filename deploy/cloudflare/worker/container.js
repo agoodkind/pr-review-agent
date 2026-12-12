@@ -13,6 +13,9 @@ export class ReviewContainer extends Container {
       if (await this.ctx.storage.get(HANDOFF_PAUSED) === true) {
         return new Response("review work is paused for deployment", { status: 503 });
       }
+      if (this.env.RUNTIME_CONFIGURATION) {
+        this.configureRuntime(await this.env.RUNTIME_CONFIGURATION.getConfiguration());
+      }
       return await super.fetch(request);
     } finally {
       this.forwardingRequests -= 1;

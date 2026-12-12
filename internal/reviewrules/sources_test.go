@@ -212,7 +212,7 @@ func TestPolicyRejectsTemplatesInWrongSources(t *testing.T) {
 				var rejected string
 				switch scenario {
 				case "prompt in output directory":
-					rejected = "classification.system"
+					rejected = "orient.system"
 					body := strings.Join(templates[rejected], "\n")
 					delete(templates, rejected)
 					writePolicyFile(

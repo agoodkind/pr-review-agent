@@ -109,7 +109,7 @@ func inspectionServiceRepository(t *testing.T, scenario string) (string, string,
 			"first section content\n",
 			4000,
 		) +
-			"Second section marker\n" + strings.Repeat("second section content\n", 2000)
+			"Second section marker\n" + strings.Repeat("second section content\n", 4000)
 	}
 
 	base := testgit.Commit(t, directory, "Create host network source", files, nil)

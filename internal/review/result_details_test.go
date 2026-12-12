@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
-	goldmarkhtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/v2/extension"
+	goldmarkparser "github.com/yuin/goldmark/v2/parser"
+	goldmarkhtml "github.com/yuin/goldmark/v2/renderer/html"
 	"golang.org/x/net/html"
 
 	"goodkind.io/pr-review-agent/internal/review"
@@ -50,12 +50,14 @@ func TestReviewDetailsPreserveMultilineErrorText(t *testing.T) {
 		t.Fatalf("Review details changed the error text: %q", encoded)
 	}
 
-	markdown := goldmark.New(
-		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithRendererOptions(goldmarkhtml.WithUnsafe()),
+	markdownParser := goldmarkparser.New(goldmarkparser.WithExtensions(extension.GFMParser))
+	markdownRenderer := goldmarkhtml.New(
+		goldmarkhtml.WithExtensions(extension.GFMHTMLRenderer),
+		goldmarkhtml.WithUnsafe(),
 	)
+	source := []byte(body)
 	var rendered bytes.Buffer
-	if err := markdown.Convert([]byte(body), &rendered); err != nil {
+	if err := markdownRenderer.Render(&rendered, source, markdownParser.Parse(source)); err != nil {
 		t.Fatal(err)
 	}
 

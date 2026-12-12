@@ -22,24 +22,6 @@ func UnmarshalReviewResult(
 	return validateReviewResult(result, catalog, importance)
 }
 
-// UnmarshalClassificationResult rejects findings before validating scope decisions.
-func UnmarshalClassificationResult(data []byte) (ReviewResult, error) {
-	result, err := decodeReviewResult(data)
-	if err != nil {
-		return ReviewResult{}, err
-	}
-
-	if len(result.Findings) != 0 {
-		return ReviewResult{}, &FileAssessmentValidationError{Field: "findings"}
-	}
-
-	if err := result.Validate(); err != nil {
-		return ReviewResult{}, err
-	}
-
-	return result, nil
-}
-
 func decodeReviewResult(data []byte) (ReviewResult, error) {
 	var result ReviewResult
 	if err := json.Unmarshal(data, &result); err != nil {

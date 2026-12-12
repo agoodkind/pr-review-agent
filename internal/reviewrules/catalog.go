@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,6 +30,23 @@ const (
 	MinimumImportance = 1
 	// MaximumImportance is the upper bound of the public finding contract.
 	MaximumImportance = 10
+
+	categoryTechnical = "technical"
+	categoryProse     = "prose"
+)
+
+var (
+	errCatalogIncomplete = errors.New(
+		"rule catalog requires preambles, categories, and rules",
+	)
+	errCategoryImportance      = errors.New("rule category has invalid importance")
+	errRuleDeduplication       = errors.New("review rule deduplication must be defect or location")
+	errRuleIncomplete          = errors.New("review rule requires an ID, title, and instructions")
+	errUnsupportedRuleCategory = errors.New("rule category must be technical or prose")
+	errUnknownRuleCategory     = errors.New("review rule has unknown category")
+	errDuplicateRuleID         = errors.New("duplicate review rule ID")
+	errTechnicalRuleRequired   = errors.New("rule catalog requires at least one technical rule")
+	errProseRuleRequired       = errors.New("rule catalog requires at least one prose rule")
 )
 
 type categorySettings struct {
@@ -45,10 +63,12 @@ type rule struct {
 }
 
 type catalogFile struct {
-	Preamble         TextParts                   `json:"preamble"`
-	OutputPreamble   TextParts                   `json:"output_preamble"`
-	CategorySettings map[string]categorySettings `json:"category_settings"`
-	Rules            []rule                      `json:"rules"`
+	Preamble          TextParts                   `json:"preamble"`
+	TechnicalPreamble TextParts                   `json:"technical_preamble"`
+	ProsePreamble     TextParts                   `json:"prose_preamble"`
+	OutputPreamble    TextParts                   `json:"output_preamble"`
+	CategorySettings  map[string]categorySettings `json:"category_settings"`
+	Rules             []rule                      `json:"rules"`
 }
 
 type untrustedMarkers struct {
@@ -70,13 +90,13 @@ type classificationPrompts struct {
 }
 
 type settingsFile struct {
-	RelationshipReview      RelationshipReviewPolicy `json:"relationship_review"`
-	FileAssessmentsDisplay  FindingDisplay           `json:"file_assessments_display"`
-	FileClassification      classificationSettings   `json:"file_classification"`
-	MetadataFindingsDisplay FindingDisplay           `json:"metadata_findings_display"`
-	Limits                  FormattingLimits         `json:"limits"`
-	ProviderDetails         []ProviderDetailColumn   `json:"provider_details"`
-	FailureCodes            []FailureCode            `json:"failure_codes"`
+	HumanReview             HumanReviewSettings    `json:"human_review"`
+	FileAssessmentsDisplay  FindingDisplay         `json:"file_assessments_display"`
+	FileClassification      classificationSettings `json:"file_classification"`
+	MetadataFindingsDisplay FindingDisplay         `json:"metadata_findings_display"`
+	Limits                  FormattingLimits       `json:"limits"`
+	ProviderDetails         []ProviderDetailColumn `json:"provider_details"`
+	FailureCodes            []FailureCode          `json:"failure_codes"`
 }
 
 // FormattingLimits bounds generated reports and supporting evidence.
@@ -125,7 +145,7 @@ type Catalog struct {
 // Policy stores one loaded catalog and its configured prompt templates.
 type Policy struct {
 	fileClassificationHeaders []*regexp.Regexp
-	relationshipReview        RelationshipReviewPolicy
+	humanReview               HumanReviewSettings
 	fingerprint               string
 	fileAssessmentsDisplay    FindingDisplay
 	fileClassification        FileClassificationPolicy
@@ -140,9 +160,15 @@ type Policy struct {
 
 // LoadPolicy validates rules, prompts, service settings, and output templates.
 //
+// Any missing file or invalid configuration stops loading with an error.
+//
 // For example:
 //
 //	policy, err := LoadPolicy(rules, prompts, settings, templates)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(policy.Catalog().IDs()))
 func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory string) (Policy, error) {
 	rules, err := decodeFile[catalogFile](catalogPath)
 	if err != nil {
@@ -187,16 +213,10 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 		"metadata.reassess.system",
 		"metadata.reassess.input",
 		"schema.file_assessment.reason",
-		"classification.system",
-		"classification.file_evidence",
 	} {
 		if _, exists := compiled[name]; !exists {
 			return Policy{}, fmt.Errorf("required prompt template %q is missing", name)
 		}
-	}
-
-	if err := validateRelationshipTemplates(settings.RelationshipReview, compiled); err != nil {
-		return Policy{}, err
 	}
 
 	if settings.Limits.InspectionRequests > 0 {
@@ -218,7 +238,7 @@ func LoadPolicy(catalogPath, promptsPath, settingsPath, templatesDirectory strin
 
 	return Policy{
 		fileClassificationHeaders: headerPatterns,
-		relationshipReview:        settings.RelationshipReview,
+		humanReview:               settings.HumanReview,
 		fingerprint:               fingerprint,
 		fileAssessmentsDisplay:    settings.FileAssessmentsDisplay,
 		fileClassification:        classification,
@@ -270,6 +290,7 @@ func policyFingerprint(
 // For example:
 //
 //	fingerprint := policy.Fingerprint()
+//	fmt.Println(fingerprint)
 func (policy Policy) Fingerprint() string { return policy.fingerprint }
 
 // FileAssessmentsDisplay returns the file assessment display setting.
@@ -280,6 +301,7 @@ func (policy Policy) Fingerprint() string { return policy.fingerprint }
 // For example:
 //
 //	display := policy.FileAssessmentsDisplay()
+//	fmt.Println(display)
 func (policy Policy) FileAssessmentsDisplay() FindingDisplay { return policy.fileAssessmentsDisplay }
 
 func validatePromptSettings(
@@ -301,7 +323,7 @@ func validatePromptSettings(
 		return err
 	}
 
-	if err := settings.RelationshipReview.Validate(); err != nil {
+	if err := settings.HumanReview.Validate(); err != nil {
 		return err
 	}
 
@@ -379,41 +401,136 @@ func decodeFile[T catalogFile | promptsFile | settingsFile](path string) (T, err
 }
 
 func validateCatalog(catalog catalogFile) error {
-	if strings.TrimSpace(catalog.Preamble.text()) == "" ||
-		strings.TrimSpace(catalog.OutputPreamble.text()) == "" ||
-		len(catalog.Rules) == 0 ||
-		len(catalog.CategorySettings) == 0 {
-		return fmt.Errorf("rule catalog requires preambles, categories, and rules")
+	if err := validateCatalogPreambles(catalog); err != nil {
+		return err
 	}
 
 	for category, settings := range catalog.CategorySettings {
 		if category == "" || settings.FixedImportance < 0 ||
 			settings.FixedImportance > MaximumImportance {
-			return fmt.Errorf("rule category %q has invalid importance", category)
+			slog.Warn(
+				"Rule category importance validation failed",
+				"category",
+				category,
+				"fixed_importance",
+				settings.FixedImportance,
+				"err",
+				errCategoryImportance,
+			)
+
+			return fmt.Errorf("rule category %q: %w", category, errCategoryImportance)
 		}
 	}
 
+	return validateCatalogRules(catalog)
+}
+
+func validateCatalogPreambles(catalog catalogFile) error {
+	if strings.TrimSpace(catalog.Preamble.text()) == "" ||
+		strings.TrimSpace(catalog.TechnicalPreamble.text()) == "" ||
+		strings.TrimSpace(catalog.ProsePreamble.text()) == "" ||
+		strings.TrimSpace(catalog.OutputPreamble.text()) == "" ||
+		len(catalog.Rules) == 0 ||
+		len(catalog.CategorySettings) == 0 {
+		return errCatalogIncomplete
+	}
+
+	return nil
+}
+
+func validateCatalogRules(catalog catalogFile) error {
 	seen := make(map[ID]struct{}, len(catalog.Rules))
+	technicalCount := 0
+	proseCount := 0
+
 	for _, entry := range catalog.Rules {
-		if entry.Deduplication != "" && entry.Deduplication != DeduplicateDefect &&
-			entry.Deduplication != DeduplicateLocation {
-			return fmt.Errorf("review rule %q deduplication must be defect or location", entry.ID)
+		if err := validateCatalogRule(catalog, entry, seen); err != nil {
+			return err
 		}
 
-		if entry.ID == "" || entry.Title == "" ||
-			strings.TrimSpace(entry.Instructions.text()) == "" {
-			return fmt.Errorf("review rule requires an ID, title, and instructions")
-		}
-
-		if _, exists := catalog.CategorySettings[entry.Category]; !exists {
-			return fmt.Errorf("review rule %q has unknown category %q", entry.ID, entry.Category)
-		}
-
-		if _, duplicate := seen[entry.ID]; duplicate {
-			return fmt.Errorf("duplicate review rule ID %q", entry.ID)
+		if entry.Category == categoryTechnical {
+			technicalCount++
+		} else {
+			proseCount++
 		}
 
 		seen[entry.ID] = struct{}{}
+	}
+
+	if technicalCount == 0 {
+		return errTechnicalRuleRequired
+	}
+
+	if proseCount == 0 {
+		return errProseRuleRequired
+	}
+
+	return nil
+}
+
+func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) error {
+	if entry.Deduplication != "" && entry.Deduplication != DeduplicateDefect &&
+		entry.Deduplication != DeduplicateLocation {
+		slog.Warn(
+			"Review rule deduplication validation failed",
+			"rule_id",
+			entry.ID,
+			"deduplication",
+			entry.Deduplication,
+			"err",
+			errRuleDeduplication,
+		)
+
+		return fmt.Errorf("review rule %q: %w", entry.ID, errRuleDeduplication)
+	}
+
+	if entry.ID == "" || entry.Title == "" ||
+		strings.TrimSpace(entry.Instructions.text()) == "" {
+		return errRuleIncomplete
+	}
+
+	if entry.Category != categoryTechnical && entry.Category != categoryProse {
+		slog.Warn(
+			"Review rule category validation failed",
+			"rule_id",
+			entry.ID,
+			"category",
+			entry.Category,
+			"err",
+			errUnsupportedRuleCategory,
+		)
+
+		return fmt.Errorf(
+			"review rule %q category %q: %w",
+			entry.ID,
+			entry.Category,
+			errUnsupportedRuleCategory,
+		)
+	}
+
+	if _, exists := catalog.CategorySettings[entry.Category]; !exists {
+		slog.Warn(
+			"Review rule category lookup failed",
+			"rule_id",
+			entry.ID,
+			"category",
+			entry.Category,
+			"err",
+			errUnknownRuleCategory,
+		)
+
+		return fmt.Errorf(
+			"review rule %q category %q: %w",
+			entry.ID,
+			entry.Category,
+			errUnknownRuleCategory,
+		)
+	}
+
+	if _, duplicate := seen[entry.ID]; duplicate {
+		slog.Warn("Duplicate review rule ID", "rule_id", entry.ID, "err", errDuplicateRuleID)
+
+		return fmt.Errorf("%w %q", errDuplicateRuleID, entry.ID)
 	}
 
 	return nil
@@ -426,6 +543,7 @@ func validateCatalog(catalog catalogFile) error {
 // For example:
 //
 //	catalog := policy.Catalog()
+//	fmt.Println(len(catalog.IDs()))
 func (policy Policy) Catalog() Catalog { return policy.catalog }
 
 // Render evaluates a loaded prompt template.
@@ -435,6 +553,10 @@ func (policy Policy) Catalog() Catalog { return policy.catalog }
 // For example:
 //
 //	text, err := policy.Render(name, data)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func (policy Policy) Render(name string, data PromptData) (string, error) {
 	return render(policy.templates, name, data, policy.limits)
 }
@@ -468,7 +590,19 @@ func render(
 // For example:
 //
 //	limits := policy.Limits()
+//	fmt.Println(limits.SummarySentences)
 func (policy Policy) Limits() FormattingLimits { return policy.limits }
+
+// HumanReview returns the configured hybrid review pipeline budgets.
+//
+// Orientation, area inspection, and synthesis stages read these limits from
+// the loaded service configuration.
+//
+// Example:
+//
+//	budgets := policy.HumanReview()
+//	fmt.Println(budgets.MaxDeepAreas) // 8
+func (policy Policy) HumanReview() HumanReviewSettings { return policy.humanReview }
 
 // ProviderDetails returns the configured provider detail columns.
 //
@@ -477,6 +611,7 @@ func (policy Policy) Limits() FormattingLimits { return policy.limits }
 // For example:
 //
 //	columns := policy.ProviderDetails()
+//	fmt.Println(len(columns))
 func (policy Policy) ProviderDetails() []ProviderDetailColumn {
 	return slices.Clone(policy.providerDetails)
 }
@@ -488,6 +623,7 @@ func (policy Policy) ProviderDetails() []ProviderDetailColumn {
 // For example:
 //
 //	recognized := policy.RecognizesFailureCode(code)
+//	fmt.Println(recognized)
 func (policy Policy) RecognizesFailureCode(code string) bool {
 	return slices.Contains(policy.failureCodes, FailureCode(code))
 }
@@ -499,6 +635,7 @@ func (policy Policy) RecognizesFailureCode(code string) bool {
 // For example:
 //
 //	wrapped := policy.WrapUntrusted(input)
+//	fmt.Println(wrapped)
 func (policy Policy) WrapUntrusted(input string) string {
 	return policy.untrustedMarkers.Begin + "\n" + input + "\n" + policy.untrustedMarkers.End
 }
@@ -511,6 +648,7 @@ func (policy Policy) WrapUntrusted(input string) string {
 // For example:
 //
 //	escaped := policy.EscapeUntrusted(input)
+//	fmt.Println(escaped)
 func (policy Policy) EscapeUntrusted(input string) string {
 	input = strings.ReplaceAll(
 		input,
@@ -532,6 +670,7 @@ func (policy Policy) EscapeUntrusted(input string) string {
 // For example:
 //
 //	ids := catalog.IDs()
+//	fmt.Println(len(ids))
 func (catalog Catalog) IDs() []ID {
 	ids := make([]ID, 0, len(catalog.configuration.Rules))
 	for _, entry := range catalog.configuration.Rules {
@@ -541,6 +680,30 @@ func (catalog Catalog) IDs() []ID {
 	return ids
 }
 
+// TechnicalIDs returns technical rule IDs in configuration order.
+//
+// The method returns a separate slice for technical review schemas.
+//
+// For example:
+//
+//	ids := catalog.TechnicalIDs()
+//	fmt.Println(len(ids))
+func (catalog Catalog) TechnicalIDs() []ID {
+	return catalog.categoryIDs(categoryTechnical)
+}
+
+// ProseIDs returns prose rule IDs in configuration order.
+//
+// The method returns a separate slice for prose audit response schemas.
+//
+// For example:
+//
+//	ids := catalog.ProseIDs()
+//	fmt.Println(len(ids))
+func (catalog Catalog) ProseIDs() []ID {
+	return catalog.categoryIDs(categoryProse)
+}
+
 // ValidateImportance checks rule importance overrides.
 //
 // The method rejects unknown rule IDs and overrides that conflict with
@@ -548,7 +711,9 @@ func (catalog Catalog) IDs() []ID {
 //
 // For example:
 //
-//	err := catalog.ValidateImportance(overrides)
+//	if err := catalog.ValidateImportance(overrides); err != nil {
+//		return err
+//	}
 func (catalog Catalog) ValidateImportance(overrides Importance) error {
 	ids := make([]ID, 0, len(overrides))
 	for id := range overrides {
@@ -590,6 +755,10 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 // For example:
 //
 //	score, err := catalog.FindingImportance(id, reported, overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(score)
 func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importance) (int, error) {
 	entry, err := catalog.findRule(id)
 	if err != nil {
@@ -624,18 +793,48 @@ func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importan
 // For example:
 //
 //	prompt, err := catalog.Prompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
 func (catalog Catalog) Prompt(overrides Importance) (string, error) {
-	rules, err := catalog.renderRules(overrides, false)
-	if err != nil {
-		return "", err
-	}
+	return catalog.categoryPrompt(overrides, "", catalog.configuration.Preamble)
+}
 
-	var data PromptData
+// TechnicalPrompt renders review instructions for technical rules only.
+//
+// The renderer combines the technical preamble with technical rules and
+// importance annotations.
+//
+// For example:
+//
+//	prompt, err := catalog.TechnicalPrompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
+func (catalog Catalog) TechnicalPrompt(importance Importance) (string, error) {
+	return catalog.categoryPrompt(
+		importance,
+		categoryTechnical,
+		catalog.configuration.TechnicalPreamble,
+	)
+}
 
-	data.Input = catalog.configuration.Preamble.text()
-	data.Rules = rules
-
-	return render(catalog.templates, "catalog.review", data, catalog.limits)
+// ProsePrompt renders review instructions for prose rules only.
+//
+// The renderer combines the prose preamble with prose rules and importance
+// annotations.
+//
+// For example:
+//
+//	prompt, err := catalog.ProsePrompt(overrides)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
+func (catalog Catalog) ProsePrompt(importance Importance) (string, error) {
+	return catalog.categoryPrompt(importance, categoryProse, catalog.configuration.ProsePreamble)
 }
 
 // OutputPolicy renders rules for generated text.
@@ -646,8 +845,12 @@ func (catalog Catalog) Prompt(overrides Importance) (string, error) {
 // For example:
 //
 //	text, err := catalog.OutputPolicy()
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(text)
 func (catalog Catalog) OutputPolicy() (string, error) {
-	rules, err := catalog.renderRules(nil, true)
+	rules, err := catalog.renderRules(nil, true, "")
 	if err != nil {
 		return "", err
 	}
@@ -660,10 +863,47 @@ func (catalog Catalog) OutputPolicy() (string, error) {
 	return render(catalog.templates, "catalog.output", data, catalog.limits)
 }
 
-func (catalog Catalog) renderRules(overrides Importance, outputOnly bool) (string, error) {
+func (catalog Catalog) categoryIDs(category string) []ID {
+	ids := make([]ID, 0, len(catalog.configuration.Rules))
+	for _, entry := range catalog.configuration.Rules {
+		if entry.Category == category {
+			ids = append(ids, entry.ID)
+		}
+	}
+
+	return ids
+}
+
+func (catalog Catalog) categoryPrompt(
+	overrides Importance,
+	category string,
+	preamble TextParts,
+) (string, error) {
+	rules, err := catalog.renderRules(overrides, false, category)
+	if err != nil {
+		return "", err
+	}
+
+	var data PromptData
+
+	data.Input = preamble.text()
+	data.Rules = rules
+
+	return render(catalog.templates, "catalog.review", data, catalog.limits)
+}
+
+func (catalog Catalog) renderRules(
+	overrides Importance,
+	outputOnly bool,
+	category string,
+) (string, error) {
 	var output strings.Builder
 
 	for _, entry := range catalog.configuration.Rules {
+		if category != "" && entry.Category != category {
+			continue
+		}
+
 		settings := catalog.configuration.CategorySettings[entry.Category]
 		if outputOnly && !settings.OutputPolicy {
 			continue

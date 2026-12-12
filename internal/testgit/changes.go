@@ -1,7 +1,10 @@
 package testgit
 
 import (
+	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +21,7 @@ var hunkCoordinates = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @
 // Example:
 //
 //	before, after := PatchContents(patch)
+//	fmt.Println(before, after)
 func PatchContents(patch string) (string, string) {
 	before, after := make(map[int]string), make(map[int]string)
 	oldLine, newLine := 0, 0
@@ -76,6 +80,7 @@ func renderPatchLines(lines map[int]string) string {
 // Example:
 //
 //	base, head, corrected := CommitReview(t, directory, generation, before, after, corrections)
+//	fmt.Println(base, head, corrected)
 func CommitReview(
 	t *testing.T,
 	directory string,
@@ -85,10 +90,14 @@ func CommitReview(
 	corrections map[string]string,
 ) (string, string, string) {
 	t.Helper()
+	slog.Debug("Create temporary review commits", "generation", generation)
 
 	if generation > 0 {
-		Command(t, directory, "checkout", "--orphan", "fixture-update-"+strconv.Itoa(generation))
-		Command(t, directory, "rm", "-r", "-f", "--ignore-unmatch", ".")
+		headPath := filepath.Join(directory, ".git", "HEAD")
+		ref := "ref: refs/heads/fixture-update-" + strconv.Itoa(generation) + "\n"
+		if err := os.WriteFile(headPath, []byte(ref), 0o600); err != nil {
+			t.Fatalf("switch orphan HEAD: %v", err)
+		}
 	}
 
 	base := Commit(t, directory, "Create review base", before, nil)
@@ -113,6 +122,7 @@ func CommitReview(
 // Example:
 //
 //	forbidden := ContentAPIRequest(request)
+//	fmt.Println(forbidden) // true for /contents/ paths
 func ContentAPIRequest(request *http.Request) bool {
 	endpoints := []string{
 		"/contents/",

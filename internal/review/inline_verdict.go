@@ -16,6 +16,11 @@ const (
 	withheldApprovalMessage         = "output.withheld-approval-message"
 )
 
+var (
+	errMetadataFindingNotActionable = errors.New("the metadata prose finding is not actionable")
+	errPRFindingNotActionable       = errors.New("the pull request finding is not actionable")
+)
+
 // validateInlineVerdict checks live thread state before changing a verdict.
 func (service *Service) validateInlineVerdict(
 	ctx context.Context,
@@ -27,14 +32,18 @@ func (service *Service) validateInlineVerdict(
 		return nil
 	}
 
-	if summary.Decision == domain.ReviewDecisionRequestChanges && len(summary.Metadata) > 0 {
-		for _, finding := range summary.Metadata {
-			if finding.EffectiveSurface() == domain.FindingFile || finding.Validate() != nil {
-				return errors.New("the metadata prose finding is not actionable")
-			}
+	if summary.Decision == domain.ReviewDecisionRequestChanges {
+		if err := validateVerdictMetadataFindings(summary.Metadata); err != nil {
+			return err
 		}
 
-		return nil
+		if err := validateVerdictPRFindings(summary.PRFindings); err != nil {
+			return err
+		}
+
+		if len(summary.Metadata) > 0 || len(summary.PRFindings) > 0 {
+			return nil
+		}
 	}
 
 	logger := gklog.L(ctx)
@@ -71,6 +80,28 @@ func (service *Service) validateInlineVerdict(
 	}
 
 	return service.withdrawUnsupportedVerdicts(ctx, job, summary.ApprovalWithheld)
+}
+
+func validateVerdictMetadataFindings(findings []domain.Finding) error {
+	for _, finding := range findings {
+		if finding.EffectiveSurface() == domain.FindingFile ||
+			finding.EffectiveSurface() == domain.FindingPullRequest ||
+			finding.Validate() != nil {
+			return errMetadataFindingNotActionable
+		}
+	}
+
+	return nil
+}
+
+func validateVerdictPRFindings(findings []domain.Finding) error {
+	for _, finding := range findings {
+		if finding.EffectiveSurface() != domain.FindingPullRequest || finding.Validate() != nil {
+			return errPRFindingNotActionable
+		}
+	}
+
+	return nil
 }
 
 // A COMMENT does not replace a standing GitHub approval or requested-changes review.

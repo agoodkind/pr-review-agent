@@ -7,7 +7,6 @@ import { ensureUsageMaintenance } from "./budget.js";
 import { ReviewContainer } from "./container.js";
 import { WebhookReplayQueue } from "./replay.js";
 import { routeRequest } from "./router.js";
-import { scheduledReassessment } from "./reassessment.js";
 
 export { WebhookReplayQueue };
 export { ProviderBudget };
@@ -40,7 +39,6 @@ export class RuntimeConfiguration extends WorkerEntrypoint {
 }
 
 function scheduled(controller, env, context) {
-  scheduledReassessment(controller, env, context);
   context.waitUntil(ensureUsageMaintenance(env));
 }
 

@@ -1,13 +1,12 @@
-package main_test
+package main
 
 import (
+	"bytes"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -21,26 +20,17 @@ func TestDiagnosticCommandsRejectReviewsWithPendingInspection(t *testing.T) {
 	}
 
 	directory := t.TempDir()
-	binary := filepath.Join(directory, "pragent-ops")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", binary, "./cmd/pragent-ops")
-
-	build.Dir = root
-	if output, buildErr := build.CombinedOutput(); buildErr != nil {
-		t.Fatalf("Build pragent-ops: %v\n%s", buildErr, output)
-	}
 
 	server := httptest.NewTLSServer(http.HandlerFunc(writePendingInspectionResponse))
 	defer server.Close()
 
-	certificatePath := filepath.Join(directory, "server.pem")
-
-	certificate := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: server.Certificate().Raw,
+	previousTransport := http.DefaultTransport
+	http.DefaultTransport = server.Client().Transport
+	t.Cleanup(func() {
+		http.DefaultTransport = previousTransport
 	})
-	if err := os.WriteFile(certificatePath, certificate, 0o600); err != nil {
-		t.Fatal(err)
-	}
+
+	t.Chdir(root)
 
 	runtimePath := diagnosticInspectionRuntime(t, root, directory, server.URL)
 
@@ -81,22 +71,14 @@ func TestDiagnosticCommandsRejectReviewsWithPendingInspection(t *testing.T) {
 					arguments = append(arguments, "--dataset", datasetPath)
 				}
 
-				command := exec.CommandContext(t.Context(), binary, arguments...)
-				command.Dir = root
+				var output bytes.Buffer
 
-				command.Env = append(
-					os.Environ(),
-					"SSL_CERT_FILE="+certificatePath,
-					"SSL_CERT_DIR=",
-					"GODEBUG=x509sslcertoverrideplatform=1",
-				)
-
-				output, commandErr := command.CombinedOutput()
+				commandErr := run(t.Context(), arguments, &output, &output)
 				if commandErr == nil {
 					t.Fatalf(
 						"%s accepted a review that still requires inspection:\n%s",
 						commandName,
-						output,
+						output.String(),
 					)
 				}
 
@@ -106,7 +88,7 @@ func TestDiagnosticCommandsRejectReviewsWithPendingInspection(t *testing.T) {
 						"%s did not save its diagnostic result: %v\n%s",
 						commandName,
 						readErr,
-						output,
+						output.String(),
 					)
 				}
 

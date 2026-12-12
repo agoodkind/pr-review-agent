@@ -2,6 +2,8 @@ package openai_test
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -119,7 +121,7 @@ func TestChatCompletionsReview(t *testing.T) {
 				},
 			},
 		},
-		geminiServer.Client(),
+		testServersClient(t, geminiServer, fallbackServer),
 	)
 	ctx, recorder := review.WithUsageRecorder(context.Background())
 
@@ -755,65 +757,6 @@ func TestReconcileRejectsDuplicateThreadIDs(t *testing.T) {
 	}
 }
 
-// A grouping decides which findings a chunk publishes, so a malformed one is
-// refused where the provider that wrote it is still in view, the way a review
-// result and a set of thread resolutions are.
-func TestConsolidateAcceptsAWellFormedGrouping(t *testing.T) {
-	client, server, state := newTestClient(t)
-	defer server.Close()
-
-	state.completionContent = `{"groups":[{"candidates":[1,3],"restates_open_thread":false,"reason":"one defect"}]}`
-
-	consolidation, err := client.Consolidate(context.Background(), "consolidate input")
-	if err != nil {
-		t.Fatalf("Consolidate: %v", err)
-	}
-
-	if len(consolidation.Groups) != 1 {
-		t.Fatalf("group count = %d, want 1", len(consolidation.Groups))
-	}
-
-	if len(consolidation.Groups[0].Candidates) != 2 {
-		t.Fatalf("candidates = %v, want two", consolidation.Groups[0].Candidates)
-	}
-}
-
-func TestConsolidateRejectsACandidateInTwoGroups(t *testing.T) {
-	client, server, state := newTestClient(t)
-	defer server.Close()
-
-	state.completionContent = `{"groups":[{"candidates":[1,2],"restates_open_thread":false,"reason":"one"},` +
-		`{"candidates":[2],"restates_open_thread":true,"reason":"two"}]}`
-
-	_, err := client.Consolidate(context.Background(), "consolidate input")
-	if err == nil {
-		t.Fatal("Consolidate a candidate in two groups: want error")
-	}
-
-	if state.requestCount != 1 {
-		t.Fatalf("request count = %d, want 1 without retry", state.requestCount)
-	}
-}
-
-// A number below the first candidate indexes nothing, so it is refused here.
-// The upper bound is not: it is the count of candidates the caller showed, and
-// the client holds a prompt string rather than that count.
-func TestConsolidateRejectsACandidateNumberBelowTheFirst(t *testing.T) {
-	client, server, state := newTestClient(t)
-	defer server.Close()
-
-	state.completionContent = `{"groups":[{"candidates":[0,1],"restates_open_thread":false,"reason":"one"}]}`
-
-	_, err := client.Consolidate(context.Background(), "consolidate input")
-	if err == nil {
-		t.Fatal("Consolidate a candidate number below the first: want error")
-	}
-
-	if state.requestCount != 1 {
-		t.Fatalf("request count = %d, want 1 without retry", state.requestCount)
-	}
-}
-
 func TestFallbackStaysUnusedWhenThePrimaryAnswers(t *testing.T) {
 	fixture := newFallbackTestClient(t, false)
 
@@ -851,9 +794,12 @@ func TestConfiguredProviderOrderContinuesAfterUsageLimits(t *testing.T) {
 	}
 
 	providers := make([]config.ProviderConfig, 0, len(states))
+
+	servers := make([]*httptest.Server, 0, len(states))
 	for index, state := range states {
 		server := newProviderServer(state)
 		t.Cleanup(server.Close)
+		servers = append(servers, server)
 		providers = append(
 			providers,
 			config.ProviderConfig{
@@ -868,7 +814,7 @@ func TestConfiguredProviderOrderContinuesAfterUsageLimits(t *testing.T) {
 
 	client := openai.NewClient(
 		config.Config{ReviewPolicy: policytest.Load(t), Providers: providers, MinimumImportance: 7},
-		nil,
+		testServersClient(t, servers...),
 	)
 
 	completion, err := client.Review(context.Background(), "prompt")
@@ -947,7 +893,7 @@ func TestDisabledProviderReceivesNoRequests(t *testing.T) {
 				},
 			},
 		},
-		nil,
+		testServersClient(t, servers...),
 	)
 
 	completion, err := client.Review(context.Background(), "prompt")
@@ -1062,7 +1008,7 @@ func TestDailyBudgetDenialUsesNextProvider(t *testing.T) {
 				}, // gitleaks:allow
 			},
 		},
-		budgetServer.Client(),
+		testServersClient(t, primaryServer, secondaryServer, budgetServer),
 	)
 
 	completion, err := client.Review(context.Background(), "prompt")
@@ -1097,7 +1043,7 @@ func TestDailyBudgetDenialUsesNextProvider(t *testing.T) {
 				},
 			},
 		},
-		budgetServer.Client(),
+		testServersClient(t, primaryServer, budgetServer),
 	)
 	_, err = cappedClient.Review(context.Background(), "prompt")
 
@@ -1216,7 +1162,7 @@ func TestDailyBudgetReportsProviderUsage(t *testing.T) {
 				},
 			},
 		},
-		budgetServer.Client(),
+		testServersClient(t, providerServer, budgetServer),
 	)
 
 	for range 2 {
@@ -1753,10 +1699,35 @@ func newFallbackTestClient(t *testing.T, withAccessHeaders bool) *fallbackFixtur
 	}
 
 	return &fallbackFixture{
-		client:   openai.NewClient(cfg, primaryServer.Client()),
+		client:   openai.NewClient(cfg, testServersClient(t, primaryServer, fallbackServer)),
 		primary:  primaryState,
 		fallback: fallbackState,
 	}
+}
+
+func testServersClient(t *testing.T, servers ...*httptest.Server) *http.Client {
+	t.Helper()
+
+	pool := x509.NewCertPool()
+
+	for _, server := range servers {
+		if certificate := server.Certificate(); certificate != nil {
+			pool.AddCert(certificate)
+		}
+	}
+
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		t.Fatal("http.DefaultTransport is not an *http.Transport")
+	}
+
+	cloned := transport.Clone()
+	cloned.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    pool,
+	}
+
+	return &http.Client{Transport: cloned}
 }
 
 func mustParseURL(t *testing.T, value string) *url.URL {
@@ -1771,7 +1742,7 @@ func mustParseURL(t *testing.T, value string) *url.URL {
 }
 
 func newProviderServer(state *testServerState) *httptest.Server {
-	return httptest.NewServer(
+	return httptest.NewTLSServer(
 		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			atomic.AddInt32(&state.requestCount, 1)
 			state.lastRequest = request

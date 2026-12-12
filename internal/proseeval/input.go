@@ -48,6 +48,10 @@ type Metadata = struct {
 // For example:
 //
 //	input, hashes, err := BuildInput(files, metadata)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(len(input.Files), len(hashes))
 func BuildInput[FileInput ~File, MetadataInput ~Metadata](
 	files []FileInput,
 	metadataSources []MetadataInput,

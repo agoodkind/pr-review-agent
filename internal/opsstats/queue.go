@@ -3,17 +3,18 @@ package opsstats
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"strings"
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/reassessment"
 )
 
 type queuePayload struct {
-	Records          json.RawMessage `json:"records"`
-	Targets          json.RawMessage `json:"targets"`
-	Sweep            json.RawMessage `json:"sweep"`
-	NextAlarmMS      json.RawMessage `json:"next_alarm_ms"`
-	TransitionCounts json.RawMessage `json:"transition_counts"`
+	Records     json.RawMessage `json:"records"`
+	NextAlarmMS json.RawMessage `json:"next_alarm_ms"`
 }
 
 func jsonArray(value json.RawMessage) bool {
@@ -43,65 +44,9 @@ func ReadQueueSnapshot(data []byte, capturedAt time.Time, status int) QueueSnaps
 		snapshot.UnavailableReason = "The queue response does not contain a valid records array."
 	}
 
-	snapshot.RegistryKnown = jsonArray(payload.Targets) &&
-		json.Unmarshal(payload.Targets, &snapshot.Targets) == nil
-	if !snapshot.RegistryKnown {
-		snapshot.UnknownFields = append(snapshot.UnknownFields, "targets")
-	}
-
-	readSweep(&snapshot, payload.Sweep)
 	readAlarm(&snapshot, payload.NextAlarmMS)
-	readTransitionCounts(&snapshot, payload.TransitionCounts)
-	snapshot.UnknownFields = append(snapshot.UnknownFields, "sweep_failure")
 
 	return snapshot
-}
-
-func readSweep(snapshot *QueueSnapshot, value json.RawMessage) {
-	if jsonNull(value) {
-		snapshot.SweepKnown = true
-		return
-	}
-
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(value, &fields) != nil || !sweepFieldsPresent(fields) {
-		snapshot.UnknownFields = append(snapshot.UnknownFields, "sweep")
-		return
-	}
-
-	var cursor reassessment.SweepCursor
-	if json.Unmarshal(value, &cursor) != nil {
-		snapshot.UnknownFields = append(snapshot.UnknownFields, "sweep")
-		return
-	}
-
-	snapshot.Sweep, snapshot.SweepKnown = &cursor, true
-}
-
-func sweepFieldsPresent(fields map[string]json.RawMessage) bool {
-	for _, key := range []string{
-		"version",
-		"stage",
-		"not_before_ms",
-		"installation_page",
-		"installation_index",
-		"installation_ids",
-		"installations_next",
-		"repository_page",
-		"repository_index",
-		"repositories",
-		"repositories_next",
-		"pull_request_page",
-		"pull_request_index",
-		"pull_requests",
-		"pull_requests_next",
-	} {
-		if len(fields[key]) == 0 {
-			return false
-		}
-	}
-
-	return true
 }
 
 func readAlarm(snapshot *QueueSnapshot, value json.RawMessage) {
@@ -117,37 +62,6 @@ func readAlarm(snapshot *QueueSnapshot, value json.RawMessage) {
 	}
 
 	snapshot.NextAlarmMS, snapshot.AlarmKnown = &alarm, true
-}
-
-func readTransitionCounts(snapshot *QueueSnapshot, value json.RawMessage) {
-	if jsonNull(value) {
-		snapshot.TransitionMetadataKnown = true
-		return
-	}
-
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(value, &fields) != nil || fields == nil || len(fields["counts"]) == 0 ||
-		len(fields["since_ms"]) == 0 ||
-		len(fields["last_update_ms"]) == 0 {
-		snapshot.UnknownFields = append(snapshot.UnknownFields, "transition_counts")
-		return
-	}
-
-	var counts QueueTransitionCounts
-	if json.Unmarshal(value, &counts) != nil || counts.Counts == nil || counts.SinceMS < 0 ||
-		counts.LastUpdateMS < counts.SinceMS {
-		snapshot.UnknownFields = append(snapshot.UnknownFields, "transition_counts")
-		return
-	}
-
-	for _, count := range counts.Counts {
-		if count < 0 {
-			snapshot.UnknownFields = append(snapshot.UnknownFields, "transition_counts")
-			return
-		}
-	}
-
-	snapshot.TransitionCounts, snapshot.TransitionMetadataKnown = &counts, true
 }
 
 type queuePhase string
@@ -221,4 +135,77 @@ func ApplyQueue(report *Report, snapshot QueueSnapshot) {
 	for _, item := range report.Revisits {
 		report.recordMissingItem(item)
 	}
+}
+
+// WriteQueueDiagnostics writes queue phase counts and alarm diagnostics.
+//
+// When queue is nil, WriteQueueDiagnostics returns nil without writing.
+// When queue.Known is false, it writes the HTTP status instead of counts.
+//
+// Example:
+//
+//	var buf bytes.Buffer
+//	err := WriteQueueDiagnostics(&buf, nil)
+//	fmt.Println(err, buf.Len()) // <nil> 0
+func WriteQueueDiagnostics(output io.Writer, queue *QueueSnapshot) error {
+	text := formatQueueDiagnostics(queue)
+	if text == "" {
+		return nil
+	}
+
+	if _, err := io.WriteString(output, text); err != nil {
+		slog.Warn("write queue diagnostics", slog.String("err", err.Error()))
+		return fmt.Errorf("write queue diagnostics: %w", err)
+	}
+
+	return nil
+}
+
+func formatQueueDiagnostics(queue *QueueSnapshot) string {
+	if queue == nil {
+		return ""
+	}
+
+	if !queue.Known {
+		return fmt.Sprintf(
+			"Current reassessment queue is unavailable. HTTP status: %d.\n",
+			queue.HTTPStatus,
+		)
+	}
+
+	phases := make(map[string]int)
+
+	for _, record := range queue.Records {
+		phases[record.Phase]++
+	}
+
+	var builder strings.Builder
+
+	fmt.Fprintf(
+		&builder,
+		"Current reassessment queue has %d waiting records, %d running records, "+
+			"%d confirming records, and %d terminal records.\n",
+		phases["waiting"],
+		phases["running"],
+		phases["confirming"],
+		phases["terminal"],
+	)
+	builder.WriteString(formatAlarmDiagnostics(queue))
+
+	return builder.String()
+}
+
+func formatAlarmDiagnostics(queue *QueueSnapshot) string {
+	if !queue.AlarmKnown {
+		return "The next alarm time is unavailable.\n"
+	}
+
+	if queue.NextAlarmMS == nil {
+		return "The Worker has no scheduled alarm.\n"
+	}
+
+	return fmt.Sprintf(
+		"The next alarm is scheduled for %s.\n",
+		time.UnixMilli(*queue.NextAlarmMS).UTC().Format(time.RFC3339),
+	)
 }
