@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -263,8 +264,12 @@ func completeFallback(overrides map[string]string) map[string]string {
 	return values
 }
 
+var cachedConfigSigner = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
 func TestLoadParsesPKCS1AndPKCS8RSAKeys(t *testing.T) {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedConfigSigner()
 	if err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -703,7 +708,7 @@ func loadWithOverrides(overrides map[string]string) (Config, error) {
 }
 
 func lookupWithOverrides(overrides map[string]string) (LookupEnv, error) {
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedConfigSigner()
 	if err != nil {
 		return nil, err
 	}

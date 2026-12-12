@@ -1,8 +1,6 @@
 package config_test
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -33,7 +31,7 @@ func TestRepositoryRuntimeLoadsServiceConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err := cachedExternalConfigSigner()
 	if err != nil {
 		t.Fatal(err)
 	}
