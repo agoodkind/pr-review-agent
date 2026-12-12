@@ -14,12 +14,10 @@ import (
 	"unicode/utf8"
 
 	udiff "github.com/aymanbagabas/go-udiff"
-	"github.com/go-git/go-billy/v5/osfs"
 	"github.com/go-git/go-git/v5/plumbing"
-	gitcache "github.com/go-git/go-git/v5/plumbing/cache"
 	"github.com/go-git/go-git/v5/plumbing/filemode"
 	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/go-git/go-git/v5/storage/memory"
 
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
@@ -28,22 +26,19 @@ import (
 )
 
 type localGoGitSource struct {
-	storage *filesystem.Storage
-	files   map[string][]byte
-	head    plumbing.Hash
+	storage    *memory.Storage
+	files      map[string][]byte
+	blobHashes map[string]plumbing.Hash
+	head       plumbing.Hash
 }
 
 func newPureGoGitSource(t *testing.T) *localGoGitSource {
 	t.Helper()
 
-	store := filesystem.NewStorage(osfs.New(t.TempDir()), gitcache.NewObjectLRUDefault())
-	if err := store.Init(); err != nil {
-		t.Fatalf("init pure-Go git storage: %v", err)
-	}
-
 	return &localGoGitSource{
-		storage: store,
-		files:   make(map[string][]byte),
+		storage:    memory.NewStorage(),
+		files:      make(map[string][]byte),
+		blobHashes: make(map[string]plumbing.Hash),
 	}
 }
 
@@ -57,7 +52,33 @@ func (source *localGoGitSource) commit(
 
 	maps.Copy(source.files, updates)
 
-	treeHash := storeGitTree(t, source.storage, source.files)
+	for filePath, content := range updates {
+		blobObj := source.storage.NewEncodedObject()
+		blobObj.SetType(plumbing.BlobObject)
+		blobObj.SetSize(int64(len(content)))
+
+		writer, err := blobObj.Writer()
+		if err != nil {
+			t.Fatalf("open blob writer for %s: %v", filePath, err)
+		}
+
+		if _, err := writer.Write(content); err != nil {
+			t.Fatalf("write blob %s: %v", filePath, err)
+		}
+
+		if err := writer.Close(); err != nil {
+			t.Fatalf("close blob %s: %v", filePath, err)
+		}
+
+		blobHash, err := source.storage.SetEncodedObject(blobObj)
+		if err != nil {
+			t.Fatalf("store blob %s: %v", filePath, err)
+		}
+
+		source.blobHashes[filePath] = blobHash
+	}
+
+	treeHash := storeGitTree(t, source.storage, source.blobHashes)
 
 	var parents []plumbing.Hash
 	if !source.head.IsZero() {
@@ -94,22 +115,22 @@ func (source *localGoGitSource) commit(
 
 func storeGitTree(
 	t *testing.T,
-	store *filesystem.Storage,
-	files map[string][]byte,
+	store *memory.Storage,
+	blobHashes map[string]plumbing.Hash,
 ) plumbing.Hash {
 	t.Helper()
 
 	type treeNode struct {
-		blobs map[string][]byte
+		blobs map[string]plumbing.Hash
 		dirs  map[string]*treeNode
 	}
 
 	root := &treeNode{
-		blobs: make(map[string][]byte),
+		blobs: make(map[string]plumbing.Hash),
 		dirs:  make(map[string]*treeNode),
 	}
 
-	for filePath, content := range files {
+	for filePath, blobHash := range blobHashes {
 		parts := strings.Split(filePath, "/")
 		current := root
 
@@ -117,7 +138,7 @@ func storeGitTree(
 			child := current.dirs[segment]
 			if child == nil {
 				child = &treeNode{
-					blobs: make(map[string][]byte),
+					blobs: make(map[string]plumbing.Hash),
 					dirs:  make(map[string]*treeNode),
 				}
 				current.dirs[segment] = child
@@ -126,36 +147,14 @@ func storeGitTree(
 			current = child
 		}
 
-		current.blobs[parts[len(parts)-1]] = content
+		current.blobs[parts[len(parts)-1]] = blobHash
 	}
 
 	var writeNode func(node *treeNode) plumbing.Hash
 	writeNode = func(node *treeNode) plumbing.Hash {
 		entries := make([]object.TreeEntry, 0, len(node.blobs)+len(node.dirs))
 
-		for name, content := range node.blobs {
-			blobObj := store.NewEncodedObject()
-			blobObj.SetType(plumbing.BlobObject)
-			blobObj.SetSize(int64(len(content)))
-
-			writer, err := blobObj.Writer()
-			if err != nil {
-				t.Fatalf("open blob writer for %s: %v", name, err)
-			}
-
-			if _, err := writer.Write(content); err != nil {
-				t.Fatalf("write blob %s: %v", name, err)
-			}
-
-			if err := writer.Close(); err != nil {
-				t.Fatalf("close blob %s: %v", name, err)
-			}
-
-			blobHash, err := store.SetEncodedObject(blobObj)
-			if err != nil {
-				t.Fatalf("store blob %s: %v", name, err)
-			}
-
+		for name, blobHash := range node.blobs {
 			entries = append(
 				entries,
 				object.TreeEntry{
