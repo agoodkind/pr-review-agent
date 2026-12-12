@@ -20,27 +20,18 @@ import (
 
 func TestRetryOutcomePublication(t *testing.T) {
 	for _, scenario := range []struct {
-		name     string
-		enabled  bool
-		declined bool
-		retry    bool
+		name    string
+		enabled bool
+		retry   bool
 	}{
-		{"HTTP 530 disabled", false, false, true},
-		{"HTTP 530 enabled", true, false, true},
-		{"declined disabled", true, true, false},
-		{"declined enabled", true, true, true},
+		{"HTTP 530 disabled", false, true},
+		{"HTTP 530 enabled", true, true},
 	} {
 		t.Run(
 			scenario.name,
 			func(t *testing.T) {
 				options := serviceFixtureOptions{
 					model: &failThenSucceedModel{err: &openai.ProviderError{StatusCode: 530}},
-				}
-				if scenario.declined {
-					options = serviceFixtureOptions{
-						collector:       twoChunkCollector{},
-						reviewMaxChunks: 1,
-					}
 				}
 
 				fixture := newServiceFixture(t, options)
@@ -90,7 +81,7 @@ func TestRetryOutcomePublication(t *testing.T) {
 				coordinator := reassessment.Coordinator{
 					Settings: config.Reassessment{
 						Enabled:       scenario.enabled,
-						RetryDeclined: scenario.declined && scenario.retry,
+						RetryDeclined: false,
 						InitialDelay:  "1m",
 						MaximumDelay:  "1m",
 					},
@@ -114,9 +105,8 @@ func TestRetryOutcomePublication(t *testing.T) {
 					wantNotice = "PR Review Agent hit a fatal error while reviewing this PR and cannot recover."
 				}
 
-				if !scenario.declined &&
-					(!strings.Contains(body, "\n\n"+wantNotice+"\n\n") ||
-						strings.Contains(body, "The queue will reassess")) {
+				if !strings.Contains(body, "\n\n"+wantNotice+"\n\n") ||
+					strings.Contains(body, "The queue will reassess") {
 					t.Fatalf("comment has an incorrect failure notice: %s", body)
 				}
 

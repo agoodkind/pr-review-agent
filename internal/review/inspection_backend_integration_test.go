@@ -35,7 +35,7 @@ type inspectionGitFixture struct {
 func newInspectionGitFixture(t *testing.T) *inspectionGitFixture {
 	t.Helper()
 	directory := t.TempDir()
-	relationshipGitCommand(t, directory, "init", "--quiet")
+	testgit.Command(t, directory, "init", "--quiet")
 
 	sources := map[string]string{
 		"network.tf":     "script = \"activate_bridge\"\n",
@@ -57,8 +57,8 @@ func newInspectionGitFixture(t *testing.T) *inspectionGitFixture {
 		}
 	}
 
-	relationshipGitCommand(t, directory, "add", "--all")
-	relationshipGitCommand(
+	testgit.Command(t, directory, "add", "--all")
+	testgit.Command(
 		t,
 		directory,
 		"-c",
@@ -74,7 +74,7 @@ func newInspectionGitFixture(t *testing.T) *inspectionGitFixture {
 		"-m",
 		"Create inspection sources\n\nCo-authored-by: Codex <noreply@openai.com>",
 	)
-	head := strings.TrimSpace(relationshipGitCommand(t, directory, "rev-parse", "HEAD"))
+	head := strings.TrimSpace(testgit.Command(t, directory, "rev-parse", "HEAD"))
 
 	gitHandler := testgit.Handler(t, directory)
 	if err := os.WriteFile(

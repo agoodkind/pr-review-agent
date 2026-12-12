@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -39,20 +40,21 @@ var (
 type humanPipelineGitHub struct {
 	*orientGitFixture
 
-	mu               sync.Mutex
-	pullRequest      githubapp.PullRequest
-	nextCheckRunID   int64
-	nextReviewID     int64
-	nextCommentID    int64
-	checkRuns        []githubapp.CheckRun
-	completedChecks  []completedCheckRecord
-	reviews          []githubapp.Review
-	submittedReqs    []githubapp.SubmitReviewRequest
-	threads          []githubapp.ReviewThread
-	inlineComments   []githubapp.InlineComment
-	issueComments    []githubapp.IssueComment
-	commentUpdates   int
-	commentCreations int
+	mu                sync.Mutex
+	pullRequest       githubapp.PullRequest
+	nextCheckRunID    int64
+	nextReviewID      int64
+	nextCommentID     int64
+	checkRuns         []githubapp.CheckRun
+	completedChecks   []completedCheckRecord
+	reviews           []githubapp.Review
+	submittedReqs     []githubapp.SubmitReviewRequest
+	threads           []githubapp.ReviewThread
+	inlineComments    []githubapp.InlineComment
+	createCommentHook func(githubapp.InlineComment) error
+	issueComments     []githubapp.IssueComment
+	commentUpdates    int
+	commentCreations  int
 }
 
 type completedCheckRecord struct {
@@ -67,21 +69,22 @@ func newHumanPipelineGitHub(
 	pullRequest githubapp.PullRequest,
 ) *humanPipelineGitHub {
 	return &humanPipelineGitHub{
-		orientGitFixture: fixture,
-		mu:               sync.Mutex{},
-		pullRequest:      pullRequest,
-		nextCheckRunID:   100,
-		nextReviewID:     200,
-		nextCommentID:    300,
-		checkRuns:        nil,
-		completedChecks:  nil,
-		reviews:          nil,
-		submittedReqs:    nil,
-		threads:          nil,
-		inlineComments:   nil,
-		issueComments:    nil,
-		commentUpdates:   0,
-		commentCreations: 0,
+		orientGitFixture:  fixture,
+		mu:                sync.Mutex{},
+		pullRequest:       pullRequest,
+		nextCheckRunID:    100,
+		nextReviewID:      200,
+		nextCommentID:     300,
+		checkRuns:         nil,
+		completedChecks:   nil,
+		reviews:           nil,
+		submittedReqs:     nil,
+		threads:           nil,
+		inlineComments:    nil,
+		createCommentHook: nil,
+		issueComments:     nil,
+		commentUpdates:    0,
+		commentCreations:  0,
 	}
 }
 
@@ -339,6 +342,16 @@ func (gh *humanPipelineGitHub) CreateReviewComment(
 	comment githubapp.InlineComment,
 ) error {
 	gh.mu.Lock()
+	hook := gh.createCommentHook
+	gh.mu.Unlock()
+
+	if hook != nil {
+		if err := hook(comment); err != nil {
+			return err
+		}
+	}
+
+	gh.mu.Lock()
 	defer gh.mu.Unlock()
 
 	gh.nextCommentID++
@@ -491,10 +504,6 @@ type humanPipelineModel struct {
 
 func (model *humanPipelineModel) Review(_ context.Context, _ string) (Completion, error) {
 	return Completion{}, errHumanTestLegacyNotAllowed
-}
-
-func (model *humanPipelineModel) Consolidate(_ context.Context, _ string) (Consolidation, error) {
-	return Consolidation{}, errHumanTestLegacyNotAllowed
 }
 
 func (model *humanPipelineModel) Orient(
@@ -1640,5 +1649,263 @@ func TestHumanPipelineStage2ContextCanceledInterruptsWithoutDeclining(t *testing
 			"standing review state = %q, want unchanged CHANGES_REQUESTED",
 			gh.reviews[0].State,
 		)
+	}
+}
+
+func TestHumanPipelineFallbackWithOpenThreadWithholdsApprovalAcrossRefresh(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 11, 5, 50, 0, 0, time.UTC)
+
+	base := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int { return 1 }\n",
+			"internal/core/b.go": "package core\n\nfunc Beta() int { return 2 }\n",
+		},
+		"Base commit",
+		now,
+	)
+	head := fixture.commit(
+		t,
+		map[string]string{
+			"internal/core/a.go": "package core\n\nfunc Alpha() int { return 10 }\n",
+			"internal/core/b.go": "package core\n\nfunc Beta() int { return 20 }\n",
+		},
+		"Update alpha and beta return values",
+		now.Add(time.Minute),
+	)
+
+	pullRequest := githubapp.PullRequest{
+		Number:           humanTestPRNumber,
+		State:            "open",
+		Draft:            false,
+		Merged:           false,
+		EligibilityKnown: true,
+		Head:             head,
+		Base:             base,
+		Title:            "Update core helpers",
+		Body:             "Updates Alpha and Beta return values.",
+		MetadataKnown:    true,
+		CommitCount:      1,
+	}
+	gh := newHumanPipelineGitHub(fixture, pullRequest)
+	gh.createCommentHook = func(comment githubapp.InlineComment) error {
+		if comment.Path == "internal/core/b.go" {
+			return githubapp.APIError{
+				StatusCode: http.StatusUnprocessableEntity,
+				Message:    "diff line rejected",
+			}
+		}
+
+		return nil
+	}
+
+	techRule := policy.Catalog().TechnicalIDs()[0]
+	findingAlpha := domain.Finding{
+		Surface:    domain.FindingFile,
+		RuleID:     techRule,
+		Path:       "internal/core/a.go",
+		StartLine:  3,
+		EndLine:    3,
+		Title:      "Validate Alpha return value",
+		Body:       "Alpha returns an unvalidated value.",
+		Evidence:   "func Alpha() int { return 10 }",
+		Claim:      "Alpha returns 10.",
+		Importance: 10,
+	}
+	findingBeta := domain.Finding{
+		Surface:    domain.FindingFile,
+		RuleID:     techRule,
+		Path:       "internal/core/b.go",
+		StartLine:  3,
+		EndLine:    3,
+		Title:      "Validate Beta return value",
+		Body:       "Beta returns an unvalidated value.",
+		Evidence:   "func Beta() int { return 20 }",
+		Claim:      "Beta returns 20.",
+		Importance: 10,
+	}
+
+	model := &humanPipelineModel{
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:         smallPRAreaID,
+					Summary:        "Found validation issues in Alpha and Beta.",
+					Findings:       []domain.Finding{findingAlpha, findingBeta},
+					FilesInspected: []string{"internal/core/a.go", "internal/core/b.go"},
+				},
+				Model: "test-small-model",
+			}, nil
+		},
+		proseHandler: func(_ int, _ string) (ProseCompletion, error) {
+			return ProseCompletion{Findings: nil, Model: "test-prose-model"}, nil
+		},
+		synthesisHandler: func(_ int, _ string) (SynthesisCompletion, error) {
+			return SynthesisCompletion{
+				Result: domain.SynthesisResult{
+					KeepCandidateIDs: []int{1, 2},
+					Summary:          "Found defects in Alpha and Beta.",
+				},
+				Model: "test-synthesis-model",
+			}, nil
+		},
+	}
+
+	service := newHumanPipelineTestService(gh, model, policy)
+
+	outcome1, err := runAdmittedHumanJob(t, service, makeHumanPipelineJob(head, "delivery-422-1"))
+	if err != nil {
+		t.Fatalf("Run 1 failed: %v", err)
+	}
+
+	if outcome1.Disposition != domain.AssessmentCompleted {
+		t.Fatalf("Run 1 disposition = %q, want completed", outcome1.Disposition)
+	}
+
+	if len(gh.completedChecks) != 1 || gh.completedChecks[0].conclusion != checkConclusionSuccess {
+		t.Fatalf("Run 1 completed checks = %+v, want success", gh.completedChecks)
+	}
+
+	if len(gh.submittedReqs) != 1 ||
+		gh.submittedReqs[0].Event != domain.ReviewDecisionRequestChanges {
+		t.Fatalf("Run 1 submitted reviews = %+v, want single REQUEST_CHANGES", gh.submittedReqs)
+	}
+
+	summaryBody1 := gh.botSummaryBody()
+	if !strings.Contains(summaryBody1, approvalWithheldMarker) {
+		t.Fatalf("Run 1 summary comment missing approvalWithheldMarker:\n%s", summaryBody1)
+	}
+
+	if !strings.Contains(summaryBody1, "Beta returns an unvalidated value.") {
+		t.Fatalf("Run 1 summary comment missing HTTP 422 fallback finding:\n%s", summaryBody1)
+	}
+
+	// Resolve the inline thread on Alpha while Beta fallback finding remains unresolved.
+	gh.mu.Lock()
+	for index := range gh.threads {
+		gh.threads[index].Resolved = true
+	}
+
+	gh.mu.Unlock()
+
+	refreshJob := makeHumanPipelineJob(head, "delivery-422-refresh-2")
+	refreshJob.RefreshVerdict = true
+
+	outcome2, err := runAdmittedHumanJob(t, service, refreshJob)
+	if err != nil {
+		t.Fatalf("Run 2 refresh failed: %v", err)
+	}
+
+	if outcome2.Disposition != domain.AssessmentDeclined {
+		t.Fatalf("Run 2 disposition = %q, want declined", outcome2.Disposition)
+	}
+
+	if len(gh.completedChecks) != 2 || gh.completedChecks[1].conclusion != checkConclusionDeclined {
+		t.Fatalf("Run 2 completed checks = %+v, want action_required", gh.completedChecks)
+	}
+
+	for _, submitted := range gh.submittedReqs {
+		if submitted.Event == domain.ReviewDecisionApprove {
+			t.Fatalf("Refresh approved while HTTP 422 fallback finding remained: %+v", submitted)
+		}
+	}
+
+	if !strings.Contains(gh.botSummaryBody(), "Beta returns an unvalidated value.") {
+		t.Fatalf("Refreshed summary dropped unresolved HTTP 422 fallback finding")
+	}
+}
+
+func TestHumanPipelineRejectsConcurrentMetadataEditWithoutPriorFindings(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	fixture := newOrientGitFixture(t)
+	now := time.Date(2026, 12, 11, 5, 55, 0, 0, time.UTC)
+
+	base := fixture.commit(
+		t,
+		map[string]string{"internal/core/a.go": "package core\n\nfunc Alpha() int { return 1 }\n"},
+		"Base commit",
+		now,
+	)
+	head := fixture.commit(
+		t,
+		map[string]string{"internal/core/a.go": "package core\n\nfunc Alpha() int { return 2 }\n"},
+		"Update Alpha",
+		now.Add(time.Minute),
+	)
+
+	pullRequest := githubapp.PullRequest{
+		Number:           humanTestPRNumber,
+		State:            "open",
+		Draft:            false,
+		Merged:           false,
+		EligibilityKnown: true,
+		Head:             head,
+		Base:             base,
+		Title:            "Original PR title",
+		Body:             "Original description.",
+		MetadataKnown:    true,
+		CommitCount:      1,
+	}
+	gh := newHumanPipelineGitHub(fixture, pullRequest)
+	reviewedRevision := diff.PullRequestRevision(pullRequest)
+
+	model := &humanPipelineModel{
+		areaHandler: func(_ int, _ string) (AreaCompletion, error) {
+			gh.mu.Lock()
+			gh.pullRequest.Title = "Edited title during Stage 2"
+			gh.mu.Unlock()
+
+			return AreaCompletion{
+				Result: domain.AreaResult{
+					AreaID:         smallPRAreaID,
+					Summary:        "No code defects found.",
+					Findings:       nil,
+					FilesInspected: []string{"internal/core/a.go"},
+				},
+				Model: "test-small-model",
+			}, nil
+		},
+		proseHandler: func(_ int, _ string) (ProseCompletion, error) {
+			return ProseCompletion{Findings: nil, Model: "test-prose-model"}, nil
+		},
+	}
+
+	service := newHumanPipelineTestService(gh, model, policy)
+
+	outcome, err := runAdmittedHumanJob(
+		t,
+		service,
+		makeHumanPipelineJob(head, "delivery-concurrent-meta"),
+	)
+	if !errors.Is(err, errMetadataRevisionChanged) {
+		t.Fatalf("RunWithOutcome err = %v, want %v", err, errMetadataRevisionChanged)
+	}
+
+	if outcome.Disposition != domain.AssessmentFailed {
+		t.Fatalf("outcome disposition = %q, want failed", outcome.Disposition)
+	}
+
+	for _, submitted := range gh.submittedReqs {
+		if submitted.Event == domain.ReviewDecisionApprove {
+			t.Fatalf("must not approve after concurrent metadata change: %+v", submitted)
+		}
+	}
+
+	gh.mu.Lock()
+	currentRevision := diff.PullRequestRevision(gh.pullRequest)
+	gh.mu.Unlock()
+
+	if MetadataMatches(gh.botSummaryBody(), head, currentRevision) {
+		t.Fatalf("failure summary stamped unreviewed metadata revision %q", currentRevision)
+	}
+
+	if currentRevision == reviewedRevision {
+		t.Fatal("test fixture failed to mutate metadata revision")
 	}
 }

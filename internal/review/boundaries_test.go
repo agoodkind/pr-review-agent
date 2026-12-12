@@ -17,18 +17,14 @@ func TestRenderBodyPreservesModelAssessmentReasonsThatLookLikeTemplateNames(t *t
 		t.Run(
 			reason,
 			func(t *testing.T) {
-				var work deltaWork
-				work.FileAssessments = []domain.FileAssessment{
+				var summary Summary
+				summary.Decision = domain.ReviewDecisionComment
+				summary.Omissions = []unreadHunk{
 					{
 						Path:   "main.go",
-						Action: domain.FileActionGap,
 						Reason: reason,
 					},
 				}
-				shortfall := classifyStructuralShortfall(work)
-				var summary Summary
-				summary.Decision = domain.ReviewDecisionComment
-				summary.Omissions = shortfall.Hunks
 				body, err := RenderBody(summary)
 				if err != nil {
 					t.Fatal(err)

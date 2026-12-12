@@ -62,41 +62,6 @@ func (service *Service) upsertSummaryComment(
 	)
 }
 
-// announceStart records the current run without moving its checkpoint.
-func (service *Service) announceStart(ctx context.Context, job domain.ReviewJob, summary Summary) {
-	err := service.upsertSummaryCommentFromChecked(
-		ctx,
-		job,
-		func(state marker.State, existingBody string) (summaryCommentContent, error) {
-			var rendering renderState
-			state.RunID = job.DeliveryID
-			state.Status = marker.StateReviewing
-
-			prose := rendering.capture(RenderStartedBody(summary.Head))
-			if preserveCheckpointSummary(state, existingBody) {
-				prose = rendering.capture(
-					renderCheckpointNotice(
-						existingBody,
-						strings.TrimPrefix(prose, "## Review\n\n"),
-					),
-				)
-			}
-
-			if !strings.Contains(prose, reviewDetailsStart) {
-				service.enrichProviderPeriodUsage(ctx, &summary)
-				prose = rendering.capture(
-					renderOutputParts(prose, rendering.capture(RenderDetails(summary))),
-				)
-			}
-
-			return summaryCommentContent{Prose: prose, State: state}, rendering.err
-		},
-	)
-	if err != nil {
-		gklog.L(ctx).WarnContext(ctx, "announce review start", slog.String("err", err.Error()))
-	}
-}
-
 // upsertSummaryCommentFrom writes content built from the state the comment
 // already carries, in the same read the write uses.
 //

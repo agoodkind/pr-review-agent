@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"reflect"
 	"strings"
 	"time"
 
@@ -172,32 +171,6 @@ func persistAssessment(ctx context.Context, checkID int64) (domain.AssessmentOut
 	recorder.persisted = true
 
 	return recorder.outcome, nil
-}
-
-func reassessmentNotice(ctx context.Context) (string, error) {
-	var state renderState
-
-	recorder, ok := ctx.Value(outcomeKey{}).(*outcomeRecorder)
-	if !ok || recorder.outcome.ReassessmentID == "" {
-		return state.finish("")
-	}
-
-	return state.finish(
-		state.capture(
-			renderOutputTemplate(
-				"output.reassessment-notice",
-				reflect.ValueOf(
-					struct {
-						RetryAt    string
-						Identifier string
-					}{
-						time.UnixMilli(recorder.outcome.RetryAtMS).UTC().Format(time.RFC3339),
-						recorder.outcome.ReassessmentID,
-					},
-				),
-			),
-		),
-	)
 }
 
 func stripReassessmentNotice(body string) string {

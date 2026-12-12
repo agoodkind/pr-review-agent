@@ -3,41 +3,39 @@
 
 The service reviews changed repository content, pull request titles and descriptions, and commit messages. It reports a verdict for the current head and current metadata revision.
 
-Each review reads repository content from a temporary snapshot of the exact reviewed commit. The service downloads each required revision once and searches its local files. It deletes the snapshots when the review ends.
+Each review reads repository content from a temporary snapshot of the exact reviewed commit. The service downloads each required revision once, builds a local Git manifest, and searches local files. It deletes the snapshots when the review ends.
 
-During content review, the model can request repository reference searches, supporting files at the reviewed commit, and public documentation or dependency source. The service returns bounded, untrusted evidence and continues the review. If an inspection fails or exhausts its budget, the service asks the model to finish with the evidence it has. The usage report includes each continuation. Supporting files do not create finding targets.
+During review, each stage can request bounded diff slices (`read_diff`), supporting files at the reviewed head or base commit (`read_file`), repository literal searches (`search_repository`), and public documentation or dependency source (`read_url`). The service returns bounded, untrusted evidence and continues the stage within its configured turn and byte budgets. When an inspection fails or exhausts its budget, the service asks the model to finish with the evidence already gathered. The usage report includes every continuation. Supporting files do not create finding targets.
 
 ## Review lifecycle
 
 The service accepts `opened`, `reopened`, `ready_for_review`, `synchronize`, and `edited` pull request events. Draft pull requests require a `ready_for_review` event. Each admitted review receives a `PR-Agent Review` check.
 
-Mention `@goodkind-io-pr-agent` in a new top-level pull request comment to request a full review. A review label also requests a full review. Replies to the service's inline findings and changes to thread resolution refresh the verdict. The GitHub App requires `issue_comment`, `pull_request_review_comment`, `pull_request_review_thread`, and `pull_request` subscriptions.
+Mention `@goodkind-io-pr-agent` in a new top-level pull request comment to request a full review. A review label also requests a full review. Top-level human replies on a pull request with open pull-request-level findings trigger `issue_comment` re-evaluation of those findings without running a full file review. Replies to the service's inline findings and changes to thread resolution refresh the verdict. The GitHub App requires `issue_comment`, `pull_request_review_comment`, `pull_request_review_thread`, and `pull_request` subscriptions.
 
-Reviews examine current pull request source and metadata. The service updates one summary comment with the purpose, changes, verdict, and collapsed review details. File findings appear inline. Title, description, and commit-message findings identify their source lines in the native rejection review. The reviewer includes an exact replacement or deletion when a safe correction is available. A verified metadata defect still requests changes when an exact correction is unavailable. The summary does not repeat those findings. Review details report models, duration, usage, estimated cost, coverage, and thread identifiers.
+Reviews examine current pull request source and metadata. The service updates one summary comment with the purpose, changes, verdict, optional scope note, any pull-request-level findings, and collapsed review details. File findings appear inline. Title, description, and commit-message findings identify their source lines in the native rejection review. The reviewer includes an exact replacement or deletion when a safe correction is available. A verified metadata defect still requests changes when an exact correction is unavailable. The summary does not repeat metadata findings. Review details report models, duration, usage, estimated cost, coverage, and thread identifiers.
 
-The hidden state marker records the last reviewed commit, pending and completed chunks, run identifier, status, and review context identity. Every summary update includes the marker. Resumed reviews reuse compatible completed chunks. A changed comparison, rule policy, or pull request context invalidates incompatible work and file exclusions. Older checkpoints retain their historical baseline but cannot establish compatibility for unfinished fragments.
+The hidden state marker and v2 checkpoint record the last reviewed commit, the Stage 1 review plan, pending and completed Stage 2 areas, prose audit status, open pull-request-level findings, run identifier, status, and review context identity. Every summary update includes the marker. Resumed reviews reuse compatible completed Stage 2 areas and prose audit results without posting premature inline comments. A changed comparison, rule policy, or pull request context invalidates incompatible checkpointed work.
 
-A title or description edit requires reassessment when it changes the saved review context. The service checks each previous metadata finding against the current field before clearing it. An empty fresh review result does not resolve previous findings. Missing, uncertain, invalid, or failed assessments preserve those findings and prevent approval. When edit coalescing is enabled, distinct deliveries postpone the queued review until the configured interval has elapsed since the latest edit. Superseded queued checks conclude `skipped` without model requests. A base-branch change, an edit to another field, or an edit without field details starts an immediate full review. Explicit full-review triggers also supersede pending metadata edits. Missing file coverage requires ordinary source review.
+A title or description edit requires reassessment when it changes the saved review context. The service checks each previous metadata finding against the current field before clearing it. An empty fresh review result does not resolve previous findings. Missing, uncertain, invalid, or failed assessments preserve those findings and prevent approval. When edit coalescing is enabled, distinct deliveries postpone the queued review until the configured interval has elapsed since the latest edit. Superseded queued checks conclude `skipped` without model requests. A base-branch change, an edit to another field, or an edit without field details starts an immediate full review. Explicit full-review triggers also supersede pending metadata edits.
 
-The service checks the configured file limit before sending model requests. It assesses every changed file before calculating review chunks. Configured exclusions omit generated artifact contents while retaining related source and manifest review. A remaining delta that exceeds its configured limit receives a specific size notice and an `action_required` check. The last reviewed commit does not advance until assessment completes.
+Pull requests within `human_review.small_pr_max_files` and `human_review.small_pr_max_diff_bytes` take the small pull request fast path. The fast path skips Stage 1 orientation and runs one unified technical review pass in parallel with the dedicated prose audit pass. Larger pull requests enter the full three-stage pipeline. Stage 1 reads the local Git manifest and groups changed files into prioritized `deep`, `skim`, and `skip` areas without refusing pull requests at a fixed file count limit. Stage 2 runs bounded area workers and the dedicated prose audit pass in parallel, pulling diffs on demand through `read_diff` and saving completed area results in the v2 checkpoint. Stage 3 synthesizes findings across all completed areas, filters duplicates and contradicted candidates, attaches cross-file defects to the closest edited anchor or records fallback `PRFindings`, writes the summary and neutral scope note, and publishes final inline comments together with the verdict.
 
-The model assesses an oversized file from Git metadata and can request a bounded preview. The service reads the full blobs only when the file still needs review. It uses the configured request size for each chunk and saves progress when a later reassessment needs to finish the review.
+Each model request has a separate timeout. Interrupted Stage 2 runs preserve completed areas in the v2 checkpoint and do not post premature inline comments or submit a verdict until Stage 3 completes. A temporary model or publication failure preserves pending Stage 2 work for retry.
 
-Each model request has a separate timeout. The service publishes a chunk's findings before checkpointing that chunk. Interrupted reviews resume pending chunks. A temporary model or publication failure preserves pending work. GitHub's permanent refusal of an inline comment is recorded in the summary without repeatedly posting the refused comment.
-
-Automatic reassessment queues failed reviews, unread chunks, and failed discussion refreshes. The queue persists one record per pull request across container restarts. Each retry reads the current head and metadata before checking that the pull request remains open, unmerged, and ready for review. The retry resumes completed chunk checkpoints without forcing another full review.
+Automatic reassessment queues failed reviews, unfinished Stage 2 runs, and failed discussion refreshes. The queue persists one record per pull request across container restarts. Each retry reads the current head and metadata before checking that the pull request remains open, unmerged, and ready for review. The retry resumes completed Stage 2 checkpoints without forcing another full review.
 
 Reopening a pull request or marking a draft ready for review restarts queue evaluation for the current head and metadata. The new generation rejects delayed results from the earlier lifecycle. A current completed assessment can end evaluation without another model request.
 
 The queue waits for measured app quota availability. Other operational failures use exponential backoff. A successful check does not end retry when the assessment remains incomplete. A completed assessment ends retry even when an unresolved finding requires changes. The summary reports the scheduled retry time and reassessment identifier.
 
-The service measures complete serialized provider requests, including system instructions, response schemas, source rows, and supporting context. It reduces optional context and divides large hunks into complete fragments while preserving source coordinates. A provider response that stops at its output limit also triggers division. An indivisible source row or required relationship assessment that exceeds the configured limit remains an explicit gap.
+The service measures complete serialized provider requests, including system instructions, response schemas, source rows, and supporting context. It trims optional context and batches prose audit chunks within the configured request byte budget while preserving exact source coordinates.
 
-The reviewer applies configured generated, dependency, vendor, and binary exclusions before requesting content review. Uncertain classifications use bounded evidence and the purpose of the parent change. Submodule review examines the parent repository's old and new commit pointers and related parent configuration. It does not retrieve nested upstream file differences. Accepted content exclusions represent completed scope decisions rather than failed reviews. Necessary missing content prevents approval and identifies the file and unresolved assessment.
+The manifest builder applies configured generated, dependency, vendor, and binary auto-skip rules as advisory signals for Stage 1 triage. Submodule review examines the parent repository's old and new commit pointers and related parent configuration without retrieving nested upstream file differences. Unrecognized non-source tooling files do not withhold approval.
 
-Each finding requires source evidence and a valid target. The loaded rule policy determines importance before the publication threshold applies. Duplicate identities suppress repeated findings. The service reconciles its existing threads against current source before publication.
+Each finding requires source evidence and a valid target. Technical area passes apply only technical rules, while the dedicated prose audit pass applies only prose rules. The loaded rule policy determines importance before the publication threshold applies. Duplicate identities suppress repeated findings. The service reconciles its existing threads against current source before publication.
 
-An open file thread or an actionable metadata finding requires `request_changes`. Approval requires current source coverage or an explicit decision that omitted content is unnecessary, plus no actionable findings. A discussion refresh reviews missing or changed metadata before approval. The service checks the head and metadata revision again before publishing a verdict.
+An open bot file thread, an actionable metadata finding, or an open pull-request-level finding (`PRFindings`) requires `request_changes`. Approval requires completed review stages without open actionable findings. A discussion refresh reviews missing or changed metadata and re-evaluates open `PRFindings` before approval. The service checks the head and metadata revision again before publishing a verdict.
 
 The service reuses a standing rejection even when its findings change. It preserves the review body while the same prose defects and corrections still apply. If the feedback changes, the service edits the review body when the review covers the current commit and already has a body. If the review has an empty body or covers an earlier commit, the service shows new or changed prose feedback in the existing summary comment. The service continues to publish new file findings inline.
 
@@ -80,9 +78,9 @@ Edit [runtime.json](../runtime.json) to set the models, publication threshold, r
 | `REVIEW_SERVICE_FILE` | Required path to review execution and presentation settings |
 | `REVIEW_TEMPLATES_DIR` | Required directory of Markdown output templates |
 | `REVIEW_WORKERS` | Maximum reviews that can run at once |
-| `REVIEW_MAX_FILES`, `REVIEW_MAX_CHUNKS` | Admission limits for one review |
+| `REVIEW_MAX_FILES`, `REVIEW_MAX_CHUNKS` | Deprecated compatibility settings for rollout; the service accepts both fields in runtime configuration without enforcing legacy file or chunk refusal gates |
 | `REVIEW_CHUNK_TIMEOUT` | Timeout for one model request |
-| `REVIEW_CHUNK_CONCURRENCY` | Maximum chunks reviewed concurrently within one review |
+| `REVIEW_CHUNK_CONCURRENCY` | Maximum Stage 2 area and prose workers that run concurrently within one review |
 | `REVIEW_MAX_PROMPT_BYTES` | Complete serialized provider request budget, in bytes |
 | `REVIEW_MODEL_PRICING` | Estimated dollars per million input, cached input, and output tokens by model |
 | `PORT` | Sets the container listener port and the Worker connection port |
@@ -107,34 +105,41 @@ Use the [rule-change procedure](#change-review-rules) to edit `metadata_findings
 
 The renderer excludes findings with IDs that already appear in published inline comments. Findings that GitHub refused to publish inline remain in the summary. The service stores those unpublished findings separately so later thread refreshes can compare their IDs. Older summaries without that record retain their unpublished findings until a full review writes the record.
 
+## Configure hybrid review stages
+
+Edit the `human_review` object in `config/review-service.json` using the rule-change procedure below. The service validates every field at startup and requires positive limits.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `human_review.small_pr_max_files` | `12` | Maximum changed non-auto-skipped files for the small pull request fast path |
+| `human_review.small_pr_max_diff_bytes` | `40000` | Maximum total diff bytes for the small pull request fast path |
+| `human_review.max_deep_areas` | `8` | Maximum `deep` priority areas that Stage 1 orientation keeps |
+| `human_review.max_skim_areas` | `4` | Maximum `skim` priority areas that Stage 1 orientation keeps |
+| `human_review.inline_area_diff_bytes` | `32000` | Diff byte budget that Stage 2 preloads into an area prompt before the model calls `read_diff` |
+| `human_review.max_deep_turns` | `6` | Maximum inspection and review turns for one `deep` priority Stage 2 area |
+| `human_review.max_skim_turns` | `2` | Maximum inspection and review turns for one `skim` priority Stage 2 area |
+| `human_review.max_area_evidence_bytes` | `160000` | Cumulative inspection evidence byte cap across turns for one Stage 2 area |
+| `human_review.max_orient_turns` | `2` | Maximum turns for Stage 1 orientation |
+| `human_review.max_orient_requests` | `6` | Maximum inspection requests per Stage 1 orientation turn |
+| `human_review.max_synthesis_requests` | `4` | Maximum verification inspection requests during Stage 3 synthesis |
+
 ## Configure file review scope
 
-Use the [rule-change procedure](#change-review-rules) to configure file assessments and their display. Trusted detectors and path exclusions select artifact contents to omit before chunk creation. Review overrides require direct content review. Other uncertain cases use the configured model classification task.
+Edit `file_classification` in `config/review-service.json` using the rule-change procedure below to configure deterministic manifest `auto_skip` rules and repository inspection exclusions. Trusted detectors and path exclusions mark generated, vendor, dependency, lockfile, and binary artifacts as advisory `auto_skip` entries in the local Git manifest. Review overrides prevent automatic skipping on matching paths.
 
-File review settings:
+Active `config/review-service.json` file scope settings:
 
 | Setting | Behavior |
 | --- | --- |
-| `file_classification.allowed_exclusions` | Permits content exclusions for selected categories after evidence validation. |
-| `file_classification.trusted_detectors` | Selects generated, vendor, binary, and repository attribute detectors with an allowed content kind and explanation. |
+| `file_classification.allowed_exclusions` | Permits content kinds (`generated`, `encrypted`, `binary`, `dependency`, `data`, `external`) for `trusted_detectors` and `path_exclusions` `auto_skip` entries. |
+| `file_classification.trusted_detectors` | Selects generated, vendor, binary, and repository attribute detectors with an allowed content kind and explanation for deterministic manifest `auto_skip` entries. |
 | `file_classification.header_patterns` | Selects explicit generated declarations in the initial comment header using Go regular expressions. |
 | `file_classification.maximum_header_bytes` | Bounds the initial source bytes inspected by configured header patterns. |
-| `file_classification.path_exclusions` | Selects artifact paths or basenames to exclude with an allowed content kind and explanation. |
-| `file_classification.review_overrides` | Requires content review for matching paths before applying exclusions. |
-| `file_classification.maximum_evidence_bytes` | Bounds contextual classification evidence. |
-| `file_classification.maximum_preview_bytes` | Bounds individual source previews for uncertain classifications. |
-| `file_classification.maximum_direct_review_bytes` | Requires contextual classification when an unexcluded patch exceeds this size. |
-| `file_classification.uncertain_content_prefixes` | Identifies opaque content that requires contextual classification. |
-| `file_classification.instructions` | Defines shared scope guidance, including parent-only submodule review. |
-| `file_classification.path_instructions` | Adds trusted guidance for paths matching Go `path.Match` patterns. A star matches within one path component. |
-| `file_classification.maximum_reason_bytes` | Bounds each persisted assessment reason. |
-| `file_classification.maximum_evidence_references` | Bounds the supplied evidence references in each assessment. |
-| `file_classification.maximum_persisted_bytes` | Bounds the complete hidden assessment record and visible assessment table separately. An incomplete record cannot justify approval. |
-| `file_assessments_display` | Selects `collapsed`, `expanded`, or `hidden` assessment details without changing review decisions. |
-| `relationship_review.enabled` | Adds joint source review for related fragments from separate requests. |
-| `relationship_review.maximum_pairs` | Bounds joint assessments. Necessary relationships beyond the limit remain explicit gaps. |
+| `file_classification.path_exclusions` | Selects artifact paths or basenames to mark `auto_skip` with an allowed content kind and explanation. |
+| `file_classification.review_overrides` | Prevents deterministic `auto_skip` flagging on matching paths so normal Stage 1 triage prioritizes them. |
+| `file_classification.uncertain_content_prefixes` | Marks encrypted or opaque file prefixes that `read_file` excludes from repository inspection excerpts. |
 
-The reviewer can exclude ciphertext during a credential rotation when parent source establishes the relevant behavior. Hidden permission changes still require evidence about those permissions. Marked generated SQL uses the configured exclusion policy; a review override can require direct SQL inspection. Classification reasons and evidence references appear in Review details by default.
+Prompt-file instructions under `file_classification.instructions` and `file_classification.path_instructions` in `config/review-prompts.json` apply only to legacy metadata-only chunk prompts and do not run during the hybrid three-stage file pipeline. The configuration loader still validates legacy compatibility fields from earlier releases (`file_classification.maximum_evidence_bytes`, `maximum_preview_bytes`, `maximum_direct_review_bytes`, `maximum_reason_bytes`, `maximum_evidence_references`, `maximum_persisted_bytes`, `file_assessments_display`, `relationship_review.enabled`, and `relationship_review.maximum_pairs`), while the hybrid pipeline does not execute contextual file classification preflight, persisted file assessment tables, or pairwise relationship gating.
 
 ## Configure provider order
 
@@ -152,13 +157,13 @@ Set a class to `fail` to preserve the existing blocking conclusion. An aborted r
 
 Set a class to `pass` to conclude the check with `success`. Every failure class in the run must be set to `pass`. One passing class cannot hide a blocking class. An omitted class remains blocking.
 
-The shipped configuration treats app quota exhaustion and provider allowance exhaustion as nonblocking. An incomplete review publishes no approval.
+The shipped configuration treats app quota exhaustion and provider allowance exhaustion as nonblocking. An incomplete review does not publish an approval.
 
-The selected appearance changes only the check conclusion. The check title and the summary comment still report the recognized failure class. The run publishes no review verdict.
+The selected appearance changes only the check conclusion. The check title and the summary comment still report the recognized failure class. The run does not publish a review verdict.
 
-Unread chunks stay pending. Automatic reassessment retries those chunks when enabled. A later push includes the pending chunks and new changes.
+Unread areas stay pending. Automatic reassessment retries those pending areas when enabled. A later push updates the pull request delta and merges pending changes.
 
-The shipped reassessment configuration imposes no attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Set `retry_declined` to retry admission after a size or review-limit change. A declined review does not count as completed coverage.
+The shipped reassessment configuration does not enforce an attempt or age limit. Set a positive `maximum_attempts` or `ttl` to impose a limit. Unfinished Stage 2 runs record an `incomplete` outcome that retries automatically regardless of `retry_declined`. Set `retry_declined` to retry `declined` checks that concluded `action_required` because inline comment publication fell back to the summary or a verdict refresh stayed withheld. A declined review does not count as completed coverage.
 
 Configure each provider's quota fields using the [quota reference](quotas.md). Select input and output when matching OpenAI's complimentary data-sharing allowance. Keep the quota endpoint and its Durable Object binding configured when any provider has a cap.
 
@@ -168,7 +173,7 @@ Change credentials through Cloudflare secret bindings. Set each provider's `api_
 
 ## Run the container
 
-Deploy `ghcr.io/agoodkind/pr-review-agent` by digest. The image runs as user `65532:65532` and contains no shell.
+Deploy `ghcr.io/agoodkind/pr-review-agent` by digest. The image runs as user `65532:65532` and does not include a shell.
 
 Use `GET /health` for container readiness. Use `GET /` for the routed service status. Neither endpoint sends a model request.
 
@@ -224,7 +229,7 @@ Run the same deployment command to resume an interrupted handoff. The command re
 
 GitHub rejects body updates through its `PUT` endpoint when the submitted review body is empty. The command stores the original text in a local private backup and retains native review decisions.
 
-The command selects the configured bot's approvals, requests for changes, and dismissed reviews when each body contains a valid review marker and no visible text. Cleanup requires one completed bot summary covering the current head. Already-empty bodies require no update.
+The command selects the configured bot's approvals, requests for changes, and dismissed reviews when each body contains a valid review marker and omits visible text. Cleanup requires one completed bot summary covering the current head. Already-empty bodies do not require an update.
 
 GitHub rejects an empty body on some change-request reviews. Dismissing such a review changes its recorded decision and requires a separate operator decision; body cleanup never dismisses reviews automatically.
 
@@ -239,7 +244,7 @@ Use `--link-summary` to prepend the configured summary permalink to each hidden-
        --app-private-key-file /path/to/github-app.pem
    ```
 
-   Replace the uppercase target placeholders with explicit values. Use `--app-id` and `--bot-login` to override the configured identity. The command requires no provider credentials or webhook secret.
+   Replace the uppercase target placeholders with explicit values. Use `--app-id` and `--bot-login` to override the configured identity. The command does not require provider credentials or a webhook secret.
 
    Repeat `--review-id` with each exact identifier to restrict cleanup. Every requested identifier must identify an eligible or already-empty review.
 2. Apply cleanup after confirming the selected review IDs. Choose a backup path that does not exist.
@@ -312,7 +317,7 @@ The harness uses [compose.yaml](../deploy/cloudflare/test/compose.yaml) to start
 
 ## Verify a release
 
-The Worker stores each signed GitHub delivery before forwarding the delivery to the container. The Durable Object retains the delivery until the service confirms that the review has finished or the event requires no review. The replay alarm retries pending deliveries after a container interruption.
+The Worker stores each signed GitHub delivery before forwarding the delivery to the container. The Durable Object retains the delivery until the service confirms that the review has finished or the event does not require a review. The replay alarm retries pending deliveries after a container interruption.
 
 1. Confirm that the routed service answers `GET /` with HTTP `200` and the expected `X-Pr-Agent-Revision`. The gateway answers `GET /health` without checking the review application.
 2. Compare the deployed Worker version and container image digest with the release record.
@@ -337,7 +342,7 @@ Test discussion webhooks against the deployed service:
 2. Authenticate `gh`.
 3. Run `go run ./cmd/pragent-live-webhooks` from the repository root.
 
-The command confirms that an untagged comment starts no review. A tagged comment must produce a complete forced review. An inline reply, thread resolution, and thread restoration must each create a distinct successful check on the unchanged head. The command deletes its test comments and verifies the original thread state, including after a failed assertion. Completed check runs remain in GitHub history.
+The command confirms that an untagged comment does not start a review. A tagged comment must produce a complete forced review. An inline reply, thread resolution, and thread restoration must each create a distinct successful check on the unchanged head. The command deletes its test comments and verifies the original thread state, including after a failed assertion. Completed check runs remain in GitHub history.
 
 The live recovery test sends `SIGKILL` to the single production container. Any other active reviews also stop and depend on delivery replay. Run the test when that interruption is acceptable.
 

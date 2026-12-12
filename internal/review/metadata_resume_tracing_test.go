@@ -54,7 +54,7 @@ func TestResumedReviewTracesMetadataAfterACosmeticDescriptionEdit(t *testing.T) 
 				fixture.service = review.NewService(
 					fixture.github,
 					diff.NewCollector(fixture.github),
-					model,
+					ensureHumanReviewModel(model),
 					fixture.reconciler,
 					queue.NewKeyedLocker(),
 					testBotLogin,

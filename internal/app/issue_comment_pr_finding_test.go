@@ -886,13 +886,6 @@ func (model *issueCommentHumanModel) Review(
 	return review.Completion{}, errIssueCommentLegacyDisallowed
 }
 
-func (model *issueCommentHumanModel) Consolidate(
-	_ context.Context,
-	_ string,
-) (review.Consolidation, error) {
-	return review.Consolidation{}, errIssueCommentLegacyDisallowed
-}
-
 func (model *issueCommentHumanModel) Orient(
 	_ context.Context,
 	prompt string,

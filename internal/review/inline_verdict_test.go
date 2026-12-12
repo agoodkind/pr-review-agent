@@ -130,24 +130,26 @@ type resolveInlineDuringReportModel struct {
 	reportCalls int
 }
 
-func (model *resolveInlineDuringReportModel) Report(
+func (model *resolveInlineDuringReportModel) Synthesize(
 	context.Context,
 	string,
-) (review.ReportCompletion, error) {
+) (review.SynthesisCompletion, error) {
 	model.reportCalls++
-	model.state.mu.Lock()
-	defer model.state.mu.Unlock()
 
-	for _, thread := range model.state.threadNodes {
-		thread["isResolved"] = true
-	}
-
-	return review.ReportCompletion{
+	return review.SynthesisCompletion{
 		Model: testReviewModel,
-		Report: review.Report{
+		Result: domain.SynthesisResult{
 			Summary: "The review examined the current change.",
 		},
 	}, nil
+}
+
+func resolveThreadsOnSummaryWrite(state *serviceServerState) {
+	state.onSummaryWrite = func() {
+		for _, thread := range state.threadNodes {
+			thread["isResolved"] = true
+		}
+	}
 }
 
 func TestInlineVerdictRechecksThreadsAfterFinalReport(t *testing.T) {
@@ -161,6 +163,7 @@ func TestInlineVerdictRechecksThreadsAfterFinalReport(t *testing.T) {
 	)
 
 	model.state = fixture.state
+	resolveThreadsOnSummaryWrite(fixture.state)
 	if err := fixture.run(context.Background(), fixture.job()); err == nil {
 		t.Fatal("Run succeeded after the last actionable thread disappeared before publication")
 	}

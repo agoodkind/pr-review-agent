@@ -1,9 +1,6 @@
 package reviewrules
 
-import (
-	"fmt"
-	"text/template"
-)
+import "fmt"
 
 // RelationshipReviewPolicy bounds joint review of separated source fragments.
 type RelationshipReviewPolicy struct {
@@ -23,21 +20,4 @@ func (policy RelationshipReviewPolicy) Validate() error {
 // RelationshipReview returns the configured joint review policy.
 func (policy Policy) RelationshipReview() RelationshipReviewPolicy {
 	return policy.relationshipReview
-}
-
-func validateRelationshipTemplates(
-	policy RelationshipReviewPolicy,
-	templates map[string]*template.Template,
-) error {
-	if !policy.Enabled {
-		return nil
-	}
-
-	for _, name := range []string{"relationship.input", "relationship.fragment", "relationship.gap"} {
-		if _, exists := templates[name]; !exists {
-			return fmt.Errorf("required prompt template %q is missing", name)
-		}
-	}
-
-	return nil
 }

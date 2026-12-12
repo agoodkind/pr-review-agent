@@ -226,14 +226,3 @@ func modelReviewRequestBytes(model Model, prompt string) (int, error) {
 
 	return len(prompt), nil
 }
-
-func sourceScopePrompt(shortfall structuralShortfall, policy reviewrules.Policy) (string, error) {
-	var data reviewrules.PromptData
-	if !shortfall.present() {
-		return renderPrompt(policy, "omissions.none", data)
-	}
-
-	data.Total = len(shortfall.Hunks)
-
-	return renderPrompt(policy, "omissions.deferred", data)
-}

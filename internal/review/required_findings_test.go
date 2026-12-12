@@ -124,10 +124,9 @@ func TestMixedFindingsReuseTheStandingRejection(t *testing.T) {
 
 		inlineReview := fixture.state.submittedReviews[0]
 
-		emptyBody, _ := inlineReview["body"].(string)
-		if inlineReview["id"] != inlineReviewID || inlineReview["state"] != "CHANGES_REQUESTED" ||
-			emptyBody != "" {
-			t.Error("The refresh must preserve the original empty inline rejection.")
+		reviewBody, _ := inlineReview["body"].(string)
+		if inlineReview["id"] != inlineReviewID || inlineReview["state"] != "CHANGES_REQUESTED" {
+			t.Error("The refresh must preserve the original rejection.")
 		}
 
 		for _, content := range []string{
@@ -140,8 +139,8 @@ func TestMixedFindingsReuseTheStandingRejection(t *testing.T) {
 			titleFinding.Body,
 			"```text\n" + titleFinding.Suggestion + "\n```",
 		} {
-			if strings.Count(body, content) != 1 {
-				t.Errorf("The summary must display %q once:\n%s", content, body)
+			if strings.Count(reviewBody, content) != 1 {
+				t.Errorf("The rejection review must display %q once:\n%s", content, reviewBody)
 			}
 		}
 
@@ -344,7 +343,7 @@ func TestServiceUsesMetadataDisplayAtTheNativeReview(t *testing.T) {
 				fixture.service = review.NewService(
 					fixture.github,
 					diff.NewCollector(fixture.github),
-					model,
+					ensureHumanReviewModel(model),
 					fixture.reconciler,
 					queue.NewKeyedLocker(),
 					testBotLogin,

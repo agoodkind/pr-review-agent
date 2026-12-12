@@ -79,22 +79,6 @@ func PolicyHeader(
 	return header, nil
 }
 
-// ClassificationPolicy renders file scope instructions.
-//
-// The classification policy omits the finding catalog and includes file
-// review instructions.
-//
-// For example:
-//
-//	text, err := ClassificationPolicy(policy)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(text)
-func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
-	return outputPolicyWithInput(policy, "classification.system", policy.FileReviewInstructions())
-}
-
 // ReconciliationPolicy renders instructions for thread decisions.
 //
 // The renderer combines the configured prose rules with the reconciliation
@@ -109,21 +93,6 @@ func ClassificationPolicy(policy reviewrules.Policy) (string, error) {
 //	fmt.Println(text)
 func ReconciliationPolicy(policy reviewrules.Policy) (string, error) {
 	return outputPolicy(policy, "reconcile.system")
-}
-
-// ReportPolicy renders instructions for the final review summary.
-//
-// The renderer combines the configured prose rules with the report template.
-//
-// For example:
-//
-//	text, err := ReportPolicy(policy)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(text) > 0) // true
-func ReportPolicy(policy reviewrules.Policy) (string, error) {
-	return outputPolicy(policy, "report.system")
 }
 
 // OrientPolicy renders Stage 1 pull request orientation instructions.
@@ -605,22 +574,9 @@ func validateFullSentence(name string, value string) error {
 	return fmt.Errorf("%s must end as a full sentence", name)
 }
 
-// ReportCompletion is one final report and the model that produced it.
-type ReportCompletion struct {
-	Report Report
-	Model  string
-}
-
 // Model performs the structured completions that decide findings.
 type Model interface {
 	Review(context.Context, string) (Completion, error)
-	Consolidate(context.Context, string) (Consolidation, error)
-}
-
-// Reporter writes the final explanation without changing the review result.
-// Keeping it separate preserves models that only implement finding analysis.
-type Reporter interface {
-	Report(context.Context, string) (ReportCompletion, error)
 }
 
 // OrientCompletion stores one Stage 1 plan result and its producing model.

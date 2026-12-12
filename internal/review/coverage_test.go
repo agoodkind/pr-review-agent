@@ -9,7 +9,6 @@ package review_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,26 +19,16 @@ import (
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
-	"goodkind.io/pr-review-agent/internal/openai"
-	"goodkind.io/pr-review-agent/internal/review"
 )
 
 const (
 	// coverageReadablePath is the file whose one hunk fits in a model request.
 	coverageReadablePath = "readable.go"
-	// coverageUnreadablePath is the file whose one hunk does not.
-	coverageUnreadablePath = "huge.go"
-	// coverageOversizedLines includes one readable anchor and one indivisible
-	// line that exceeds the complete request budget.
-	coverageOversizedLines = 2
-	// coveragePaddingWidth controls the indivisible line's byte count.
+	// coveragePaddingWidth controls the padding line's byte count.
 	coveragePaddingWidth = 126000
 	// coveragePriorHead is a commit an earlier run reviewed, so the tests can
 	// tell a baseline that was held from one that was never set.
 	coveragePriorHead = "1111111111111111111111111111111111111111"
-	// rerunInstruction is the action the transient ending offers and the
-	// structural ending must never make.
-	rerunInstruction = "Apply `test-review-agent-rerun`"
 	// unreviewedHeadSentence is the one reason a head used to be blocked by when
 	// the model answered coverage blind.
 	unreviewedHeadSentence = "This head was not fully reviewed"
@@ -76,69 +65,6 @@ func coverageAddedLine(index int) string {
 	}
 
 	return fmt.Sprintf("pad%d%s", index, strings.Repeat("x", coveragePaddingWidth))
-}
-
-// oversizedHunkCollector returns one file whose single hunk is larger than one
-// whole model request, beside one file a model can read.
-type oversizedHunkCollector struct{}
-
-func (oversizedHunkCollector) CollectRange(
-	_ context.Context,
-	_ domain.PullRequestRef,
-	pullRequest githubapp.PullRequest,
-	_ domain.HeadSHA,
-) (diff.ReviewInput, error) {
-	specs := []struct {
-		path       string
-		addedLines int
-	}{
-		{path: coverageReadablePath, addedLines: 1},
-		{path: coverageUnreadablePath, addedLines: coverageOversizedLines},
-	}
-
-	files := make([]diff.FileContext, 0, len(specs))
-	for _, spec := range specs {
-		patch := coveragePatch(spec.addedLines)
-
-		changed, hunks, err := diff.ChangedRightLines(patch)
-		if err != nil {
-			return diff.ReviewInput{}, err
-		}
-
-		files = append(
-			files,
-			diff.FileContext{
-				Path:              spec.path,
-				Status:            "modified",
-				Patch:             patch,
-				CurrentContent:    coverageContent(spec.addedLines),
-				ChangedRightLines: changed,
-				ChangedRightHunks: hunks,
-				CoverageComplete:  true,
-				Gap:               diff.CoverageGapNone,
-			},
-		)
-	}
-
-	return diff.ReviewInput{PullRequest: pullRequest, Files: files, MergeBase: ""}, nil
-}
-
-// coverageFinding is the defect the model reports in the hunk it could read.
-func coverageFinding() domain.ReviewResult {
-	return domain.ReviewResult{
-		Findings: []domain.Finding{
-			{
-				Path:       coverageReadablePath,
-				StartLine:  2,
-				EndLine:    2,
-				Title:      "Severe defect",
-				Body:       "The changed line breaks core behavior.",
-				Evidence:   "added",
-				Suggestion: "",
-				Importance: 9,
-			},
-		},
-	}
 }
 
 // readableOnlyCollector returns one small file a model reads whole, which is
@@ -287,169 +213,6 @@ func TestAResolutionTrustsTheCheckpointOverAStaleVerdictSentence(t *testing.T) {
 	}
 }
 
-// A hunk nobody got an answer about survives the run that found it.
-//
-// The shortfall the truncation path records lives in the pass, which dies with
-// the process. If the chunk that produced it were recorded as read, the next run
-// would subtract it from the delta, find nothing left to review, see no
-// shortfall, and advance the baseline over code nobody has ever read. One run
-// cannot show that. The second one can.
-func TestAnUnreadChunkIsNotRecordedAsReadSoALaterRunStillHoldsTheBaseline(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             &truncatedModel{truncateCalls: 1000},
-		},
-	)
-	seedReviewedBaseline(fixture)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Completed) != 0 {
-		t.Fatalf(
-			"completed after the first run = %v, want no chunk recorded as read",
-			first.Completed,
-		)
-	}
-
-	if first.LastReviewed != domain.HeadSHA(coveragePriorHead) {
-		t.Fatalf(
-			"last reviewed after the first run = %q, want the held baseline",
-			first.LastReviewed,
-		)
-	}
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	second := decodedSummaryState(t, fixture)
-	if second.LastReviewed != domain.HeadSHA(coveragePriorHead) {
-		t.Fatalf(
-			"last reviewed after the second run = %q, want the baseline still held over hunks nobody read",
-			second.LastReviewed,
-		)
-	}
-
-	if len(fixture.state.submittedReviews) != 0 {
-		t.Fatalf(
-			"submitted reviews = %v, want none from either run",
-			fixture.state.submittedReviews,
-		)
-	}
-
-	if conclusion := fixture.state.lastUpdateCheckRun["conclusion"]; conclusion != "action_required" {
-		t.Fatalf("check conclusion after the second run = %v, want action_required", conclusion)
-	}
-}
-
-// A preflight assessment does not supply changed-line anchors for publication.
-func TestAnAssessmentCannotPublishAnUnanchoredFinding(t *testing.T) {
-	result := coverageFinding()
-	result.DecisionReason = "The unread change cannot be checked from the available context."
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         oversizedHunkCollector{},
-			minimumImportance: 9,
-			model:             &sequenceModel{results: []domain.ReviewResult{result}},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if fixture.state.lastSubmitReview != nil {
-		t.Fatalf(
-			"an unfinished file assessment submitted a native verdict: %v",
-			fixture.state.lastSubmitReview,
-		)
-	}
-
-	if len(fixture.state.streamedComments) != 0 {
-		t.Fatalf(
-			"preflight output created inline comments without supplied anchors: %v",
-			fixture.state.streamedComments,
-		)
-	}
-
-	body := failureSummaryComment(t, fixture)
-
-	for _, want := range []string{coverageUnreadablePath, "### Omissions"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("summary comment does not contain %q:\n%s", want, body)
-		}
-	}
-}
-
-// An aggregate acceptance cannot replace a current file assessment and evidence.
-func TestAnAggregateAnswerCannotAcceptUnreadFileContent(t *testing.T) {
-	result := domain.ReviewResult{
-		OmissionsAcceptable: true,
-		DecisionReason:      "The stated purpose and readable changes explain the unread change.",
-	}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         oversizedHunkCollector{},
-			minimumImportance: 9,
-			model:             &sequenceModel{results: []domain.ReviewResult{result}},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	if fixture.state.lastSubmitReview["event"] == string(domain.ReviewDecisionApprove) {
-		t.Fatal("an aggregate answer approved unread content without a file assessment")
-	}
-
-	body := failureSummaryComment(t, fixture)
-
-	for _, want := range []string{coverageUnreadablePath, "### Omissions"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("summary comment does not contain %q:\n%s", want, body)
-		}
-	}
-}
-
-// A chunk whose model call failed stays pending and gives the reader a retry
-// that does not require changing the commit.
-func TestAFailedChunkOffersASameHeadRetry(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			minimumImportance: 9,
-			model:             &sequenceModel{err: errors.New("the provider did not answer")},
-		},
-	)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-
-	title := fmt.Sprint(checkOutput(t, fixture)["title"])
-	if !strings.Contains(title, rerunInstruction) {
-		t.Fatalf("check title = %q, want the same-head retry action", title)
-	}
-
-	state := decodedSummaryState(t, fixture)
-	if len(state.Pending) != 1 {
-		t.Fatalf("pending = %v, want the chunk that failed", state.Pending)
-	}
-
-	if state.Status != marker.StateReviewing {
-		t.Fatalf("status = %q, want %q", state.Status, marker.StateReviewing)
-	}
-}
-
 // A checkpoint about some other commit decides nothing about this head.
 //
 // A force push back to a commit already reviewed leaves the baseline sitting on
@@ -531,120 +294,6 @@ func TestAFailedStateReadStopsTheRefreshRatherThanApproving(t *testing.T) {
 			"submitted reviews = %v, want none decided from a read that failed",
 			fixture.state.submittedReviews,
 		)
-	}
-}
-
-// partiallyReadableModel answers exactly one call and truncates every other, so
-// a chunk that splits comes back with findings from one half and nothing at all
-// from the other.
-type partiallyReadableModel struct {
-	noConsolidation
-	answerOnCall int
-	calls        int
-}
-
-func (model *partiallyReadableModel) Review(
-	_ context.Context,
-	_ string,
-) (review.Completion, error) {
-	model.calls++
-	if model.calls != model.answerOnCall {
-		return review.Completion{}, &openai.TruncatedError{Model: testReviewModel}
-	}
-
-	return review.Completion{
-		Result: domain.ReviewResult{
-			Findings: []domain.Finding{
-				{
-					Path:       "main.go",
-					StartLine:  2,
-					EndLine:    2,
-					Title:      "Severe defect",
-					Body:       "The changed line breaks core behavior.",
-					Evidence:   "added1",
-					Suggestion: "",
-					Importance: 9,
-				},
-			},
-		},
-		Model: testReviewModel,
-	}, nil
-}
-
-// A chunk that answered in part stays pending until the model decides whether
-// the unread remainder is acceptable in the current pull request.
-//
-// This is the half of the shortfall that in-memory bookkeeping lost. A chunk
-// whose split produced findings from one half and no answer from the other must
-// remain pending. The final decision then reasons about that unread remainder,
-// and the next run retries it when the decision call also truncates.
-//
-// One run cannot show that, because the run that saw the shortfall still holds
-// the baseline on what it remembers. The second one can.
-func TestAPartlyReadChunkKeepsTheBaselineHeldOnTheNextRun(t *testing.T) {
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			// The whole chunk truncates, splits, and the first half answers; the
-			// second half truncates down to single hunks that cannot split again.
-			model: &partiallyReadableModel{answerOnCall: 2},
-		},
-	)
-	seedReviewedBaseline(fixture)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Completed) != 0 {
-		t.Fatalf(
-			"completed after the first run = %v, want no partly read chunk recorded as complete",
-			first.Completed,
-		)
-	}
-
-	if len(first.Pending) != 1 {
-		t.Fatalf(
-			"pending after the first run = %v, want the partly read chunk retained",
-			first.Pending,
-		)
-	}
-
-	if len(first.Unread) == 0 {
-		t.Fatalf(
-			"unread after the first run = %v, want the chunk's shortfall recorded durably",
-			first.Unread,
-		)
-	}
-
-	if first.LastReviewed != domain.HeadSHA(coveragePriorHead) {
-		t.Fatalf(
-			"last reviewed after the first run = %q, want the held baseline",
-			first.LastReviewed,
-		)
-	}
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	second := decodedSummaryState(t, fixture)
-	if second.LastReviewed != domain.HeadSHA(coveragePriorHead) {
-		t.Fatalf(
-			"last reviewed after the second run = %q, want the baseline still held over a hunk nobody read",
-			second.LastReviewed,
-		)
-	}
-
-	// Blocking here is right, because the half that answered found a real defect.
-	// Approving would not be: part of this head has never been read.
-	if event := fixture.state.lastSubmitReview["event"]; event == string(
-		domain.ReviewDecisionApprove,
-	) {
-		t.Fatal("the second run approved a head part of which nobody has read")
 	}
 }
 
@@ -780,50 +429,5 @@ func TestAnActiveReviewPreventsAVerdictRefresh(t *testing.T) {
 			"submitted review = %v, want none while a review is active",
 			fixture.state.lastSubmitReview,
 		)
-	}
-}
-
-// A fully unread chunk advances after a later run reads it successfully.
-func TestAFullyUnreadChunkClearsAfterASuccessfulRetry(t *testing.T) {
-	model := &truncatedModel{truncateCalls: 1000}
-	fixture := newServiceFixture(
-		t,
-		serviceFixtureOptions{
-			collector:         multiHunkCollector{},
-			minimumImportance: 9,
-			model:             model,
-		},
-	)
-	seedReviewedBaseline(fixture)
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("first Run: %v", err)
-	}
-
-	first := decodedSummaryState(t, fixture)
-	if len(first.Pending) != 1 {
-		t.Fatalf("pending after first run = %v, want one unread chunk", first.Pending)
-	}
-
-	if len(first.Unread) != 1 {
-		t.Fatalf(
-			"unread after first run = %v, want the unread chunk recorded for the final decision",
-			first.Unread,
-		)
-	}
-
-	model.truncateCalls = model.calls
-
-	if err := fixture.run(context.Background(), fixture.job()); err != nil {
-		t.Fatalf("second Run: %v", err)
-	}
-
-	second := decodedSummaryState(t, fixture)
-	if second.LastReviewed != domain.HeadSHA(testHeadSHA) {
-		t.Fatalf("last reviewed = %q, want the head after the retry succeeded", second.LastReviewed)
-	}
-
-	if len(second.Pending) != 0 || len(second.Unread) != 0 {
-		t.Fatalf("pending = %v, unread = %v, want no remaining work", second.Pending, second.Unread)
 	}
 }

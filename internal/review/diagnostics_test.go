@@ -6,38 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/review"
-	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
-
-func TestFileAssessmentValidationReportsRawResult(t *testing.T) {
-	files := classificationGitSources(t, 1, reviewrules.ContentSource)
-	input := diff.ReviewInput{Files: files}
-	_, _, validationError := review.PlanFileAssessments(input, assessmentPolicyStorageLimit(t, 128))
-	if validationError == nil {
-		t.Fatal("The assessment record must exceed its configured byte limit.")
-	}
-
-	options := serviceFixtureOptions{reconcileErr: validationError}
-	fixture := newServiceFixture(t, options)
-	runError := fixture.run(t.Context(), fixture.job())
-	if runError == nil {
-		t.Fatal("The review must return the validation error.")
-	}
-
-	body := failureSummaryComment(t, fixture)
-	if !strings.Contains(body, "| `result` | `"+runError.Error()+"` |") ||
-		!strings.Contains(
-			body,
-			"PR Review Agent could not finish this review and has not scheduled a retry.",
-		) ||
-		strings.Contains(body, "unexpected error") ||
-		strings.Contains(body, "during model analysis") {
-		t.Fatalf("The comment must report the known validation error: %s", body)
-	}
-}
 
 func TestRepeatedPreReviewFailuresReplaceThePreviousFailure(t *testing.T) {
 	options := serviceFixtureOptions{

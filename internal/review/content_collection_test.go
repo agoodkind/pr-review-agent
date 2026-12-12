@@ -190,11 +190,16 @@ func newContentCollectionFixture(
 	)
 	t.Cleanup(func() { _ = client.Close() })
 
+	var serviceGitHub review.GitHub = client
+	if len(options) > 0 && len(options[0].commits) > 0 {
+		serviceGitHub = &contentCollectionCommitOverride{Client: client}
+	}
+
 	fixture.github = client
 	fixture.service = review.NewService(
-		client,
+		serviceGitHub,
 		diff.NewCollector(client),
-		model,
+		ensureHumanReviewModel(model),
 		fixture.reconciler,
 		queue.NewKeyedLocker(),
 		testBotLogin,
@@ -211,6 +216,21 @@ func newContentCollectionFixture(
 	)
 
 	return fixture, contentStatus
+}
+
+type contentCollectionCommitOverride struct {
+	*githubapp.Client
+}
+
+func (override *contentCollectionCommitOverride) ListLocalCommits(
+	ctx context.Context,
+	installationID int64,
+	repo domain.Repository,
+	_ domain.HeadSHA,
+	_ domain.HeadSHA,
+	_ int,
+) ([]githubapp.PullRequestCommit, error) {
+	return override.ListPullRequestCommits(ctx, installationID, repo, testPRNumber)
 }
 
 func TestContentCollectionSubmoduleCleanRunApproves(t *testing.T) {
@@ -231,7 +251,7 @@ func TestContentCollectionSubmoduleCleanRunApproves(t *testing.T) {
 	for _, evidence := range []string{
 		collectionSubmoduleOld,
 		collectionSubmoduleNew,
-		collectionSubmoduleURL,
+		"lib/zinit",
 		"main.go",
 	} {
 		if !strings.Contains(model.prompts[0], evidence) {
@@ -400,7 +420,7 @@ func TestContentCollectionForcedRunRecoversIncorrectlyReviewedHead(t *testing.T)
 	assertContentCollectionApproved(t, fixture)
 
 	if len(model.prompts) != 1 || !strings.Contains(model.prompts[0], collectionSubmoduleNew) ||
-		!strings.Contains(model.prompts[0], collectionSubmoduleURL) {
+		!strings.Contains(model.prompts[0], "lib/zinit") {
 		t.Fatalf("forced run did not analyze current submodule context: prompts=%v", model.prompts)
 	}
 

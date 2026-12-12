@@ -87,7 +87,7 @@ func TestCommitMetadataReassessmentUsesTheCompleteCurrentCommitSet(t *testing.T)
 						if len(stored) != 1 || stored[0].CommitSHA != prior.CommitSHA ||
 							len(model.metadataPrompts) != 1 ||
 							!strings.Contains(model.metadataPrompts[0], prior.Evidence) ||
-							!strings.Contains(model.prompts[0], string(prior.CommitSHA)) {
+							!strings.Contains(model.prompts[0], string(prior.CommitSHA)[:12]) {
 							t.Fatal(
 								"Current collection and reassessment must include an unchanged earlier commit message.",
 							)

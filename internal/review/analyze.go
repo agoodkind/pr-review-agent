@@ -23,18 +23,6 @@ type chunkFailure struct {
 	err   error
 }
 
-// chunkFailureReasons names every chunk that failed and why, quoting the cause
-// verbatim. Only the service log carries these: a provider sentence is text
-// this service does not control, and every published surface is permanent.
-func chunkFailureReasons(failures []chunkFailure) []string {
-	reasons := make([]string, 0, len(failures))
-	for _, failure := range failures {
-		reasons = append(reasons, fmt.Sprintf("chunk %d: %s", failure.chunk, failure.err.Error()))
-	}
-
-	return reasons
-}
-
 // unreadChunkNumbers names which chunks went unread, which is diagnosis a
 // reader can act on with no provider text reaching a public surface.
 func unreadChunkNumbers(failures []chunkFailure) string {
@@ -44,73 +32,6 @@ func unreadChunkNumbers(failures []chunkFailure) string {
 	}
 
 	return strings.Join(numbers, ", ")
-}
-
-// logChunkFailures reports every chunk that failed in one line, so a reader can
-// tell how much of the diff went unread and why without opening each chunk.
-func logChunkFailures(ctx context.Context, failures []chunkFailure, chunks int, requests int) {
-	if len(failures) == 0 {
-		return
-	}
-
-	gklog.L(ctx).ErrorContext(
-		ctx,
-		"review chunks unread",
-		slog.Int("chunks", chunks),
-		slog.Int("chunks_failed", len(failures)),
-		slog.Int("model_requests", requests),
-		slog.Any("causes", chunkFailureReasons(failures)),
-	)
-}
-
-// findingCollector deduplicates model findings and keeps the anchored ones.
-type findingCollector struct {
-	fileIndex         map[string]diff.FileContext
-	metadataIndex     map[domain.FindingTarget]diff.MetadataSource
-	minimumImportance int
-	seen              map[string]struct{}
-	observed          []domain.Finding
-	anchored          []domain.Finding
-	reported          int
-}
-
-func newFindingCollector(
-	files []diff.FileContext,
-	metadata []diff.MetadataSource,
-	minimumImportance int,
-) *findingCollector {
-	return &findingCollector{
-		fileIndex:         BuildFileIndex(files),
-		metadataIndex:     BuildMetadataIndex(metadata),
-		minimumImportance: minimumImportance,
-		seen:              make(map[string]struct{}),
-		observed:          make([]domain.Finding, 0),
-		anchored:          make([]domain.Finding, 0),
-		reported:          0,
-	}
-}
-
-func (collector *findingCollector) collect(findings []domain.Finding) {
-	collector.reported += len(findings)
-	for _, finding := range findings {
-		sanitized := normalizeFinding(finding)
-
-		key := normalizedFindingKey(sanitized)
-		if _, exists := collector.seen[key]; exists {
-			continue
-		}
-
-		collector.seen[key] = struct{}{}
-
-		if !isAnchored(sanitized, collector.fileIndex, collector.metadataIndex) {
-			continue
-		}
-
-		collector.observed = append(collector.observed, sanitized)
-		if sanitized.Importance >= collector.minimumImportance {
-			collector.anchored = append(collector.anchored, sanitized)
-		}
-	}
 }
 
 // normalizeFinding puts one model finding into the shape the rest of the review
@@ -416,8 +337,7 @@ func reviewChunkObserved(
 	logger := gklog.L(ctx)
 	nothing := chunkAnalysis{Results: nil, Unreadable: nil}
 	required := strings.Join(requiredSupport, "")
-	inspection, _ := ctx.Value(inspectionPromptKey{}).(inspectionPrompt)
-	support := required + inspection.text
+	support := required
 
 	bounded, err := BoundModelReviewChunksWithContext(
 		model,
@@ -693,19 +613,6 @@ func renderChunkPrompt(
 		data.Disputes = text + "\n" + data.Disputes
 	}
 
-	if chunk.RelationshipReview {
-		var relationshipData reviewrules.PromptData
-
-		relationshipData.Path = strings.Join(chunk.Paths, ", ")
-
-		instructions, err := renderPrompt(policy, "relationship.input", relationshipData)
-		if err != nil {
-			return "", err
-		}
-
-		data.Disputes = instructions + "\n" + data.Disputes
-	}
-
 	data.Index = chunk.Index
 	data.Total = chunk.Total
 
@@ -732,16 +639,6 @@ func BuildFileIndex(files []diff.FileContext) map[string]diff.FileContext {
 	}
 
 	return index
-}
-
-func inputCoverageComplete(files []diff.FileContext) bool {
-	for _, file := range files {
-		if !file.CoverageComplete {
-			return false
-		}
-	}
-
-	return true
 }
 
 func isAnchored(
