@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"time"
 
 	"goodkind.io/gklog"
@@ -139,6 +140,11 @@ func (service *Service) refreshVerdictAtReviewedHead(
 		return false, summary, err
 	}
 
+	prFindings, err := service.refreshPRFindings(ctx, job, current, settings, inputs)
+	if err != nil {
+		return false, summary, err
+	}
+
 	ctx, cancel := service.publicationContext(ctx)
 	defer cancel()
 
@@ -148,6 +154,7 @@ func (service *Service) refreshVerdictAtReviewedHead(
 		inputs,
 		metadata,
 		metadataReassessed,
+		prFindings,
 		settings,
 	)
 	if err != nil {
@@ -441,6 +448,26 @@ type verdictRefreshInputs struct {
 	found         bool
 	// Native dismissal evidence distinguishes human withdrawals from failure recovery.
 	blockWithdrawn bool
+	checkpointV2   marker.CheckpointV2
+	hasCheckpoint  bool
+	issueComments  []githubapp.IssueComment
+}
+
+func emptyVerdictRefreshInputs() verdictRefreshInputs {
+	var emptyAssessment assessmentSnapshot
+
+	return verdictRefreshInputs{
+		assessment:     emptyAssessment,
+		verdict:        emptyReview(),
+		standingReview: emptyReview(),
+		standingState:  "",
+		threads:        nil,
+		found:          false,
+		blockWithdrawn: false,
+		checkpointV2:   emptyCheckpointV2(),
+		hasCheckpoint:  false,
+		issueComments:  nil,
+	}
 }
 
 // loadVerdictRefreshInputs reads the standing verdict and the current threads a
@@ -453,18 +480,7 @@ func (service *Service) loadVerdictRefreshInputs(
 	threads []githubapp.ReviewThread,
 ) (verdictRefreshInputs, error) {
 	logger := gklog.L(ctx)
-
-	var emptyAssessment assessmentSnapshot
-
-	missing := verdictRefreshInputs{
-		assessment:     emptyAssessment,
-		verdict:        emptyReview(),
-		standingReview: emptyReview(),
-		standingState:  "",
-		threads:        nil,
-		found:          false,
-		blockWithdrawn: false,
-	}
+	missing := emptyVerdictRefreshInputs()
 
 	if reviews == nil {
 		listed, err := service.github.ListReviews(
@@ -529,7 +545,7 @@ func (service *Service) loadVerdictRefreshInputs(
 		threads = listed
 	}
 
-	return verdictRefreshInputs{
+	inputs := verdictRefreshInputs{
 		assessment:     assessment,
 		verdict:        verdict.review,
 		standingReview: githubapp.LatestDecisionReview(reviews, service.botLogin),
@@ -537,7 +553,65 @@ func (service *Service) loadVerdictRefreshInputs(
 		threads:        threads,
 		found:          true,
 		blockWithdrawn: blockWithdrawn,
-	}, nil
+		checkpointV2:   emptyCheckpointV2(),
+		hasCheckpoint:  false,
+		issueComments:  nil,
+	}
+
+	if err := service.attachRefreshCheckpoint(ctx, job, &inputs); err != nil {
+		return missing, err
+	}
+
+	return inputs, nil
+}
+
+func (service *Service) attachRefreshCheckpoint(
+	ctx context.Context,
+	job domain.ReviewJob,
+	inputs *verdictRefreshInputs,
+) error {
+	record, err := service.readSummaryCommentRecord(ctx, job)
+	if err != nil {
+		return err
+	}
+
+	inputs.checkpointV2 = record.checkpointV2
+	inputs.hasCheckpoint = record.hasCheckpoint
+	inputs.issueComments = record.comments
+
+	return nil
+}
+
+func (service *Service) refreshPRFindings(
+	ctx context.Context,
+	job domain.ReviewJob,
+	current githubapp.PullRequest,
+	settings reviewSettings,
+	inputs verdictRefreshInputs,
+) ([]domain.Finding, error) {
+	prFindings := slices.Clone(inputs.checkpointV2.PRFindings)
+	if !inputs.hasCheckpoint || len(prFindings) == 0 {
+		return prFindings, nil
+	}
+
+	reevaluated, ran, err := service.reevaluatePRFindings(
+		ctx,
+		job,
+		current,
+		settings,
+		prFindings,
+		inputs.threads,
+		inputs.issueComments,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	if ran {
+		return reevaluated, nil
+	}
+
+	return prFindings, nil
 }
 
 type refreshedVerdict struct {
@@ -564,6 +638,9 @@ type refreshedVerdict struct {
 	metadata           []domain.Finding
 	metadataCheckpoint *findingCheckpoint
 	metadataRevision   string
+	prFindings         []domain.Finding
+	checkpointV2       marker.CheckpointV2
+	hasCheckpoint      bool
 }
 
 // mayPublish reports whether the refresh may submit the verdict it computed.
@@ -718,53 +795,71 @@ func (service *Service) saveRefreshedSummary(
 	summary Summary,
 ) error {
 	logger := gklog.L(ctx)
-	if err := service.upsertSummaryCommentFromChecked(
-		ctx,
-		job,
-		func(
-			state marker.State,
-			existingBody string,
-		) (summaryCommentContent, error) {
-			if state.Status == marker.StateReviewing {
-				return summaryCommentContent{
-					Prose: stripDurableStateMarker(existingBody),
-					State: state,
-				}, nil
-			}
 
-			if state.Status == marker.StateFailed && completedHeadState(state, job.Head) {
-				state.Status = marker.StateDone
-			}
+	build := func(
+		state marker.State,
+		existingBody string,
+	) (summaryCommentContent, error) {
+		if state.Status == marker.StateReviewing {
+			return summaryCommentContent{
+				Prose: stripDurableStateMarker(existingBody),
+				State: state,
+			}, nil
+		}
 
-			prose, err := refreshVerdictProse(
-				stripReassessmentNotice(existingBody),
-				summary,
-				refreshed.blockWithdrawn,
-			)
-			if err != nil {
-				return summaryCommentContent{}, err
-			}
+		if state.Status == marker.StateFailed && completedHeadState(state, job.Head) {
+			state.Status = marker.StateDone
+		}
 
-			prose, err = refreshFailureResult(prose, summary.Result)
-			if err != nil {
-				return summaryCommentContent{}, err
-			}
+		prose, err := refreshVerdictProse(
+			stripReassessmentNotice(existingBody),
+			summary,
+			refreshed.blockWithdrawn,
+		)
+		if err != nil {
+			return summaryCommentContent{}, err
+		}
 
-			prose, err = refreshRetryRows(prose, summary.Outcome)
-			if err != nil {
-				return summaryCommentContent{}, err
-			}
+		prose, err = refreshFailureResult(prose, summary.Result)
+		if err != nil {
+			return summaryCommentContent{}, err
+		}
 
-			return summaryCommentContent{Prose: prose, State: state}, nil
-		},
-	); err != nil {
+		prose, err = refreshRetryRows(prose, summary.Outcome)
+		if err != nil {
+			return summaryCommentContent{}, err
+		}
+
+		return summaryCommentContent{Prose: prose, State: state}, nil
+	}
+
+	var saveErr error
+	if refreshed.hasCheckpoint {
+		updatedCP := cloneHumanCheckpoint(refreshed.checkpointV2)
+		updatedCP.PRFindings = slices.Clone(refreshed.prFindings)
+		saveErr = service.upsertSummaryCommentFromCheckedWithCheckpoint(
+			ctx,
+			job,
+			func(
+				state marker.State,
+				existingBody string,
+			) (summaryCommentContent, marker.CheckpointV2, error) {
+				content, err := build(state, existingBody)
+				return content, updatedCP, err
+			},
+		)
+	} else {
+		saveErr = service.upsertSummaryCommentFromChecked(ctx, job, build)
+	}
+
+	if saveErr != nil {
 		logger.ErrorContext(
 			ctx,
 			"update summary after verdict refresh",
-			slog.String("err", err.Error()),
+			slog.String("err", saveErr.Error()),
 		)
 
-		return fmt.Errorf("update summary after verdict refresh: %w", err)
+		return fmt.Errorf("update summary after verdict refresh: %w", saveErr)
 	}
 
 	return nil

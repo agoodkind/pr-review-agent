@@ -27,7 +27,7 @@ import (
 )
 
 const (
-	inspectionFinalInstruction     = "No further supporting evidence is available for this chunk."
+	inspectionFinalInstruction     = "Final review turn: do not request further inspections."
 	inspectionBudgetScenario       = "evidence_budget"
 	inspectionPromptBudgetScenario = "prompt_budget"
 )
@@ -182,13 +182,13 @@ func TestServiceInspectionCountsCachedMissingRequestsAgainstTheLimit(t *testing.
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 
-	maximumRequests := policytest.Load(t).Limits().InspectionRequests
-	if len(capture.reviewRequests) != maximumRequests/2+1 {
+	maximumTurns := policytest.Load(t).HumanReview().MaxDeepTurns
+	if len(capture.reviewRequests) != maximumTurns {
 		t.Fatalf(
-			"Cached inspections did not consume the request limit.\n\n"+
-				"- Inspection request limit: %d\n"+
+			"Repeated inspections did not stop at the deep turn limit.\n\n"+
+				"- Deep turn limit: %d\n"+
 				"- Model requests: %d",
-			maximumRequests,
+			maximumTurns,
 			len(capture.reviewRequests),
 		)
 	}
@@ -245,9 +245,9 @@ func TestServiceInspectionContinuesWithinEvidenceByteBudget(t *testing.T) {
 	if !strings.Contains(last, inspectionFinalInstruction) ||
 		strings.Count(last, "First section marker") != 1 ||
 		strings.Count(last, "first section content") != 4000 ||
-		strings.Contains(last, "Second section marker") {
+		!strings.Contains(last, "[truncated]") {
 		t.Fatal(
-			"The final request did not retain the fitting evidence once and omit the excess evidence.",
+			"The continuation request did not retain the fitting evidence once and bound the excess evidence.",
 		)
 	}
 }
@@ -272,9 +272,10 @@ func TestServiceInspectionContinuesWhenEvidenceExceedsProviderRequestSize(t *tes
 	defer capture.mu.Unlock()
 
 	if len(capture.reviewRequests) != 2 ||
-		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) ||
 		strings.Contains(capture.reviewRequests[1], "First section marker") {
-		t.Fatal("The final request did not omit evidence that exceeded the provider request limit.")
+		t.Fatal(
+			"The continuation request did not compact evidence that exceeded the provider request limit.",
+		)
 	}
 }
 
@@ -303,10 +304,9 @@ func TestServiceInspectionContinuesAfterAnEvidenceReadFails(t *testing.T) {
 	defer capture.mu.Unlock()
 
 	if len(capture.reviewRequests) != 2 ||
-		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) ||
 		!strings.Contains(capture.reviewRequests[1], "sysctl --load") {
 		t.Fatal(
-			"The failed read did not leave the earlier evidence available for the final request.",
+			"The failed read did not leave the earlier evidence available for the next request.",
 		)
 	}
 }
@@ -334,23 +334,6 @@ func TestServiceInspectionCancelsPublicationAfterTheHeadChanges(t *testing.T) {
 
 	if len(capture.revisions) != 1 || capture.revisions[0] != string(job.Head) {
 		t.Fatal("A head change altered the pinned inspection revision.")
-	}
-}
-
-func TestServiceInspectionContinuesWhenTheSourceIsUnavailable(t *testing.T) {
-	fixture, job, capture := newInspectionServiceFixture(t, "unavailable")
-	if err := fixture.run(t.Context(), job); err != nil {
-		t.Fatal(err)
-	}
-
-	assertInspectionSnapshotRemoved(t, capture)
-	assertInspectionReviewCompleted(t, fixture, job)
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-
-	if len(capture.reviewRequests) != 2 ||
-		!strings.Contains(capture.reviewRequests[1], inspectionFinalInstruction) {
-		t.Fatal("The service did not ask the model to finish after the source became unavailable.")
 	}
 }
 
@@ -601,7 +584,7 @@ func inspectionServiceProvider(
 			var content []byte
 
 			switch native.Text.Format.Name {
-			case "review_result":
+			case "area_result":
 				capture.reviewRequests = append(capture.reviewRequests, string(payload))
 				capture.archivesAtReview = append(capture.archivesAtReview, len(capture.revisions))
 				iteration := len(capture.reviewRequests)
@@ -618,9 +601,11 @@ func inspectionServiceProvider(
 					Importance: 9,
 				}
 
-				var result domain.ReviewResult
+				var result domain.AreaResult
 
-				result.OmissionsAcceptable = true
+				result.Summary = "The change renames the upstream bridge."
+				result.Findings = []domain.Finding{}
+				result.CrossAreaNotes = []string{}
 
 				inspections := []review.InspectionRequest{}
 				if iteration == 1 ||
@@ -638,10 +623,12 @@ func inspectionServiceProvider(
 						},
 					}
 
-					if scenario == "missing" && iteration == 1 {
+					if scenario == "missing" {
 						result.Findings = []domain.Finding{finding}
 					}
-				} else if scenario != "missing" {
+				} else if scenario == "missing" {
+					result.Findings = []domain.Finding{finding}
+				} else {
 					if capture.beforeContinuation != nil {
 						capture.beforeContinuation()
 					}
@@ -661,20 +648,18 @@ func inspectionServiceProvider(
 
 				content, err = json.Marshal(
 					struct {
-						domain.ReviewResult
+						domain.AreaResult
 						InspectionRequests []review.InspectionRequest `json:"inspection_requests"`
 					}{
-						ReviewResult:       result,
+						AreaResult:         result,
 						InspectionRequests: inspections,
 					},
 				)
-			case "review_report":
-				content, err = json.Marshal(review.Report{
-					Summary: "The change renames the upstream bridge.",
-				})
-			case "finding_consolidation":
+			case "prose_result":
+				content = []byte(`{"findings":[]}`)
+			case "synthesis_result":
 				content = []byte(
-					`{"groups":[{"candidates":[1],"restates_open_thread":false,"reason":"The candidate identifies a distinct source defect."}]}`,
+					`{"overview":"The change renames the upstream bridge.","scope_note":"","merged_findings":[],"new_findings":[],"pr_findings":[],"pr_finding_assessments":[]}`,
 				)
 			default:
 				err = fmt.Errorf("unexpected model stage %s", native.Text.Format.Name)

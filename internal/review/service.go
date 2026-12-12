@@ -415,43 +415,13 @@ func (service *Service) reviewOwedWork(
 		)
 	}
 
-	previousPolicy := state.PolicyRevision
-	state = bindCheckpointPolicy(state, pullRequest, service.reviewPolicy, settings)
-	policyChanged := previousPolicy != state.PolicyRevision
-	// Forcing is something a delivery does once, not on every attempt of itself.
-	// A delivery is admitted again whenever its check run is short of completed,
-	// and the check run is created before the review publishes anything, so the
-	// same force request can reach here after an earlier attempt already reviewed
-	// the pull request and posted what it found. Forcing again there re-reads
-	// every chunk and republishes the verdict to say what the pull request
-	// already says.
-	//
-	// The state naming this delivery as the one that cleared it is the record
-	// that the forcing already happened, and it is the only record there is: the
-	// review queue is in memory and dies with the container. An attempt that died
-	// before writing anything leaves no such record, so it forces from scratch,
-	// which is right, because none of its forced work landed either.
-	fromScratch := job.Forced && !stateClearedByThisDelivery(state, hasState, job)
-	if fromScratch {
-		// The clearing is recorded before it is done, so the run that resumes
-		// this one finds the record whatever it interrupted.
-		state.ForcedBy = job.DeliveryID
-		// A label asks for the whole pull request again, so nothing an earlier
-		// run recorded may narrow this one. The marker itself stays where it is:
-		// this run rewrites it the way any run does, so the next ordinary push
-		// resumes from what this run actually reviewed.
-		//
-		// The baseline goes with the chunk lists, and it has to. This pass
-		// derives its chunks from the whole pull request, so the ids it leaves
-		// pending name whole pull request chunks. Writing those beside the old
-		// baseline would leave a marker that contradicts itself: the next run
-		// would compare that commit against the head, derive an empty range,
-		// find none of the pending ids in it, and advance the baseline over
-		// chunks nobody ever read.
-		state.LastReviewed = ""
-		state.Pending = nil
-		state.Completed = nil
-	}
+	state, fromScratch, policyChanged := service.prepareOwedState(
+		state,
+		hasState,
+		pullRequest,
+		job,
+		settings,
+	)
 
 	// Nothing is owed when the checkpoint already names this head with no chunk
 	// pending. Deciding that here, rather than letting the collector compare a
@@ -460,6 +430,52 @@ func (service *Service) reviewOwedWork(
 	if !fromScratch && hasState && state.LastReviewed == head && len(state.Pending) == 0 {
 		return service.refreshReviewedCheck(ctx, job, reviews, settings)
 	}
+
+	if handled, humanErr := service.tryReviewOwedWorkHuman(
+		ctx,
+		job,
+		checkRun,
+		pullRequest,
+		reviews,
+		startedAt,
+		progress,
+		settings,
+		state,
+		fromScratch,
+	); handled {
+		return humanErr
+	}
+
+	return service.reviewLegacyOwedWork(
+		ctx,
+		job,
+		checkRun,
+		pullRequest,
+		reviews,
+		startedAt,
+		progress,
+		settings,
+		owedPreparation{
+			state:         &state,
+			hasState:      hasState,
+			fromScratch:   fromScratch,
+			policyChanged: policyChanged,
+		},
+	)
+}
+
+func (service *Service) reviewLegacyOwedWork(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRun githubapp.CheckRun,
+	pullRequest githubapp.PullRequest,
+	reviews []githubapp.Review,
+	startedAt time.Time,
+	progress *reviewProgress,
+	settings reviewSettings,
+	preparation owedPreparation,
+) error {
+	head := job.Head
 
 	// Admission runs before reconciliation. Reconciliation makes a model call
 	// and resolves threads, so running it first would spend both on the exact
@@ -492,18 +508,13 @@ func (service *Service) reviewOwedWork(
 		startedAt,
 		progress,
 		settings,
-		owedPreparation{
-			state:         &state,
-			hasState:      hasState,
-			fromScratch:   fromScratch,
-			policyChanged: policyChanged,
-		},
+		preparation,
 	)
 	if err != nil {
 		return err
 	}
 
-	state, err = service.reviewDelta(ctx, job, head, state, pass)
+	state, err := service.reviewDelta(ctx, job, head, *preparation.state, pass)
 	service.applyPass(ctx, pass, progress)
 
 	if err != nil {
@@ -533,6 +544,28 @@ func (service *Service) reviewOwedWork(
 		progress,
 		settings,
 	)
+}
+
+func (service *Service) prepareOwedState(
+	state marker.State,
+	hasState bool,
+	pullRequest githubapp.PullRequest,
+	job domain.ReviewJob,
+	settings reviewSettings,
+) (marker.State, bool, bool) {
+	previousPolicy := state.PolicyRevision
+	state = bindCheckpointPolicy(state, pullRequest, service.reviewPolicy, settings)
+	policyChanged := previousPolicy != state.PolicyRevision
+	fromScratch := job.Forced && !stateClearedByThisDelivery(state, hasState, job)
+
+	if fromScratch {
+		state.ForcedBy = job.DeliveryID
+		state.LastReviewed = ""
+		state.Pending = nil
+		state.Completed = nil
+	}
+
+	return state, fromScratch, policyChanged
 }
 
 // applyPass records what the chunk loop learned on the progress the failure and

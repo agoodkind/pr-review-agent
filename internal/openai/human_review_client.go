@@ -29,6 +29,9 @@ var (
 	errProseFindingsRequired = errors.New(
 		"prose audit response requires an explicit findings array",
 	)
+	errProseInspectionDisallowed = errors.New(
+		"prose audit response cannot request supporting inspection",
+	)
 	errSynthesisArrayRequired = errors.New(
 		"synthesis response requires explicit candidate, finding, and assessment arrays",
 	)
@@ -51,7 +54,8 @@ type areaResponseEnvelope struct {
 }
 
 type proseResponseEnvelope struct {
-	Findings json.RawMessage `json:"findings"`
+	Findings           json.RawMessage `json:"findings"`
+	InspectionRequests json.RawMessage `json:"inspection_requests"`
 }
 
 type synthesisResponseEnvelope struct {
@@ -655,6 +659,17 @@ func decodeProseFindings(
 		logger.WarnContext(ctx, "Prose audit response decoding failed", "err", err)
 
 		return nil, fmt.Errorf("decode prose audit response: %w", err)
+	}
+
+	if !isRawJSONNullOrEmpty(envelope.InspectionRequests) {
+		var pending []json.RawMessage
+		if unmarshalErr := json.Unmarshal(
+			envelope.InspectionRequests,
+			&pending,
+		); unmarshalErr != nil ||
+			len(pending) > 0 {
+			return nil, errProseInspectionDisallowed
+		}
 	}
 
 	rawFindings, err := decodeJSONArray[domain.Finding](

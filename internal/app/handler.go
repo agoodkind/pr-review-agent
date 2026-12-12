@@ -15,6 +15,7 @@ import (
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
+	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/queue"
 	"goodkind.io/pr-review-agent/internal/reassessment"
 	"goodkind.io/pr-review-agent/internal/version"
@@ -156,6 +157,12 @@ type reviewAdmitter interface {
 
 type pullRequestReader interface {
 	GetPullRequest(context.Context, int64, domain.Repository, int) (githubapp.PullRequest, error)
+	ListIssueComments(
+		ctx context.Context,
+		installationID int64,
+		repo domain.Repository,
+		number int,
+	) ([]githubapp.IssueComment, error)
 }
 
 type routePath string
@@ -438,13 +445,34 @@ func (handler *handler) parseReviewEvent(
 		return event, supported, nil
 	}
 
-	event, supported, err := webhook.ParseMentionedIssueComment(deliveryID, body, handler.botLogin)
+	event, supported, err := webhook.ParsePullRequestIssueComment(
+		deliveryID,
+		body,
+		handler.botLogin,
+	)
 	if err != nil {
-		return event, supported, fmt.Errorf("parse tagged comment: %w", err)
+		handler.logger.WarnContext(
+			ctx,
+			"parse issue comment webhook",
+			slog.String("err", err.Error()),
+		)
+
+		return event, supported, fmt.Errorf("parse issue comment: %w", err)
 	}
 
 	if !supported {
 		return event, false, nil
+	}
+
+	if !event.Forced {
+		hasOpen, checkErr := handler.hasOpenPullRequestFindings(ctx, event)
+		if checkErr != nil {
+			return webhook.PullRequestEvent{}, false, checkErr
+		}
+
+		if !hasOpen {
+			return event, false, nil
+		}
 	}
 
 	pullRequest, err := handler.pullRequests.GetPullRequest(
@@ -463,13 +491,69 @@ func (handler *handler) parseReviewEvent(
 		return webhook.PullRequestEvent{}, false, errTaggedPullRequestUnavailable
 	}
 
-	if pullRequest.Draft {
+	if pullRequest.Draft || pullRequest.Merged ||
+		(pullRequest.State != "" && pullRequest.State != "open") {
 		return event, false, nil
 	}
 
 	event.Head = pullRequest.Head
 
 	return event, true, nil
+}
+
+func (handler *handler) hasOpenPullRequestFindings(
+	ctx context.Context,
+	event webhook.PullRequestEvent,
+) (bool, error) {
+	if handler.pullRequests == nil || handler.botLogin == "" {
+		return false, nil
+	}
+
+	comments, err := handler.pullRequests.ListIssueComments(
+		ctx,
+		event.InstallationID,
+		event.Repository,
+		event.Number,
+	)
+	if err != nil {
+		handler.logger.ErrorContext(
+			ctx,
+			"load issue comments for pull request findings",
+			slog.String("err", err.Error()),
+		)
+
+		return false, errTaggedPullRequestUnavailable
+	}
+
+	for _, comment := range comments {
+		if comment.Author != handler.botLogin {
+			continue
+		}
+
+		if !marker.HasState(comment.Body) && !marker.HasSummary(comment.Body) &&
+			!marker.HasCheckpointV2(comment.Body) {
+			continue
+		}
+
+		if !marker.HasCheckpointV2(comment.Body) {
+			return false, nil
+		}
+
+		checkpoint, found, decodeErr := marker.DecodeCheckpointV2(comment.Body)
+		if decodeErr != nil {
+			handler.logger.WarnContext(
+				ctx,
+				"decode checkpoint v2 for pull request findings",
+				slog.String("err", decodeErr.Error()),
+			)
+
+			return false, nil
+		}
+
+		return found && len(checkpoint.PRFindings) > 0, nil
+	}
+
+	return false, nil
 }
 
 func writeReviewEventError(writer http.ResponseWriter, err error) {

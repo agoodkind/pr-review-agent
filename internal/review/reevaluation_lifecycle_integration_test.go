@@ -150,6 +150,24 @@ func TestFailedMetadataRefreshVerifiesInlineFindingsBeforeDismissal(t *testing.T
 						}
 
 						switch payload.Text.Format.Name {
+						case metadataFallbackArea:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"summary":"The service preserves unresolved findings.","findings":[],"cross_area_notes":[],"inspection_requests":[]}`,
+								requestIndex,
+							)
+						case metadataFallbackProse:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"findings":[]}`,
+								requestIndex,
+							)
+						case metadataFallbackSynthesis:
+							writeInspectionServiceCompletion(
+								writer,
+								`{"summary":"The service preserves unresolved findings.","scope_note":"","keep_candidate_ids":[],"merged_findings":[],"new_findings":[],"pr_finding_assessments":[],"inspection_requests":[]}`,
+								requestIndex,
+							)
 						case metadataFallbackReview:
 							writeInspectionServiceCompletion(
 								writer,
