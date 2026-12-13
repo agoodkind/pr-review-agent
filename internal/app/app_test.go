@@ -312,147 +312,6 @@ func TestRepeatedWebhookSettlesAfterReviewCompletes(t *testing.T) {
 	t.Fatal("replayed delivery never reported a settled review")
 }
 
-// A resolved review thread must move the verdict with no push: the
-// pull_request_review_thread delivery at the already reviewed head finds the
-// standing CHANGES_REQUESTED disagreeing with all-resolved thread state and
-// submits an APPROVE.
-func TestResolvedThreadWebhookRefreshesTheVerdictWithoutAPush(t *testing.T) {
-	withIntegrationLock(t)
-
-	defectiveFinding := domain.Finding{
-		Path:       testFindingPath,
-		StartLine:  3,
-		EndLine:    3,
-		Title:      "Missing validation",
-		Body:       "Validate the webhook payload before enqueue.",
-		Importance: testMinimumImportance,
-	}
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{defectiveReviewContent(defectiveFinding)},
-		},
-	)
-	defer fixture.close()
-
-	opened := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-opened",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if opened.StatusCode != http.StatusAccepted {
-		t.Fatalf("opened status = %d, want 202", opened.StatusCode)
-	}
-
-	fixture.waitForSubmitReviews(t, 1)
-	fixture.waitForCheckConclusion(t, "success")
-
-	blocking := fixture.githubState.lastSubmitReview()
-	if blocking["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("first event = %v, want REQUEST_CHANGES", blocking["event"])
-	}
-
-	// A person resolves the finding's thread on GitHub; no commit is pushed.
-	fixture.githubState.markAllThreadsResolved()
-
-	resolved := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request_review_thread",
-			deliveryID: "delivery-thread-resolved",
-			body:       reviewThreadPayload("resolved", fixture.githubState.defectiveHead),
-		},
-	)
-	if resolved.StatusCode != http.StatusAccepted {
-		t.Fatalf("resolved status = %d, want 202", resolved.StatusCode)
-	}
-
-	if count := fixture.githubState.checkStartCount(); count != 2 {
-		t.Fatalf(
-			"check starts = %d, want the verdict refresh visible before background work",
-			count,
-		)
-	}
-
-	fixture.waitForSubmitReviews(t, 2)
-
-	approval := fixture.githubState.lastSubmitReview()
-	if approval["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf("refreshed event = %v, want APPROVE", approval["event"])
-	}
-
-	if commit := approval["commit_id"]; commit != fixture.githubState.defectiveHead {
-		t.Fatalf("refreshed commit = %v, want the reviewed head", commit)
-	}
-
-	fixture.waitForCheckCompletions(t, 2)
-
-	if fixture.githubState.lastCheckConclusion() != "success" {
-		t.Fatalf("conclusion = %q, want success kept", fixture.githubState.lastCheckConclusion())
-	}
-}
-
-// A resolution delivery at a head with chunks still pending re-runs the owed
-// work; it must not approve a head nobody finished reading.
-func TestResolvedThreadWebhookDoesNotApproveAHeadWithPendingChunks(t *testing.T) {
-	withIntegrationLock(t)
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeStatus: http.StatusInternalServerError,
-		},
-	)
-	defer fixture.close()
-
-	opened := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-opened-pending",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if opened.StatusCode != http.StatusAccepted {
-		t.Fatalf("opened status = %d, want 202", opened.StatusCode)
-	}
-
-	fixture.waitForClydeCalls(t, 1)
-	fixture.waitForCheckCompletions(t, 1)
-	fixture.waitForCheckConclusion(t, "action_required")
-
-	resolved := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request_review_thread",
-			deliveryID: "delivery-thread-pending",
-			body:       reviewThreadPayload("resolved", fixture.githubState.defectiveHead),
-		},
-	)
-	if resolved.StatusCode != http.StatusAccepted {
-		t.Fatalf("resolved status = %d, want 202", resolved.StatusCode)
-	}
-
-	// The second run has to be finished before anything is asserted about it.
-	// Its model call starting says only that it began, and the conclusion it
-	// leaves is the one the first run already left, so neither tells the two
-	// runs apart. The completion count does.
-	fixture.waitForClydeCalls(t, 2)
-	fixture.waitForCheckCompletions(t, 2)
-
-	if conclusion := fixture.githubState.lastCheckConclusion(); conclusion != "action_required" {
-		t.Fatalf("conclusion = %q, want action_required after the second run", conclusion)
-	}
-
-	if count := fixture.githubState.submitReviewCount(); count != 0 {
-		t.Fatalf("submit review count = %d, want 0 with chunks pending", count)
-	}
-}
-
 // A person has no other way to re-trigger a review. A run that died leaves a
 // red check nothing clears, because only a pull request webhook starts a run,
 // and a configuration change reaches the container only when it restarts. A
@@ -483,10 +342,7 @@ func TestALabelReviewsAnAlreadyReviewedHeadAgainInFull(t *testing.T) {
 
 	_ = opened.Body.Close()
 
-	fixture.waitForSubmitReviews(t, 1)
 	fixture.waitForCheckCompletions(t, 1)
-	// This head now carries both gates a redelivery is stopped by: the review
-	// marker on the submitted review, and a durable state naming it reviewed.
 	fixture.waitForSummaryHead(t, fixture.githubState.defectiveHead)
 
 	labeled := fixture.postWebhook(
@@ -509,9 +365,9 @@ func TestALabelReviewsAnAlreadyReviewedHeadAgainInFull(t *testing.T) {
 	fixture.waitForClydeCalls(t, 2)
 	fixture.waitForCheckCompletions(t, 2)
 
-	if fixture.githubState.submitReviewCount() != 1 {
+	if fixture.githubState.submitReviewCount() != 0 {
 		t.Fatalf(
-			"submit review count = %d, want 1: an unchanged verdict must remain one review",
+			"submit review count = %d, want 0 when no findings are reported",
 			fixture.githubState.submitReviewCount(),
 		)
 	}
@@ -555,7 +411,6 @@ func TestALabelThisServiceDoesNotOwnChangesNothing(t *testing.T) {
 
 	_ = opened.Body.Close()
 
-	fixture.waitForSubmitReviews(t, 1)
 	fixture.waitForCheckCompletions(t, 1)
 	before := fixture.githubState.summaryCommentBody()
 	beforeCalls := fixture.clydeState.requestCount()
@@ -580,8 +435,8 @@ func TestALabelThisServiceDoesNotOwnChangesNothing(t *testing.T) {
 		t.Fatalf("The unrelated label changed provider requests from %d to %d.", beforeCalls, calls)
 	}
 
-	if count := fixture.githubState.submitReviewCount(); count != 1 {
-		t.Fatalf("submit review count = %d, want 1", count)
+	if count := fixture.githubState.submitReviewCount(); count != 0 {
+		t.Fatalf("submit review count = %d, want 0", count)
 	}
 
 	if after := fixture.githubState.summaryCommentBody(); after != before {
@@ -1246,7 +1101,7 @@ func TestWebhookStartsReviewCheckBeforeReturningAccepted(t *testing.T) {
 	}
 }
 
-func TestEndToEndApprovesWithoutSevereFindings(t *testing.T) {
+func TestEndToEndCleanReviewPostsNoReviewAndConcludesSuccess(t *testing.T) {
 	withIntegrationLock(t)
 
 	fixture := newAppFixture(
@@ -1261,7 +1116,7 @@ func TestEndToEndApprovesWithoutSevereFindings(t *testing.T) {
 		t,
 		webhookRequestOptions{
 			eventType:  "pull_request",
-			deliveryID: "delivery-approve",
+			deliveryID: "delivery-clean",
 			body:       openedPayload(fixture.githubState.defectiveHead),
 		},
 	)
@@ -1273,22 +1128,8 @@ func TestEndToEndApprovesWithoutSevereFindings(t *testing.T) {
 
 	fixture.waitForCheckConclusion(t, "success")
 
-	if fixture.githubState.submitReviewCount() != 1 {
-		t.Fatalf("submit review count = %d, want 1", fixture.githubState.submitReviewCount())
-	}
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf("event = %v, want APPROVE", review["event"])
-	}
-
-	if body, exists := review["body"]; exists {
-		t.Fatalf("The approval request includes body %v; the body field must be omitted.", body)
-	}
-
-	comments, ok := review["comments"].([]any)
-	if !ok || len(comments) != 0 {
-		t.Fatalf("comments = %v, want none", review["comments"])
+	if fixture.githubState.submitReviewCount() != 0 {
+		t.Fatalf("submit review count = %d, want 0", fixture.githubState.submitReviewCount())
 	}
 
 	if fixture.githubState.completedCheckCount() != 1 {
@@ -1303,168 +1144,10 @@ func TestEndToEndApprovesWithoutSevereFindings(t *testing.T) {
 	}
 }
 
-// reviewBody returns the body of one submitted review.
-func reviewBody(t *testing.T, review map[string]any) string {
-	t.Helper()
-
-	body, ok := review["body"].(string)
-	if !ok {
-		t.Fatalf("review body = %v, want string", review["body"])
-	}
-
-	return body
-}
-
-// One approving run published the identical Review block twice, two seconds
-// apart: once as the summary comment and once as the approving review body.
-// Both opened with the same heading and the same verdict sentence, so the
-// reader saw two matching boxes stacked around the approval event.
-//
-// This counts across both surfaces rather than inspecting one, because the
-// defect is that the pull request carries two of a thing it should carry one of.
-func TestAnApprovingRunPublishesOneVisibleReviewBlock(t *testing.T) {
+func TestEndToEndInlineFindingPostsCommentReviewAndConcludesSuccess(t *testing.T) {
 	withIntegrationLock(t)
 
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{approveReviewContent()},
-		},
-	)
-	defer fixture.close()
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-one-box",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForCheckConclusion(t, "success")
-	fixture.waitForSubmitReviews(t, 1)
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf("event = %v, want APPROVE", review["event"])
-	}
-
-	comment := fixture.githubState.summaryCommentBody()
-	verdict := ""
-
-	if body, exists := review["body"]; exists {
-		t.Fatalf("The approval request includes body %v; the body field must be omitted.", body)
-	}
-
-	headings := strings.Count(comment, "## Review") + strings.Count(verdict, "## Review")
-	if headings != 1 {
-		t.Fatalf(
-			"the pull request carries %d Review headings, want exactly 1\ncomment:\n%s\nverdict review:\n%s",
-			headings,
-			comment,
-			verdict,
-		)
-	}
-
-	sentences := strings.Count(
-		comment,
-		"This review did not identify findings at or above the minimum importance.",
-	) +
-		strings.Count(
-			verdict,
-			"This review did not identify findings at or above the minimum importance.",
-		)
-	if sentences != 1 {
-		t.Fatalf(
-			"the pull request states the verdict sentence %d times, want exactly 1\ncomment:\n%s\nverdict review:\n%s",
-			sentences,
-			comment,
-			verdict,
-		)
-	}
-
-	// The one block that survives is the comment's, and the review still carries
-	// the marker a later run reads to know this head was reviewed.
-	if !strings.Contains(comment, "## Review") {
-		t.Fatalf("summary comment = %q, want it to be the surviving Review block", comment)
-	}
-}
-
-func TestABlockingRunNamesItsReasonsWithoutRepeatingTheSummary(t *testing.T) {
-	withIntegrationLock(t)
-
-	const explanation = "Validate the webhook payload before enqueue."
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{
-				defectiveReviewContent(domain.Finding{
-					Path:       testFindingPath,
-					StartLine:  3,
-					EndLine:    3,
-					Title:      "Missing validation",
-					Body:       explanation,
-					Importance: testMinimumImportance,
-				}),
-			},
-		},
-	)
-	defer fixture.close()
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-blocking-body",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForSubmitReviews(t, 1)
-	fixture.waitForSummaryHead(t, fixture.githubState.defectiveHead)
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("event = %v, want REQUEST_CHANGES", review["event"])
-	}
-
-	comment := fixture.githubState.summaryCommentBody()
-
-	visible, _, found := strings.Cut(comment, "<details>")
-	if !found || !strings.Contains(visible, "Resolve the open inline findings.") {
-		t.Fatalf("the comment does not direct the reader to the inline finding: %q", comment)
-	}
-
-	if strings.Contains(visible, testFindingPath) {
-		t.Fatalf("the visible verdict duplicates the inline finding location: %q", comment)
-	}
-
-	assertVerdictBody(
-		t,
-		fixture,
-		review["body"],
-		fixture.githubState.defectiveHead,
-		true,
-		explanation,
-	)
-}
-
-func TestEndToEndRequestChangesWithBlockingFinding(t *testing.T) {
-	withIntegrationLock(t)
-
-	blockingFinding := domain.Finding{
+	finding := domain.Finding{
 		Path:       testFindingPath,
 		StartLine:  3,
 		EndLine:    3,
@@ -1476,68 +1159,16 @@ func TestEndToEndRequestChangesWithBlockingFinding(t *testing.T) {
 	fixture := newAppFixture(
 		t,
 		appFixtureOptions{
-			clydeResponses: []string{defectiveReviewContent(blockingFinding)},
-		},
-	)
-	defer fixture.close()
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-blocking",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForSubmitReviews(t, 1)
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("event = %v, want REQUEST_CHANGES", review["event"])
-	}
-
-	if comments := fixture.githubState.streamedCommentBodies(); len(comments) != 1 {
-		t.Fatalf("streamed comments = %d, want one inline comment", len(comments))
-	}
-}
-
-func TestEndToEndChangedDocumentationWritingFindingBlocks(t *testing.T) {
-	withIntegrationLock(t)
-
-	finding := domain.Finding{
-		Path:       "docs/review.md",
-		StartLine:  2,
-		EndLine:    2,
-		Title:      "State the problem first",
-		Body:       "The sentence starts with implementation detail before naming the problem.",
-		Evidence:   "The service now caches every request.",
-		Importance: 10,
-	}
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
 			clydeResponses: []string{defectiveReviewContent(finding)},
 		},
 	)
 	defer fixture.close()
 
-	fixture.githubState.setChangedFiles(writingChangedFile(finding.Path, finding.Evidence))
-	fixture.githubState.setFileContent(
-		base64.StdEncoding.EncodeToString([]byte(finding.Evidence + "\n")),
-	)
-
 	response := fixture.postWebhook(
 		t,
 		webhookRequestOptions{
 			eventType:  "pull_request",
-			deliveryID: "delivery-writing-doc",
+			deliveryID: "delivery-inline-finding",
 			body:       openedPayload(fixture.githubState.defectiveHead),
 		},
 	)
@@ -1548,128 +1179,16 @@ func TestEndToEndChangedDocumentationWritingFindingBlocks(t *testing.T) {
 	_ = response.Body.Close()
 
 	fixture.waitForSubmitReviews(t, 1)
+	fixture.waitForCheckConclusion(t, "success")
 
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("event = %v, want REQUEST_CHANGES", review["event"])
+	submitted := fixture.githubState.lastSubmitReview()
+	if submitted["event"] != string(domain.ReviewDecisionComment) {
+		t.Fatalf("event = %v, want COMMENT", submitted["event"])
 	}
 
-	comments := fixture.githubState.streamedCommentBodies()
-	if len(comments) != 1 {
-		t.Fatalf("streamed comments = %d, want one inline comment", len(comments))
-	}
-
-	if comments[0]["path"] != finding.Path {
-		t.Fatalf("comment path = %v, want %q", comments[0]["path"], finding.Path)
-	}
-}
-
-func TestEndToEndChangedSourceCommentWritingFindingBlocks(t *testing.T) {
-	withIntegrationLock(t)
-
-	finding := domain.Finding{
-		Path:       "internal/app/handler.go",
-		StartLine:  2,
-		EndLine:    2,
-		Title:      "State the problem first",
-		Body:       "The comment starts with implementation detail before naming the problem.",
-		Evidence:   "// The handler now caches every request.",
-		Importance: 10,
-	}
-	if !strings.HasPrefix(finding.Evidence, "//") {
-		t.Fatalf("source comment evidence = %q, want a Go comment", finding.Evidence)
-	}
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{defectiveReviewContent(finding)},
-		},
-	)
-	defer fixture.close()
-
-	fixture.githubState.setChangedFiles(writingChangedFile(finding.Path, finding.Evidence))
-	fixture.githubState.setFileContent(
-		base64.StdEncoding.EncodeToString([]byte(finding.Evidence + "\n")),
-	)
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-writing-comment",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForSubmitReviews(t, 1)
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("event = %v, want REQUEST_CHANGES", review["event"])
-	}
-
-	comments := fixture.githubState.streamedCommentBodies()
-	if len(comments) != 1 {
-		t.Fatalf("streamed comments = %d, want one inline comment", len(comments))
-	}
-
-	if comments[0]["path"] != finding.Path {
-		t.Fatalf("comment path = %v, want %q", comments[0]["path"], finding.Path)
-	}
-}
-
-func TestEndToEndClearWritingHasNoWritingFinding(t *testing.T) {
-	withIntegrationLock(t)
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{approveReviewContent()},
-		},
-	)
-	defer fixture.close()
-
-	fixture.githubState.setChangedFiles(
-		writingChangedFile(
-			"docs/review.md",
-			"The existing problem appears before the implementation detail.",
-		),
-	)
-	fixture.githubState.setFileContent(
-		base64.StdEncoding.EncodeToString(
-			[]byte("The existing problem appears before the implementation detail.\n"),
-		),
-	)
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-writing-clear",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForSubmitReviews(t, 1)
-
-	review := fixture.githubState.lastSubmitReview()
-	if review["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf("event = %v, want APPROVE", review["event"])
-	}
-
-	if comments := fixture.githubState.streamedCommentBodies(); len(comments) != 0 {
-		t.Fatalf("streamed comments = %d, want none", len(comments))
+	comments, ok := submitted["comments"].([]any)
+	if !ok || len(comments) != 1 {
+		t.Fatalf("comments = %v, want one inline comment", submitted["comments"])
 	}
 }
 
@@ -1730,96 +1249,6 @@ func TestEndToEndMultilineFindingUsesItsOwnFileHunks(t *testing.T) {
 
 	if comments[0]["start_line"] == nil {
 		t.Fatalf("comment = %v, want a multiline range", comments[0])
-	}
-}
-
-func TestEndToEndStaleHeadProducesNoReview(t *testing.T) {
-	withIntegrationLock(t)
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses:    []string{approveReviewContent()},
-			headAfterAnalysis: testCorrectedHead,
-		},
-	)
-	defer fixture.close()
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-stale",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForClydeCalls(t, 1)
-	time.Sleep(200 * time.Millisecond)
-
-	if fixture.githubState.submitReviewCount() != 0 {
-		t.Fatalf("submit review count = %d, want 0", fixture.githubState.submitReviewCount())
-	}
-
-	if fixture.githubState.lastCheckConclusion() != "cancelled" {
-		t.Fatalf("check conclusion = %q, want cancelled", fixture.githubState.lastCheckConclusion())
-	}
-}
-
-func TestEndToEndGitHubFailurePreservesPendingReview(t *testing.T) {
-	withIntegrationLock(t)
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{
-				defectiveReviewContent(domain.Finding{
-					Path:       testFindingPath,
-					StartLine:  3,
-					EndLine:    3,
-					Title:      "Severe defect",
-					Body:       "Core behavior fails.",
-					Importance: testMinimumImportance,
-				}),
-			},
-			submitReviewStatus: http.StatusInternalServerError,
-		},
-	)
-	defer fixture.close()
-
-	response := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-github-fail",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if response.StatusCode != http.StatusAccepted {
-		t.Fatalf("status = %d, want 202", response.StatusCode)
-	}
-
-	_ = response.Body.Close()
-
-	fixture.waitForClydeCalls(t, 1)
-	fixture.waitForCheckCompletions(t, 1)
-
-	if conclusion := fixture.githubState.lastCheckConclusion(); conclusion != "failure" {
-		t.Fatalf("check conclusion = %q, want failure when verdict submission fails", conclusion)
-	}
-
-	state, valid := marker.DecodeState(fixture.githubState.summaryCommentBody())
-	if !valid || state.Status != marker.StateFailed {
-		t.Fatalf("The failed verdict submission must record failed state: %+v", state)
-	}
-
-	if fixture.githubState.submitReviewCount() != 0 {
-		t.Fatal("The failed verdict submission created a review.")
 	}
 }
 
@@ -2005,9 +1434,9 @@ func TestEndToEndFreshAppInstanceMarkerDedup(t *testing.T) {
 
 	beforeCalls := clydeState.requestCount()
 
-	if githubState.submitReviewCount() != 1 {
+	if githubState.submitReviewCount() != 0 {
 		t.Fatalf(
-			"submit review count after first app = %d, want 1",
+			"submit review count after first app = %d, want 0",
 			githubState.submitReviewCount(),
 		)
 	}
@@ -2023,9 +1452,9 @@ func TestEndToEndFreshAppInstanceMarkerDedup(t *testing.T) {
 		)
 	}
 
-	if githubState.submitReviewCount() != 1 {
+	if githubState.submitReviewCount() != 0 {
 		t.Fatalf(
-			"submit review count after fresh app = %d, want 1",
+			"submit review count after fresh app = %d, want 0",
 			githubState.submitReviewCount(),
 		)
 	}
@@ -2066,142 +1495,6 @@ func TestEndToEndMoreThanOneHundredFilesAndThreads(t *testing.T) {
 			fixture.githubState.listedFilePages(),
 			fixture.githubState.gitTransfers.Load(),
 		)
-	}
-}
-
-// The service keeps its one top level comment across a second run on a new
-// head, updating it in place, while the reply endpoint stays untouched
-// because nothing in this pipeline threads a reply onto another comment.
-func TestEndToEndKeepsOneSummaryCommentAndNeverCallsReplyEndpoints(t *testing.T) {
-	withIntegrationLock(t)
-
-	const explanation = "The new fallback still breaks core behavior."
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{
-				defectiveReviewContent(domain.Finding{
-					Path:       testFindingPath,
-					StartLine:  3,
-					EndLine:    3,
-					Title:      "Missing validation",
-					Body:       "Validate the webhook payload before enqueue.",
-					Importance: testMinimumImportance,
-				}),
-				defectiveReviewContent(domain.Finding{
-					Path:       testFindingPath,
-					StartLine:  4,
-					EndLine:    4,
-					Title:      "Unsafe fallback",
-					Body:       explanation,
-					Importance: testMinimumImportance,
-				}),
-			},
-			clydeReconcileResponses: []string{reconcileResolvedContent("thread-owned")},
-		},
-	)
-	defer fixture.close()
-
-	opened := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-no-comments",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	_ = opened.Body.Close()
-
-	fixture.waitForSubmitReviews(t, 1)
-	fixture.waitForCheckCompletions(t, 1)
-	fixture.waitForSummaryHead(t, fixture.githubState.defectiveHead)
-
-	fixture.githubState.setHead(fixture.githubState.correctedHead)
-	fixture.githubState.setChangedFiles(correctedChangedFiles())
-	fixture.githubState.setFileContent(correctedFileContent())
-
-	sync := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-no-comments-sync",
-			body:       synchronizePayload(fixture.githubState.correctedHead),
-		},
-	)
-	_ = sync.Body.Close()
-
-	fixture.waitForClydeCalls(t, 5)
-	fixture.waitForCheckCompletions(t, 2)
-
-	if count := fixture.githubState.submitReviewCount(); count != 1 {
-		t.Fatalf(
-			"submit review count = %d, want the existing requested-changes decision retained",
-			count,
-		)
-	}
-
-	// The comment is rewritten after the review is submitted, and again at every
-	// chunk checkpoint before it, so waiting on the review or on an update count
-	// races the rewrite this test reads. Wait for the state it asserts.
-	fixture.waitForSummaryHead(t, fixture.githubState.correctedHead)
-	// Every new head reads the current pull request rather than narrowing its
-	// view to the commit range after the previous review.
-	if fixture.githubState.comparedRanges() != 0 {
-		t.Fatalf("compare range fetches = %d, want 0", fixture.githubState.comparedRanges())
-	}
-
-	if fixture.githubState.listedFilePages() != 0 || fixture.githubState.gitTransfers.Load() == 0 {
-		t.Fatal("The complete current pull request must use local Git objects")
-	}
-
-	assertVerdictBody(
-		t,
-		fixture,
-		fixture.githubState.lastSubmitReview()["body"],
-		fixture.githubState.correctedHead,
-		true,
-		explanation,
-	)
-
-	if fixture.githubState.forbiddenEndpointHits() != 0 {
-		t.Fatalf(
-			"forbidden endpoint hits = %d, want 0",
-			fixture.githubState.forbiddenEndpointHits(),
-		)
-	}
-
-	if fixture.githubState.issueCommentCount() != 1 {
-		t.Fatalf(
-			"issue comments = %d, want the one summary comment kept across both runs",
-			fixture.githubState.issueCommentCount(),
-		)
-	}
-
-	if fixture.githubState.issueCommentUpdateCount() < 1 {
-		t.Fatalf(
-			"issue comment updates = %d, want the second run to update it in place",
-			fixture.githubState.issueCommentUpdateCount(),
-		)
-	}
-
-	summaryBody := fixture.githubState.summaryCommentBody()
-
-	state, ok := marker.DecodeState(summaryBody)
-	if !ok {
-		t.Fatalf("summary comment body = %q, want a decodable state marker", summaryBody)
-	}
-
-	if state.LastReviewed != domain.HeadSHA(fixture.githubState.correctedHead) {
-		t.Fatalf(
-			"last reviewed = %q, want %q",
-			state.LastReviewed,
-			fixture.githubState.correctedHead,
-		)
-	}
-
-	if state.Status != marker.StateDone {
-		t.Fatalf("status = %q, want %q", state.Status, marker.StateDone)
 	}
 }
 
@@ -2278,134 +1571,6 @@ func TestEndToEndPublishedProseHasNoTypographicDashes(t *testing.T) {
 		if containsTypographicDash(commentBody) {
 			t.Fatalf("published inline body contains typographic dash: %q", commentBody)
 		}
-	}
-}
-
-func TestSignedWebhookProducesOneReviewCheckAndSilentReconciliation(t *testing.T) {
-	withIntegrationLock(t)
-
-	defectiveFinding := domain.Finding{
-		Path:       testFindingPath,
-		StartLine:  3,
-		EndLine:    3,
-		Title:      "Missing validation",
-		Body:       "Validate the webhook payload before enqueue.",
-		Importance: testMinimumImportance,
-	}
-
-	fixture := newAppFixture(
-		t,
-		appFixtureOptions{
-			clydeResponses: []string{
-				defectiveReviewContent(defectiveFinding),
-				approveReviewContent(),
-			},
-			clydeReconcileResponses: []string{reconcileResolvedContent("thread-owned")},
-		},
-	)
-	defer fixture.close()
-
-	opened := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-opened",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if opened.StatusCode != http.StatusAccepted {
-		t.Fatalf("opened status = %d, want 202", opened.StatusCode)
-	}
-
-	fixture.waitForClydeCalls(t, 1)
-	fixture.waitForSubmitReviews(t, 1)
-
-	if fixture.githubState.submitReviewCount() != 1 {
-		t.Fatalf("submit review count = %d, want 1", fixture.githubState.submitReviewCount())
-	}
-
-	fixture.waitForCheckConclusion(t, "success")
-
-	firstReview := fixture.githubState.lastSubmitReview()
-	if firstReview["event"] != string(domain.ReviewDecisionRequestChanges) {
-		t.Fatalf("first event = %v, want REQUEST_CHANGES", firstReview["event"])
-	}
-
-	if comments := fixture.githubState.streamedCommentBodies(); len(comments) != 1 {
-		t.Fatalf("first streamed comments = %d, want one inline comment", len(comments))
-	}
-
-	if fixture.githubState.completedCheckCount() != 1 {
-		t.Fatalf("completed check count = %d, want 1", fixture.githubState.completedCheckCount())
-	}
-
-	duplicate := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-opened",
-			body:       openedPayload(fixture.githubState.defectiveHead),
-		},
-	)
-	if duplicate.StatusCode != http.StatusAccepted {
-		t.Fatalf("duplicate status = %d, want 202", duplicate.StatusCode)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-
-	if fixture.githubState.submitReviewCount() != 1 {
-		t.Fatalf(
-			"submit review count after duplicate = %d, want 1",
-			fixture.githubState.submitReviewCount(),
-		)
-	}
-
-	fixture.githubState.setHead(fixture.githubState.correctedHead)
-	fixture.githubState.setChangedFiles(correctedChangedFiles())
-	fixture.githubState.setFileContent(correctedFileContent())
-
-	synchronize := fixture.postWebhook(
-		t,
-		webhookRequestOptions{
-			eventType:  "pull_request",
-			deliveryID: "delivery-sync",
-			body:       synchronizePayload(fixture.githubState.correctedHead),
-		},
-	)
-	if synchronize.StatusCode != http.StatusAccepted {
-		t.Fatalf("synchronize status = %d, want 202", synchronize.StatusCode)
-	}
-
-	fixture.waitForClydeCalls(t, 3)
-	fixture.waitForCheckConclusion(t, "success")
-
-	if fixture.githubState.submitReviewCount() != 2 {
-		t.Fatalf(
-			"submit review count after fix = %d, want 2",
-			fixture.githubState.submitReviewCount(),
-		)
-	}
-
-	approval := fixture.githubState.lastSubmitReview()
-	if approval["event"] != string(domain.ReviewDecisionApprove) {
-		t.Fatalf("second event = %v, want APPROVE", approval["event"])
-	}
-
-	if body, exists := approval["body"]; exists {
-		t.Fatalf("The approval request includes body %v; the body field must be omitted.", body)
-	}
-
-	fixture.waitForResolveCalls(t, 1)
-
-	if fixture.githubState.resolveCallCount() != 1 {
-		t.Fatalf("resolve count = %d, want 1", fixture.githubState.resolveCallCount())
-	}
-
-	if fixture.githubState.lastResolveThreadID() != "thread-owned" {
-		t.Fatalf(
-			"resolved thread = %q, want thread-owned",
-			fixture.githubState.lastResolveThreadID(),
-		)
 	}
 }
 
@@ -2801,21 +1966,6 @@ func (fixture *appFixture) waitForSummaryHead(t *testing.T, head string) {
 	)
 }
 
-func (fixture *appFixture) waitForResolveCalls(t *testing.T, count int) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if fixture.githubState.resolveCallCount() >= count {
-			return
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	t.Fatalf("resolve count = %d, want >= %d", fixture.githubState.resolveCallCount(), count)
-}
-
 type webhookRequestOptions struct {
 	eventType  string
 	deliveryID string
@@ -2931,64 +2081,6 @@ func labeledPayload(head string, labelName string) []byte {
 		"label": map[string]any{
 			"name": labelName,
 		},
-		"installation": map[string]any{
-			"id": float64(testInstallation),
-		},
-		"repository": map[string]any{
-			"name": testRepoName,
-			"owner": map[string]any{
-				"login": testRepoOwner,
-			},
-		},
-		"pull_request": map[string]any{
-			"number": float64(testPRNumber),
-			"draft":  false,
-			"head": map[string]any{
-				"sha": head,
-			},
-		},
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return body
-}
-
-func reviewThreadPayload(action string, head string) []byte {
-	payload := map[string]any{
-		"action": action,
-		"installation": map[string]any{
-			"id": float64(testInstallation),
-		},
-		"repository": map[string]any{
-			"name": testRepoName,
-			"owner": map[string]any{
-				"login": testRepoOwner,
-			},
-		},
-		"pull_request": map[string]any{
-			"number": float64(testPRNumber),
-			"draft":  false,
-			"head": map[string]any{
-				"sha": head,
-			},
-		},
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return body
-}
-
-func synchronizePayload(head string) []byte {
-	payload := map[string]any{
-		"action": "synchronize",
 		"installation": map[string]any{
 			"id": float64(testInstallation),
 		},
@@ -3160,53 +2252,8 @@ func defectiveChangedFiles() []map[string]any {
 	}
 }
 
-func writingChangedFile(path string, evidence string) []map[string]any {
-	patch := strings.Join(
-		[]string{
-			"@@ -1,1 +1,2 @@",
-			" existing prose",
-			"+" + evidence,
-		},
-		"\n",
-	)
-
-	return []map[string]any{
-		{
-			"filename": path,
-			"status":   "modified",
-			"patch":    patch,
-		},
-	}
-}
-
-func correctedChangedFiles() []map[string]any {
-	patch := strings.Join(
-		[]string{
-			"@@ -1,3 +1,4 @@",
-			" package app",
-			" ",
-			" // missing validation",
-			"+if payload == nil { return }",
-		},
-		"\n",
-	)
-
-	return []map[string]any{
-		{
-			"filename": testFindingPath,
-			"status":   "modified",
-			"patch":    patch,
-		},
-	}
-}
-
 func defectiveFileContent() string {
 	content := "package app\n\n// missing validation\n"
-	return base64.StdEncoding.EncodeToString([]byte(content))
-}
-
-func correctedFileContent() string {
-	content := "package app\n\n// missing validation\nif payload == nil { return }\n"
 	return base64.StdEncoding.EncodeToString([]byte(content))
 }
 
@@ -3436,19 +2483,6 @@ func (state *githubServerState) handleUpdateIssueComment(
 	writeJSON(writer, http.StatusOK, updated)
 }
 
-// issueCommentCount reports how many top level comments the service has
-// created, which must stay one across repeat runs.
-func (state *githubServerState) issueCommentCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return len(state.issueComments)
-}
-
-func (state *githubServerState) issueCommentUpdateCount() int32 {
-	return atomic.LoadInt32(&state.issueCommentUpdates)
-}
-
 // summaryCommentBody returns the body of the service's one top level
 // comment, the durable state marker included.
 func (state *githubServerState) summaryCommentBody() string {
@@ -3482,54 +2516,6 @@ func (state *githubServerState) lastSubmitReview() map[string]any {
 	}
 
 	return state.submitReviews[len(state.submitReviews)-1]
-}
-
-func (state *githubServerState) summaryReviewBody() string {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	for _, page := range state.listReviewPages {
-		for _, item := range page {
-			body, _ := item["body"].(string)
-			if marker.HasSummary(body) {
-				return body
-			}
-		}
-	}
-
-	return ""
-}
-
-func (state *githubServerState) summaryReviewCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	count := 0
-
-	for _, page := range state.listReviewPages {
-		for _, item := range page {
-			body, _ := item["body"].(string)
-			if marker.HasSummary(body) {
-				count++
-			}
-		}
-	}
-
-	return count
-}
-
-func (state *githubServerState) resolveCallCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return len(state.resolveCalls)
-}
-
-func (state *githubServerState) lastResolveThreadID() string {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return state.lastResolveID
 }
 
 func (state *githubServerState) forbiddenEndpointHits() int32 {
@@ -3566,27 +2552,12 @@ func (state *githubServerState) lastCheckStatus() string {
 	return status
 }
 
-func (state *githubServerState) checkStartCount() int32 {
-	return atomic.LoadInt32(&state.checkStarts)
-}
-
 func (state *githubServerState) listedFilePages() int32 {
 	return atomic.LoadInt32(&state.filePageFetches)
 }
 
 func (state *githubServerState) comparedRanges() int32 {
 	return atomic.LoadInt32(&state.comparePageFetches)
-}
-
-func (state *githubServerState) listedThreadPages() int32 {
-	return atomic.LoadInt32(&state.threadPageFetches)
-}
-
-func (state *githubServerState) setHead(head string) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	state.currentHead = head
 }
 
 func (state *githubServerState) setChangedFiles(files []map[string]any) {
@@ -3599,24 +2570,6 @@ func (state *githubServerState) setChangedFiles(files []map[string]any) {
 	state.changedFilePageIndex = 0
 	if state.currentHead != state.correctedHead {
 		state.rebuildGit()
-	}
-}
-
-func (state *githubServerState) setFileContent(content string) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	state.fileContent = content
-}
-
-// markAllThreadsResolved is a person resolving every open thread in the GitHub
-// UI: the threads stay listed, and later reads report them resolved.
-func (state *githubServerState) markAllThreadsResolved() {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	for _, node := range state.threads {
-		node["isResolved"] = true
 	}
 }
 
@@ -4203,10 +3156,6 @@ func (state *clydeServerState) requestCount() int32 {
 	return atomic.LoadInt32(&state.requests)
 }
 
-func (state *clydeServerState) reconcileRequestCount() int32 {
-	return atomic.LoadInt32(&state.reconcileRequests)
-}
-
 // models returns the model named on every request this server has answered.
 func (state *clydeServerState) models() []string {
 	state.mu.Lock()
@@ -4460,103 +3409,6 @@ func writeJSON(writer http.ResponseWriter, status int, payload any) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(payload)
-}
-
-// summaryProse is the wording that belongs to the one top level comment. A
-// verdict review body carrying any of it puts a second identical Review box on
-// the page, which is what a reader saw twice two seconds apart.
-var summaryProse = []string{
-	"## Review",
-	"This review did not identify findings at or above the minimum importance.",
-	"This review found severe defects and listed them inline.",
-	"<summary>Review details</summary>",
-}
-
-// assertVerdictBody checks that native decisions do not repeat the editable summary.
-func assertVerdictBody(
-	t *testing.T,
-	fixture *appFixture,
-	value any,
-	head string,
-	blocking bool,
-	explanation string,
-) {
-	t.Helper()
-
-	if !blocking {
-		if value != nil && value != "" {
-			t.Fatalf("The native approval includes a standalone body: %v.", value)
-		}
-
-		return
-	}
-
-	if nativeBody, ok := value.(string); ok &&
-		strings.Contains(nativeBody, "This pull request updates") {
-		t.Fatalf("The native rejection repeats the review summary: %q", nativeBody)
-	}
-
-	body := fixture.githubState.summaryCommentBody()
-	if markerHead, found := marker.FindReview(body); !found || markerHead != domain.HeadSHA(head) {
-		t.Fatalf("body = %q, want the review marker for %s", body, head)
-	}
-
-	fixture.githubState.mu.Lock()
-	commentCount := len(fixture.githubState.issueComments)
-
-	var commentID any
-	if commentCount == 1 {
-		commentID = fixture.githubState.issueComments[0]["id"]
-	}
-
-	fixture.githubState.mu.Unlock()
-
-	if commentCount != 1 || commentID == nil {
-		t.Fatalf(
-			"The native review requires one canonical summary, but the fixture contains %d comments.",
-			commentCount,
-		)
-	}
-
-	currentInlineCount := 0
-
-	for _, comment := range fixture.githubState.streamedCommentBodies() {
-		inlineBody, _ := comment["body"].(string)
-
-		finding, marked := marker.FindFinding(inlineBody)
-		if !marked || finding.Head != domain.HeadSHA(head) {
-			continue
-		}
-
-		currentInlineCount++
-
-		if !strings.Contains(inlineBody, explanation) {
-			t.Fatalf(
-				"The inline finding does not preserve its blocking explanation: %q.",
-				inlineBody,
-			)
-		}
-	}
-
-	if currentInlineCount != 1 {
-		t.Fatalf(
-			"The current head must retain exactly one inline finding, but it has %d.",
-			currentInlineCount,
-		)
-	}
-
-	if !strings.Contains(body, "<!-- pr-review-agent:metadata:v1 ") {
-		t.Fatal("The editable summary omitted its metadata recovery record.")
-	}
-
-	if marker.ReviewBlocked(body) != blocking {
-		t.Fatalf(
-			"verdict body records blocked=%v, want %v: %q",
-			marker.ReviewBlocked(body),
-			blocking,
-			body,
-		)
-	}
 }
 
 func writeCompletionStream(writer http.ResponseWriter, content string) {

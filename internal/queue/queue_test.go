@@ -317,11 +317,7 @@ func TestDispatcherRunsJobsInOrder(t *testing.T) {
 
 	deadline := time.Now().Add(2 * time.Second)
 
-	for {
-		if len(runner.snapshot()) == 3 {
-			break
-		}
-
+	for len(runner.snapshot()) != 3 {
 		if time.Now().After(deadline) {
 			t.Fatalf("order = %v, want 3 jobs", runner.snapshot())
 		}

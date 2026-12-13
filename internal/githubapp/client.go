@@ -280,7 +280,7 @@ func (client *Client) doRESTPaginated(
 				slog.String("err", readErr.Error()),
 			)
 
-			return errors.New("read github response")
+			return fmt.Errorf("read github response: %w", readErr)
 		}
 
 		if closeErr != nil {
@@ -366,7 +366,7 @@ func (client *Client) doGraphQL(
 	responseBody, err := readLimitedBody(response.Body)
 	if err != nil {
 		client.logger.ErrorContext(ctx, "read graphql response", slog.String("err", err.Error()))
-		return nil, errors.New("read graphql response")
+		return nil, fmt.Errorf("read graphql response: %w", err)
 	}
 
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -430,7 +430,9 @@ func readLimitedBody(reader io.Reader) ([]byte, error) {
 
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, errors.New("read response body")
+		slog.Warn("read response body", slog.String("err", err.Error()))
+
+		return nil, fmt.Errorf("read response body: %w", err)
 	}
 
 	if int64(len(body)) > maxResponseBytes {

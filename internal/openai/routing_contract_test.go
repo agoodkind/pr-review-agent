@@ -41,46 +41,6 @@ func TestRouterRequestsRequireCapabilitiesAcrossProviderAPIs(t *testing.T) {
 						return err
 					},
 				},
-				{
-					name:    "orient",
-					content: `{"inspection_requests":[],"plan":{"thesis":"The change updates request validation.","cross_cutting_risks":[],"areas":[{"id":"core","title":"Core validation","priority":"deep","files":["main.go"],"focus_questions":[],"rationale":"Checks handler validation."}]}}`,
-					call: func(t *testing.T, client *openai.Client) error {
-						_, err := client.Orient(t.Context(), "Orient the supplied pull request.")
-						return err
-					},
-				},
-				{
-					name:    "area",
-					content: `{"summary":"No defects found.","findings":[],"cross_area_notes":[],"inspection_requests":[]}`,
-					call: func(t *testing.T, client *openai.Client) error {
-						_, err := client.ReviewArea(t.Context(), "Review the supplied area.")
-						return err
-					},
-				},
-				{
-					name:    "prose",
-					content: `{"findings":[]}`,
-					call: func(t *testing.T, client *openai.Client) error {
-						_, err := client.AuditProse(t.Context(), "Audit the supplied prose.")
-						return err
-					},
-				},
-				{
-					name:    "synthesis",
-					content: `{"inspection_requests":[],"keep_candidate_ids":[],"merged_findings":[],"new_findings":[],"pr_finding_assessments":[],"summary":"The change updates request validation.","scope_note":""}`,
-					call: func(t *testing.T, client *openai.Client) error {
-						_, err := client.Synthesize(t.Context(), "Synthesize the supplied review.")
-						return err
-					},
-				},
-				{
-					name:    "reconcile",
-					content: `{"resolutions":[]}`,
-					call: func(t *testing.T, client *openai.Client) error {
-						_, err := client.Reconcile(t.Context(), "Assess the supplied discussion.")
-						return err
-					},
-				},
 			} {
 				t.Run(
 					string(api)+"/"+target.name+"/"+stage.name,

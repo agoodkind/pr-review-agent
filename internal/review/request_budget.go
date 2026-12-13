@@ -135,7 +135,7 @@ func BuildModelReviewPrompt(
 	lower, upper := 0, len(optional)
 	for lower <= upper {
 		middle := lower + (upper-lower)/2
-		excerpt := policy.WrapUntrusted(policy.EscapeUntrusted(truncateUTF8(optional, middle)))
+		excerpt := policy.WrapUntrusted(policy.EscapeUntrusted(truncateUTF8Patch(optional, middle)))
 
 		candidate, err := renderChunkPrompt(
 			chunk,

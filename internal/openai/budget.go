@@ -43,6 +43,11 @@ type budgetSnapshot struct {
 	accounting   quota.Snapshot
 }
 
+type exhaustedBudget struct {
+	until    time.Time
+	snapshot budgetSnapshot
+}
+
 type dailyBudgetRequest struct {
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
@@ -107,12 +112,16 @@ func (client *Client) checkBudget(ctx context.Context, target provider) (budgetS
 	}
 
 	if err != nil {
+		client.recordBudgetFailure(target, err)
+
 		return snapshot, err
 	}
 
 	for index, limit := range target.tokenLimits {
 		checked, checkErr := client.checkWindowBudget(ctx, target, now, snapshot, limit)
 		if checkErr != nil {
+			client.recordBudgetFailure(target, checkErr)
+
 			return checked, checkErr
 		}
 
@@ -122,6 +131,55 @@ func (client *Client) checkBudget(ctx context.Context, target provider) (budgetS
 	}
 
 	return snapshot, nil
+}
+
+func (client *Client) recordBudgetFailure(target provider, err error) {
+	var admission *budgetAdmissionError
+	if !errors.As(err, &admission) || !admission.DailyBudgetExhausted() {
+		return
+	}
+
+	availableAtMS := admission.snapshot.accounting.AvailableAtMS
+	if availableAtMS <= 0 {
+		return
+	}
+
+	until := time.UnixMilli(availableAtMS)
+	if !client.now().Before(until) {
+		return
+	}
+
+	client.budgetMu.Lock()
+	defer client.budgetMu.Unlock()
+
+	if client.exhaustedBudgets == nil {
+		client.exhaustedBudgets = make(map[string]exhaustedBudget)
+	}
+
+	client.exhaustedBudgets[target.id] = exhaustedBudget{
+		until:    until,
+		snapshot: admission.snapshot,
+	}
+}
+
+func (client *Client) localBudgetExhausted(target provider) (budgetSnapshot, bool) {
+	client.budgetMu.Lock()
+	defer client.budgetMu.Unlock()
+
+	var empty budgetSnapshot
+
+	entry, ok := client.exhaustedBudgets[target.id]
+	if !ok {
+		return empty, false
+	}
+
+	if !client.now().Before(entry.until) {
+		delete(client.exhaustedBudgets, target.id)
+
+		return empty, false
+	}
+
+	return entry.snapshot, true
 }
 
 func (client *Client) checkDailyBudget(

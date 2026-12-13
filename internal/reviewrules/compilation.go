@@ -163,8 +163,6 @@ func requirePolicyTemplates(compiled map[string]*template.Template) error {
 		"catalog.rule",
 		"review.system",
 		"review.input",
-		"reconcile.system",
-		"reconcile.input",
 		"disputes.input",
 		"pull_request.input",
 		"structured.output",
@@ -176,14 +174,6 @@ func requirePolicyTemplates(compiled map[string]*template.Template) error {
 		"schema.finding.path",
 		"schema.finding.start_line",
 		"schema.finding.end_line",
-		"orient.system",
-		"orient.input",
-		"area.system",
-		"area.input",
-		"prose.system",
-		"prose.input",
-		"synthesis.system",
-		"synthesis.input",
 	} {
 		if _, exists := compiled[name]; !exists {
 			return &missingTemplateError{name: name}

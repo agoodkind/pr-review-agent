@@ -1,13 +1,14 @@
 package review
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
 
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
-	"goodkind.io/pr-review-agent/internal/marker"
 )
 
 const (
@@ -15,54 +16,6 @@ const (
 	maintenanceFailureEnd   = "<!-- pr-review-agent:maintenance-failure:end -->"
 	reviewDetailsStart      = "<details>\n<summary>Review details</summary>"
 )
-
-func completedHeadState(state marker.State, head domain.HeadSHA) bool {
-	return state.LastReviewed == head && len(state.Pending) == 0 && len(state.Unread) == 0
-}
-
-func preserveCheckpointSummary(state marker.State, body string) bool {
-	_, reviewed := marker.FindReview(body)
-
-	return reviewed || len(state.Completed) > 0 || len(state.Pending) > 0 ||
-		strings.Contains(
-			body,
-			metadataRecordPrefix,
-		) || strings.Contains(body, fileAssessmentMarkerPrefix)
-}
-
-func refreshFailureResult(body, result string) (string, error) {
-	var rendering renderState
-	start := strings.Index(body, reviewDetailsStart)
-	if start < 0 {
-		return rendering.finish(body)
-	}
-
-	row := rendering.capture(
-		renderOutputTemplate(
-			"output.result_row",
-			reflect.ValueOf(rendering.capture(rawResultCell(result))),
-		),
-	)
-
-	lines := strings.Split(body[start:], "\n")
-	for index, line := range lines {
-		if strings.HasPrefix(line, "| `result` |") {
-			lines[index] = row
-
-			return rendering.finish(body[:start] + strings.Join(lines, "\n"))
-		}
-	}
-
-	for index, line := range lines {
-		if strings.HasPrefix(line, "| --- |") {
-			lines[index] += "\n" + row
-
-			return rendering.finish(body[:start] + strings.Join(lines, "\n"))
-		}
-	}
-
-	return rendering.finish(body)
-}
 
 func refreshRetryRows(body string, outcome domain.AssessmentOutcome) (string, error) {
 	start := strings.Index(body, reviewDetailsStart)
@@ -117,39 +70,6 @@ func refreshRetryRows(body string, outcome domain.AssessmentOutcome) (string, er
 	}
 
 	return rendered.finish(body[:start] + strings.Join(lines, "\n") + body[end:])
-}
-
-func refreshFailureDetails(body string, summary Summary, detail string) (string, error) {
-	updated, err := refreshFailureResult(body, summary.Result)
-	if err != nil {
-		return "", err
-	}
-
-	updated, err = refreshRetryRows(updated, summary.Outcome)
-	if err != nil || !strings.Contains(updated, reviewDetailsStart) {
-		return updated, err
-	}
-
-	start, end, err := reviewDetailsRange(updated, "saved summary")
-	if err != nil {
-		return "", err
-	}
-
-	details := stripFailureDiagnostics(updated[start:end])
-
-	if strings.TrimSpace(detail) != "" {
-		block, renderErr := renderOutputTemplate(
-			"output.failure_diagnostics",
-			reflect.ValueOf(detail),
-		)
-		if renderErr != nil {
-			return "", renderErr
-		}
-
-		details = strings.TrimSuffix(details, "</details>") + block + "\n\n</details>"
-	}
-
-	return updated[:start] + details + updated[end:], nil
 }
 
 func renderMaintenanceFailure(body string, outcome domain.AssessmentOutcome) (string, error) {
@@ -241,93 +161,43 @@ func stripFailureDiagnostics(body string) string {
 	return body[:first] + body[first+last+len(end):]
 }
 
-func preservedReviewDetails(body string, summary Summary) (string, error) {
-	var rendering renderState
-	start, end, err := reviewDetailsRange(body, "completed review summary")
-	if err == nil {
-		return rendering.finish(rendering.capture(refreshThreadDetails(body[start:end], summary)))
-	}
-
-	return rendering.finish(
-		rendering.capture(
-			renderOutputTemplate(
-				"output.legacy_details",
-				reflect.ValueOf(
-					struct {
-						Head       string
-						Coverage   string
-						Scope      string
-						Importance int
-						Threads    string
-						Open       int
-						Resolved   int
-					}{
-						Head:     shortHead(summary.Head),
-						Coverage: rendering.capture(formatYesNo(summary.CoverageComplete)),
-						Scope: rendering.capture(
-							formatYesNo(summary.CoverageComplete || summary.OmissionsAccepted),
-						),
-						Importance: summary.MinimumImportance,
-						Threads:    rendering.capture(formatThreadTraceIDs(summary.Threads)),
-						Open:       countOpenThreadTraces(summary.Threads),
-						Resolved:   countResolvedThreadTraces(summary.Threads),
-					},
-				),
-			),
-		),
-	)
-}
-
-func preservedReportPrefix(body string) (string, error) {
-	var rendering renderState
-	if start := strings.Index(body, reportSectionStart); start >= 0 {
-		if end := strings.Index(body[start:], reportSectionEnd); end >= 0 {
-			return rendering.finish(
-				rendering.capture(
-					renderOutputParts(
-						rendering.capture(
-							renderOutputTemplate("output.review_heading", reflect.ValueOf(nil)),
-						),
-						body[start:start+end+len(reportSectionEnd)],
-					),
-				),
-			)
-		}
-	}
-
-	end := strings.Index(body, verdictSectionStart)
-	if end < 0 {
-		end = strings.Index(body, "### Verdict")
-	}
-
-	if end < 0 {
-		start, _, err := reviewDetailsRange(body, "completed review summary")
-		if err == nil {
-			end = start
-		}
-	}
-
-	if end >= 0 {
-		prefix := body[:end]
-		if boundary := strings.Index(prefix, "<!-- pr-review-agent:"); boundary >= 0 {
-			prefix = prefix[:boundary]
-		}
-
-		prefix = strings.TrimSpace(prefix)
-		if strings.Contains(prefix, "### Summary") || strings.Contains(prefix, "### Changes") {
-			return rendering.finish(prefix)
-		}
-	}
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.review_heading", reflect.ValueOf(nil))),
-	)
-}
-
-// MetadataMatches checks the revision because title and description edits can keep the commit unchanged.
+// MetadataMatches reports whether body contains a metadata marker for head and
+// revision.
+//
+// The check decodes the legacy metadata record embedded in historical summary
+// comments so review-details repair verifies the pull request revision.
+//
+// Example:
+//
+//	matched := MetadataMatches(body, head, revision)
+//	fmt.Println(matched)
 func MetadataMatches(body string, head domain.HeadSHA, revision string) bool {
-	record, found, err := decodeMetadataRecord(body)
-	return err == nil && found && record.Head == head && record.Revision == revision
+	const prefix = "<!-- pr-review-agent:metadata:v1 "
+
+	_, after, foundPrefix := strings.CutLast(body, prefix)
+	if !foundPrefix {
+		return false
+	}
+
+	payload, _, found := strings.Cut(after, " -->")
+	if !found {
+		return false
+	}
+
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return false
+	}
+
+	var stored struct {
+		Head     domain.HeadSHA `json:"head"`
+		Revision string         `json:"revision"`
+	}
+	if err := json.Unmarshal(decoded, &stored); err != nil {
+		return false
+	}
+
+	return stored.Head == head && stored.Revision == revision && revision != ""
 }
 
 // RestoreReviewDetails preserves the destination verdict and checkpoint when copying source details.

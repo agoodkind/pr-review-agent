@@ -26,8 +26,7 @@ func (service *Service) reviewSnapshot(
 	// so this is normally not a completed check at all; the guard keeps that
 	// true if a forced job ever reaches here carrying one.
 	if !job.Forced && !job.AutomaticReassessment && service.checkAlreadySucceeded(ctx, checkRun) {
-		// A prior successful check does not override a refreshed withheld verdict.
-		return service.refreshReviewedCheck(ctx, job, nil, settings)
+		return nil
 	}
 
 	pullRequest, err := service.github.GetPullRequest(
@@ -73,22 +72,6 @@ func (service *Service) reviewSnapshot(
 
 	progress.reached("the pull request")
 
-	if job.MetadataOnly {
-		return service.reviewMetadataEdit(
-			ctx,
-			job,
-			checkRun,
-			pullRequest,
-			startedAt,
-			progress,
-			settings,
-		)
-	}
-
-	if job.AutomaticReassessment && job.RefreshVerdict {
-		return service.refreshReviewedCheck(ctx, job, nil, settings)
-	}
-
 	reviews, reviewed, err := service.loadReviewHistory(ctx, job, head, progress)
 	if err != nil {
 		return service.failCheck(
@@ -102,7 +85,13 @@ func (service *Service) reviewSnapshot(
 	}
 
 	if reviewed {
-		return service.refreshReviewedCheck(ctx, job, reviews, settings)
+		return service.succeed(
+			ctx,
+			job,
+			checkRun.ID,
+			bugbotCheckTitleAlready,
+			bugbotCheckTitleAlready,
+		)
 	}
 
 	return service.reviewOwedWork(

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	openaigo "github.com/openai/openai-go/v4"
@@ -89,6 +90,8 @@ type Client struct {
 	budgetSigningKey        []byte
 	budgetReportPolicy      quota.ReportPolicy
 	usageQueryTimeout       time.Duration
+	budgetMu                sync.Mutex
+	exhaustedBudgets        map[string]exhaustedBudget
 	httpClient              *http.Client
 	now                     clock.Clock
 	maximumRequestBytes     int
@@ -126,6 +129,8 @@ func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 		budgetSigningKey:        cfg.GitHubWebhookSecret,
 		budgetReportPolicy:      cfg.BudgetReportPolicy(),
 		usageQueryTimeout:       cfg.UsageQueryTimeout(),
+		budgetMu:                sync.Mutex{},
+		exhaustedBudgets:        make(map[string]exhaustedBudget),
 		httpClient:              httpClient,
 		now:                     clock.System,
 		maximumRequestBytes:     cfg.PromptBytes(),
@@ -398,64 +403,6 @@ func inspectionRequests(
 	return requests, nil
 }
 
-// Reconcile requests structured thread decisions.
-//
-// The client applies the reconciliation policy before decoding thread
-// resolutions.
-//
-// For example:
-//
-//	resolutions, err := client.Reconcile(ctx, prompt)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(resolutions))
-func (client *Client) Reconcile(
-	ctx context.Context,
-	prompt string,
-) ([]domain.ThreadResolution, error) {
-	policy, err := review.ReconciliationPolicy(client.reviewPolicy)
-	if err != nil {
-		logger := gklog.L(ctx)
-		logger.WarnContext(ctx, "Reconciliation policy rendering failed")
-
-		return nil, fmt.Errorf("render reconciliation policy: %w", err)
-	}
-
-	var resolutions []domain.ThreadResolution
-
-	_, err = client.complete(
-		ctx,
-		prompt,
-		policy,
-		reconcileSchemaName,
-		reconcileSchemaJSON,
-		func(content string) error {
-			var response struct {
-				Resolutions []domain.ThreadResolution `json:"resolutions"`
-			}
-			if decodeErr := json.Unmarshal([]byte(content), &response); decodeErr != nil {
-				return errors.New("decode structured output: " + decodeErr.Error())
-			}
-
-			if validateErr := domain.ValidateThreadResolutions(
-				response.Resolutions,
-			); validateErr != nil {
-				return errors.New("validate thread resolutions: " + validateErr.Error())
-			}
-
-			resolutions = response.Resolutions
-
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return resolutions, nil
-}
-
 // complete validates each provider response before selecting its result.
 func (client *Client) complete(
 	ctx context.Context,
@@ -490,15 +437,26 @@ func (client *Client) complete(
 			return "", errors.Join(append(failures, parentErr)...)
 		}
 
-		_, model, budget, attemptErr := client.attemptCompletion(
-			ctx,
-			target,
-			prompt,
-			instructions,
-			schemaName,
-			schema,
-			accept,
+		var (
+			model      string
+			budget     budgetSnapshot
+			attemptErr error
 		)
+		if cachedBudget, exhausted := client.localBudgetExhausted(target); exhausted {
+			budget = cachedBudget
+			attemptErr = budgetFailure(target, cachedBudget, errDailyTokenLimitExhausted)
+		} else {
+			_, model, budget, attemptErr = client.attemptCompletion(
+				ctx,
+				target,
+				prompt,
+				instructions,
+				schemaName,
+				schema,
+				accept,
+			)
+		}
+
 		if attemptErr == nil {
 			client.recordProviderAttempt(ctx, target, budget, nil, false)
 			return model, nil

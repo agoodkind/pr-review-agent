@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/openai/openai-go/v4/responses"
@@ -17,8 +19,8 @@ import (
 func (*Client) ManagesProviderTimeouts() bool { return true }
 
 func resolveRequestTimeout(timeout time.Duration) time.Duration {
-	if timeout == 0 {
-		return config.DefaultReviewChunkTimeout
+	if timeout <= 0 {
+		return config.DefaultProviderAttemptTimeout
 	}
 
 	return timeout
@@ -39,9 +41,24 @@ func (client *Client) attemptCompletion(
 	schema json.RawMessage,
 	accept func(string) error,
 ) (content string, model string, budget budgetSnapshot, err error) {
-	timeout := target.requestTimeout
-	if timeout == 0 {
-		timeout = modelrequest.Timeout(ctx, client.requestTimeout)
+	if parentErr := ctx.Err(); parentErr != nil {
+		slog.WarnContext(
+			ctx,
+			"completion attempt skipped after context cancellation",
+			slog.String("err", parentErr.Error()),
+		)
+
+		return "", "", budget, fmt.Errorf("attempt completion: %w", parentErr)
+	}
+
+	candidateTimeout := target.requestTimeout
+	if candidateTimeout == 0 {
+		candidateTimeout = modelrequest.Timeout(ctx, client.requestTimeout)
+	}
+
+	timeout := modelrequest.EffectiveAttemptTimeout(ctx, candidateTimeout)
+	if timeout <= 0 {
+		return "", "", budget, context.DeadlineExceeded
 	}
 
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)

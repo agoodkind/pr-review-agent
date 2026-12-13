@@ -30,45 +30,26 @@ const (
 	MinimumImportance = 1
 	// MaximumImportance is the upper bound of the public finding contract.
 	MaximumImportance = 10
-
-	categoryTechnical = "technical"
-	categoryProse     = "prose"
 )
 
 var (
-	errCatalogIncomplete = errors.New(
-		"rule catalog requires preambles, categories, and rules",
-	)
-	errCategoryImportance      = errors.New("rule category has invalid importance")
-	errRuleDeduplication       = errors.New("review rule deduplication must be defect or location")
-	errRuleIncomplete          = errors.New("review rule requires an ID, title, and instructions")
-	errUnsupportedRuleCategory = errors.New("rule category must be technical or prose")
-	errUnknownRuleCategory     = errors.New("review rule has unknown category")
-	errDuplicateRuleID         = errors.New("duplicate review rule ID")
-	errTechnicalRuleRequired   = errors.New("rule catalog requires at least one technical rule")
-	errProseRuleRequired       = errors.New("rule catalog requires at least one prose rule")
+	errCatalogIncomplete = errors.New("rule catalog requires preamble, output preamble, and rules")
+	errRuleDeduplication = errors.New("review rule deduplication must be defect or location")
+	errRuleIncomplete    = errors.New("review rule requires an ID, title, and instructions")
+	errDuplicateRuleID   = errors.New("duplicate review rule ID")
 )
-
-type categorySettings struct {
-	FixedImportance int  `json:"fixed_importance"`
-	OutputPolicy    bool `json:"output_policy"`
-}
 
 type rule struct {
 	ID            ID            `json:"id"`
 	Deduplication Deduplication `json:"deduplication,omitempty"`
-	Category      string        `json:"category"`
 	Title         string        `json:"title"`
 	Instructions  TextParts     `json:"instructions"`
 }
 
 type catalogFile struct {
-	Preamble          TextParts                   `json:"preamble"`
-	TechnicalPreamble TextParts                   `json:"technical_preamble"`
-	ProsePreamble     TextParts                   `json:"prose_preamble"`
-	OutputPreamble    TextParts                   `json:"output_preamble"`
-	CategorySettings  map[string]categorySettings `json:"category_settings"`
-	Rules             []rule                      `json:"rules"`
+	Preamble       TextParts `json:"preamble"`
+	OutputPreamble TextParts `json:"output_preamble"`
+	Rules          []rule    `json:"rules"`
 }
 
 type untrustedMarkers struct {
@@ -405,33 +386,13 @@ func validateCatalog(catalog catalogFile) error {
 		return err
 	}
 
-	for category, settings := range catalog.CategorySettings {
-		if category == "" || settings.FixedImportance < 0 ||
-			settings.FixedImportance > MaximumImportance {
-			slog.Warn(
-				"Rule category importance validation failed",
-				"category",
-				category,
-				"fixed_importance",
-				settings.FixedImportance,
-				"err",
-				errCategoryImportance,
-			)
-
-			return fmt.Errorf("rule category %q: %w", category, errCategoryImportance)
-		}
-	}
-
 	return validateCatalogRules(catalog)
 }
 
 func validateCatalogPreambles(catalog catalogFile) error {
 	if strings.TrimSpace(catalog.Preamble.text()) == "" ||
-		strings.TrimSpace(catalog.TechnicalPreamble.text()) == "" ||
-		strings.TrimSpace(catalog.ProsePreamble.text()) == "" ||
 		strings.TrimSpace(catalog.OutputPreamble.text()) == "" ||
-		len(catalog.Rules) == 0 ||
-		len(catalog.CategorySettings) == 0 {
+		len(catalog.Rules) == 0 {
 		return errCatalogIncomplete
 	}
 
@@ -440,35 +401,19 @@ func validateCatalogPreambles(catalog catalogFile) error {
 
 func validateCatalogRules(catalog catalogFile) error {
 	seen := make(map[ID]struct{}, len(catalog.Rules))
-	technicalCount := 0
-	proseCount := 0
 
 	for _, entry := range catalog.Rules {
-		if err := validateCatalogRule(catalog, entry, seen); err != nil {
+		if err := validateCatalogRule(entry, seen); err != nil {
 			return err
-		}
-
-		if entry.Category == categoryTechnical {
-			technicalCount++
-		} else {
-			proseCount++
 		}
 
 		seen[entry.ID] = struct{}{}
 	}
 
-	if technicalCount == 0 {
-		return errTechnicalRuleRequired
-	}
-
-	if proseCount == 0 {
-		return errProseRuleRequired
-	}
-
 	return nil
 }
 
-func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) error {
+func validateCatalogRule(entry rule, seen map[ID]struct{}) error {
 	if entry.Deduplication != "" && entry.Deduplication != DeduplicateDefect &&
 		entry.Deduplication != DeduplicateLocation {
 		slog.Warn(
@@ -487,44 +432,6 @@ func validateCatalogRule(catalog catalogFile, entry rule, seen map[ID]struct{}) 
 	if entry.ID == "" || entry.Title == "" ||
 		strings.TrimSpace(entry.Instructions.text()) == "" {
 		return errRuleIncomplete
-	}
-
-	if entry.Category != categoryTechnical && entry.Category != categoryProse {
-		slog.Warn(
-			"Review rule category validation failed",
-			"rule_id",
-			entry.ID,
-			"category",
-			entry.Category,
-			"err",
-			errUnsupportedRuleCategory,
-		)
-
-		return fmt.Errorf(
-			"review rule %q category %q: %w",
-			entry.ID,
-			entry.Category,
-			errUnsupportedRuleCategory,
-		)
-	}
-
-	if _, exists := catalog.CategorySettings[entry.Category]; !exists {
-		slog.Warn(
-			"Review rule category lookup failed",
-			"rule_id",
-			entry.ID,
-			"category",
-			entry.Category,
-			"err",
-			errUnknownRuleCategory,
-		)
-
-		return fmt.Errorf(
-			"review rule %q category %q: %w",
-			entry.ID,
-			entry.Category,
-			errUnknownRuleCategory,
-		)
 	}
 
 	if _, duplicate := seen[entry.ID]; duplicate {
@@ -559,6 +466,57 @@ func (policy Policy) Catalog() Catalog { return policy.catalog }
 //	fmt.Println(text)
 func (policy Policy) Render(name string, data PromptData) (string, error) {
 	return render(policy.templates, name, data, policy.limits)
+}
+
+// UnifiedReviewSystemPrompt renders review.system with the unified catalog.
+//
+// The renderer populates the unified rule catalog and untrusted input policy
+// when the caller omits them from data.
+//
+// For example:
+//
+//	prompt, err := policy.UnifiedReviewSystemPrompt(PromptData{})
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
+func (policy Policy) UnifiedReviewSystemPrompt(data PromptData) (string, error) {
+	if data.Rules == "" {
+		rules, err := policy.catalog.Prompt(nil)
+		if err != nil {
+			return "", err
+		}
+
+		data.Rules = rules
+	}
+
+	if data.UntrustedPolicy == "" {
+		var empty PromptData
+
+		untrusted, err := policy.Render("untrusted.policy", empty)
+		if err != nil {
+			return "", err
+		}
+
+		data.UntrustedPolicy = untrusted
+	}
+
+	return policy.Render("review.system", data)
+}
+
+// UnifiedReviewInputPrompt renders review.input for a diff batch.
+//
+// The renderer applies configured formatting limits to the prompt data.
+//
+// For example:
+//
+//	prompt, err := policy.UnifiedReviewInputPrompt(data)
+//	if err != nil {
+//		return err
+//	}
+//	fmt.Println(prompt)
+func (policy Policy) UnifiedReviewInputPrompt(data PromptData) (string, error) {
+	return policy.Render("review.input", data)
 }
 
 func render(
@@ -680,34 +638,9 @@ func (catalog Catalog) IDs() []ID {
 	return ids
 }
 
-// TechnicalIDs returns technical rule IDs in configuration order.
-//
-// The method returns a separate slice for technical review schemas.
-//
-// For example:
-//
-//	ids := catalog.TechnicalIDs()
-//	fmt.Println(len(ids))
-func (catalog Catalog) TechnicalIDs() []ID {
-	return catalog.categoryIDs(categoryTechnical)
-}
-
-// ProseIDs returns prose rule IDs in configuration order.
-//
-// The method returns a separate slice for prose audit response schemas.
-//
-// For example:
-//
-//	ids := catalog.ProseIDs()
-//	fmt.Println(len(ids))
-func (catalog Catalog) ProseIDs() []ID {
-	return catalog.categoryIDs(categoryProse)
-}
-
 // ValidateImportance checks rule importance overrides.
 //
-// The method rejects unknown rule IDs and overrides that conflict with
-// category constraints.
+// The method rejects unknown rule IDs and scores outside the allowed range.
 //
 // For example:
 //
@@ -723,8 +656,7 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 	slices.Sort(ids)
 
 	for _, id := range ids {
-		entry, err := catalog.findRule(id)
-		if err != nil {
+		if _, err := catalog.findRule(id); err != nil {
 			return err
 		}
 
@@ -737,11 +669,6 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 				MaximumImportance,
 			)
 		}
-
-		fixed := catalog.configuration.CategorySettings[entry.Category].FixedImportance
-		if fixed != 0 && importance != fixed {
-			return fmt.Errorf("review rule %q category requires importance %d", id, fixed)
-		}
 	}
 
 	return nil
@@ -749,8 +676,7 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 
 // FindingImportance resolves the score for one finding.
 //
-// Category constraints take precedence over rule overrides and the reported
-// model score.
+// Rule overrides take precedence over the reported model score.
 //
 // For example:
 //
@@ -760,13 +686,8 @@ func (catalog Catalog) ValidateImportance(overrides Importance) error {
 //	}
 //	fmt.Println(score)
 func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importance) (int, error) {
-	entry, err := catalog.findRule(id)
-	if err != nil {
+	if _, err := catalog.findRule(id); err != nil {
 		return 0, err
-	}
-
-	if fixed := catalog.configuration.CategorySettings[entry.Category].FixedImportance; fixed != 0 {
-		return fixed, nil
 	}
 
 	if fixed, configured := overrides[id]; configured {
@@ -787,7 +708,7 @@ func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importan
 
 // Prompt renders review instructions and rule scores.
 //
-// The renderer includes the configured catalog preamble and importance
+// The renderer includes the unified catalog preamble, all rules, and importance
 // annotations.
 //
 // For example:
@@ -798,49 +719,22 @@ func (catalog Catalog) FindingImportance(id ID, reported int, overrides Importan
 //	}
 //	fmt.Println(prompt)
 func (catalog Catalog) Prompt(overrides Importance) (string, error) {
-	return catalog.categoryPrompt(overrides, "", catalog.configuration.Preamble)
-}
+	rules, err := catalog.renderRules(overrides)
+	if err != nil {
+		return "", err
+	}
 
-// TechnicalPrompt renders review instructions for technical rules only.
-//
-// The renderer combines the technical preamble with technical rules and
-// importance annotations.
-//
-// For example:
-//
-//	prompt, err := catalog.TechnicalPrompt(overrides)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(prompt)
-func (catalog Catalog) TechnicalPrompt(importance Importance) (string, error) {
-	return catalog.categoryPrompt(
-		importance,
-		categoryTechnical,
-		catalog.configuration.TechnicalPreamble,
-	)
-}
+	var data PromptData
 
-// ProsePrompt renders review instructions for prose rules only.
-//
-// The renderer combines the prose preamble with prose rules and importance
-// annotations.
-//
-// For example:
-//
-//	prompt, err := catalog.ProsePrompt(overrides)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(prompt)
-func (catalog Catalog) ProsePrompt(importance Importance) (string, error) {
-	return catalog.categoryPrompt(importance, categoryProse, catalog.configuration.ProsePreamble)
+	data.Input = catalog.configuration.Preamble.text()
+	data.Rules = rules
+
+	return render(catalog.templates, "catalog.review", data, catalog.limits)
 }
 
 // OutputPolicy renders rules for generated text.
 //
-// The renderer selects categories configured for output and includes the
-// output preamble.
+// The renderer includes the output preamble and configured rules.
 //
 // For example:
 //
@@ -850,7 +744,7 @@ func (catalog Catalog) ProsePrompt(importance Importance) (string, error) {
 //	}
 //	fmt.Println(text)
 func (catalog Catalog) OutputPolicy() (string, error) {
-	rules, err := catalog.renderRules(nil, true, "")
+	rules, err := catalog.renderRules(nil)
 	if err != nil {
 		return "", err
 	}
@@ -863,56 +757,11 @@ func (catalog Catalog) OutputPolicy() (string, error) {
 	return render(catalog.templates, "catalog.output", data, catalog.limits)
 }
 
-func (catalog Catalog) categoryIDs(category string) []ID {
-	ids := make([]ID, 0, len(catalog.configuration.Rules))
-	for _, entry := range catalog.configuration.Rules {
-		if entry.Category == category {
-			ids = append(ids, entry.ID)
-		}
-	}
-
-	return ids
-}
-
-func (catalog Catalog) categoryPrompt(
-	overrides Importance,
-	category string,
-	preamble TextParts,
-) (string, error) {
-	rules, err := catalog.renderRules(overrides, false, category)
-	if err != nil {
-		return "", err
-	}
-
-	var data PromptData
-
-	data.Input = preamble.text()
-	data.Rules = rules
-
-	return render(catalog.templates, "catalog.review", data, catalog.limits)
-}
-
-func (catalog Catalog) renderRules(
-	overrides Importance,
-	outputOnly bool,
-	category string,
-) (string, error) {
+func (catalog Catalog) renderRules(overrides Importance) (string, error) {
 	var output strings.Builder
 
 	for _, entry := range catalog.configuration.Rules {
-		if category != "" && entry.Category != category {
-			continue
-		}
-
-		settings := catalog.configuration.CategorySettings[entry.Category]
-		if outputOnly && !settings.OutputPolicy {
-			continue
-		}
-
-		importance := settings.FixedImportance
-		if importance == 0 {
-			importance = overrides[entry.ID]
-		}
+		importance := overrides[entry.ID]
 
 		var data PromptData
 

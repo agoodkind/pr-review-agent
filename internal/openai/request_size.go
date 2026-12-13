@@ -18,7 +18,6 @@ import (
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/modelrequest"
 	"goodkind.io/pr-review-agent/internal/review"
-	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
 // ReviewRequestPayload exposes serialized model content without authentication headers.
@@ -46,48 +45,6 @@ func maximumPayloadBytes(payloads []ReviewRequestPayload, err error) (int, error
 	}
 
 	return maximum, nil
-}
-
-// ReconcileRequestBytes measures complete reconciliation requests for enabled providers.
-func (client *Client) ReconcileRequestBytes(prompt string) (int, error) {
-	payloads, err := client.ReconcileRequestPayloads(prompt)
-	return maximumPayloadBytes(payloads, err)
-}
-
-// ReconcileRequestPayloads serializes the configured reconciliation policy and schema.
-func (client *Client) ReconcileRequestPayloads(prompt string) ([]ReviewRequestPayload, error) {
-	return client.stageRequestPayloads(
-		prompt,
-		review.ReconciliationPolicy,
-		reconcileSchemaName,
-		reconcileSchemaJSON,
-	)
-}
-
-func (client *Client) stageRequestPayloads(
-	prompt string,
-	renderPolicy func(reviewrules.Policy) (string, error),
-	schemaName string,
-	schema json.RawMessage,
-) ([]ReviewRequestPayload, error) {
-	policy, err := renderPolicy(client.reviewPolicy)
-	if err != nil {
-		slog.Warn("Request policy rendering failed", "schema", schemaName, "err", err)
-		return nil, fmt.Errorf("render %s request policy: %w", schemaName, err)
-	}
-
-	instructions, err := structuredOutputPrompt(
-		context.Background(),
-		client.reviewPolicy,
-		policy,
-		schemaName,
-		schema,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return client.requestPayloads(prompt, instructions, schemaName, schema)
 }
 
 // ReviewRequestPayloads uses the configured instructions and native request builders.

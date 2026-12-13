@@ -6,13 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
-	"strings"
 
 	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/domain"
-	"goodkind.io/pr-review-agent/internal/marker"
 )
 
 const (
@@ -42,7 +39,7 @@ func (service *Service) failCheck(
 		checkRunID,
 		progress,
 		stage,
-		service.presentedConclusion(failureClassesOf(cause), "failure"),
+		service.presentedConclusion(failureClassesOf(cause)),
 		cause,
 	)
 }
@@ -126,19 +123,6 @@ func (service *Service) reportFailedCheck(
 		}
 	}
 
-	progress.Result = result.Error()
-	if summaryErr := service.writeFailureSummary(
-		ctx,
-		job,
-		progress,
-		title,
-		detail,
-	); summaryErr != nil {
-		result = errors.Join(result, summaryErr)
-		progress.Result = result.Error()
-		result = errors.Join(result, service.writeFailureSummary(ctx, job, progress, title, detail))
-	}
-
 	logger.ErrorContext(ctx, "review job failed", slog.String("err", result.Error()))
 
 	return &reportedFailureError{cause: result}
@@ -179,68 +163,6 @@ func failureTitle(stage string, cause error) string {
 	return stage
 }
 
-// chunkFailureReason names why chunks went unread, in wording this service
-// wrote, or an empty string when nothing classifies.
-//
-// It classifies rather than quotes for the same reason failureTitle does.
-// Exhausted usage is the largest single cause in production, and a reader who
-// sees only a chunk count cannot tell it apart from a provider outage.
-func chunkFailureReason(failures []chunkFailure) string {
-	classes := chunkFailureClasses(failures)
-	if slices.Contains(classes, config.FailureDailyBudget) &&
-		slices.Contains(classes, config.FailureRateLimited) {
-		return checkFailureMixedRateLimit
-	}
-
-	if slices.Contains(classes, config.FailureDailyBudget) &&
-		slices.Contains(classes, config.FailureUsageExceeded) {
-		return checkFailureMixedUsage
-	}
-
-	switch chunkFailureClass(failures) {
-	case config.FailureDailyBudget:
-		return checkFailureDailyBudget
-	case config.FailureUsageExceeded:
-		return checkFailureUsage
-	case config.FailureRateLimited:
-		return checkFailureRateLimited
-	case config.FailureDeadline:
-		return checkFailureDeadline
-	case config.FailureUnavailable:
-		return checkFailureUnavailable
-	case config.FailurePanic, config.FailureOther:
-		return ""
-	}
-
-	return ""
-}
-
-func chunkFailureClass(failures []chunkFailure) config.FailureClass {
-	classes := chunkFailureClasses(failures)
-	for _, class := range classes {
-		switch class {
-		case config.FailureDailyBudget,
-			config.FailureUsageExceeded,
-			config.FailureRateLimited,
-			config.FailureDeadline,
-			config.FailureUnavailable:
-			return class
-		case config.FailurePanic, config.FailureOther:
-		}
-	}
-
-	return config.FailureOther
-}
-
-func chunkFailureClasses(failures []chunkFailure) []config.FailureClass {
-	classes := make([]config.FailureClass, 0, len(failures))
-	for _, failure := range failures {
-		classes = append(classes, failureClassesOf(failure.err)...)
-	}
-
-	return uniqueFailureClasses(classes)
-}
-
 // failureClassOf checks the daily budget first because its error also reports exhausted usage.
 func failureClassOf(cause error) config.FailureClass {
 	switch {
@@ -262,7 +184,8 @@ func failureClassOf(cause error) config.FailureClass {
 }
 
 // presentedConclusion prevents an allowed failure from hiding a blocking failure in the same run.
-func (service *Service) presentedConclusion(classes []config.FailureClass, blocking string) string {
+func (service *Service) presentedConclusion(classes []config.FailureClass) string {
+	const blocking = "failure"
 	if len(classes) == 0 {
 		return blocking
 	}
@@ -372,114 +295,4 @@ func usageExceeded(cause error) bool {
 	}
 
 	return target.UsageExceeded()
-}
-
-// writeFailureSummary states why the review stopped, in the service's one top
-// level comment.
-//
-// It carries the checkpoint forward exactly as the comment already holds it,
-// both the last reviewed commit and the pending chunk list. Whatever chunks
-// this run finished are already recorded there, and whatever it did not remain
-// owed, so the next run neither repeats work already done nor skips work never
-// done. A failure here is logged and never masks the cause the caller reports.
-func (service *Service) writeFailureSummary(
-	ctx context.Context,
-	job domain.ReviewJob,
-	progress Summary,
-	title string,
-	detail string,
-) error {
-	service.enrichProviderPeriodUsage(ctx, &progress)
-
-	ctx, cancel := detachFromReviewDeadline(ctx, service.checkCompletionTimeout)
-	defer cancel()
-
-	logger := gklog.L(ctx)
-	progress.MetadataFindingsDisplay = service.reviewPolicy.MetadataFindingsDisplay()
-	var rendered renderState
-	title = rendered.capture(renderOutputText(title))
-	if recorder, ok := ctx.Value(outcomeKey{}).(*outcomeRecorder); ok {
-		progress.Outcome = recorder.outcome
-	}
-
-	prose := rendered.capture(RenderFailureBody(progress, title, detail))
-	if rendered.err != nil {
-		return rendered.err
-	}
-
-	err := service.upsertSummaryCommentFromChecked(
-		ctx,
-		job,
-		func(existing marker.State, existingBody string) (summaryCommentContent, error) {
-			failureProse := prose
-			completedHead, markedComplete := marker.FindReview(existingBody)
-
-			completedPublication := completedHeadState(existing, job.Head) && markedComplete &&
-				completedHead == job.Head &&
-				MetadataMatches(existingBody, job.Head, progress.MetadataRevision)
-			if preserveCheckpointSummary(existing, existingBody) &&
-				(completedPublication || progress.FilesReviewed == 0 && progress.Chunks == 0 && len(
-					progress.Models,
-				) == 0 &&
-					len(
-						progress.Observed,
-					) == 0 && len(progress.Published) == 0 && len(progress.Metadata) == 0 &&
-					len(progress.Fallback) == 0 && len(progress.FileAssessments) == 0) {
-				if existing.Status == marker.StateReviewing ||
-					existing.Status == marker.StateFailed {
-					existingBody = rendered.capture(stripLegacyFailureProse(existingBody))
-				}
-
-				failureProse = rendered.capture(
-					renderMaintenanceFailure(
-						rendered.capture(refreshFailureDetails(existingBody, progress, detail)),
-						progress.Outcome,
-					),
-				)
-				if !strings.Contains(existingBody, reviewDetailsStart) {
-					failureProse = rendered.capture(
-						renderOutputParts(
-							failureProse,
-							rendered.capture(failureDetails(progress, detail)),
-						),
-					)
-				}
-			}
-
-			if rendered.err != nil {
-				return summaryCommentContent{}, rendered.err
-			}
-
-			return summaryCommentContent{
-				Prose: failureProse,
-				State: marker.State{
-					PolicyRevision: existing.PolicyRevision,
-					LastReviewed:   existing.LastReviewed,
-					RunID:          job.DeliveryID,
-					Status:         marker.StateFailed,
-					Pending:        existing.Pending,
-					// The chunks already read carry forward for the same reason the
-					// pending ones do. Dropping them here would send the next run
-					// over work this pull request has already paid for.
-					Completed: existing.Completed,
-					// So does the forcing delivery. A failed run is not that delivery
-					// finishing, and losing the record would make its own resume clear
-					// the very checkpoint this notice is preserving.
-					ForcedBy: existing.ForcedBy,
-					// So does the recorded shortfall, which a failure cannot clear:
-					// dropping it would let the next run advance the baseline over a
-					// hunk that is still unread.
-					Unread: existing.Unread,
-				},
-			}, nil
-		},
-	)
-	if err != nil {
-		logger.ErrorContext(ctx, "write failure summary", slog.String("err", err.Error()))
-		return err
-	}
-
-	logger.InfoContext(ctx, "failure summary written", slog.Bool("visible", true))
-
-	return nil
 }

@@ -55,7 +55,6 @@ type Summary struct {
 	fallbackCheckpoint      *findingCheckpoint
 	MetadataRevision        string
 	MetadataFindingsDisplay reviewrules.FindingDisplay
-	Omissions               []unreadHunk
 	PriorReviews            []reviewTrace
 	Threads                 []threadTrace
 	// Reached names the last stage the review completed. A failed review fills
@@ -144,18 +143,6 @@ func RenderBody(summary Summary) (string, error) {
 			parts,
 			rendering.capture(
 				renderFileAssessments(summary.FileAssessments, summary.FileAssessmentMaximumBytes),
-			),
-		)
-	}
-
-	if len(summary.Omissions) > 0 && !summary.OmissionsAccepted {
-		parts = append(
-			parts,
-			rendering.capture(
-				renderOutputTemplate(
-					"output.omissions",
-					reflect.ValueOf(rendering.capture(renderOmissions(summary.Omissions))),
-				),
 			),
 		)
 	}
@@ -252,24 +239,6 @@ func renderReportSummary(report Report) (string, error) {
 		rendering.capture(renderOutputTemplate("output.report_fallback", reflect.ValueOf(nil))),
 	)
 }
-
-func renderOmissions(hunks []unreadHunk) (string, error) {
-	var rendering renderState
-	if len(hunks) == 0 {
-		return rendering.finish(
-			rendering.capture(renderOutputTemplate("output.omissions_empty", reflect.ValueOf(nil))),
-		)
-	}
-
-	return rendering.finish(rendering.capture(renderUnreadHunks(hunks)))
-}
-
-const (
-	verdictSectionStart = "<!-- pr-review-agent:verdict-section:start -->"
-	verdictSectionEnd   = "<!-- pr-review-agent:verdict-section:end -->"
-	reportSectionStart  = "<!-- pr-review-agent:report-section:start -->"
-	reportSectionEnd    = "<!-- pr-review-agent:report-section:end -->"
-)
 
 func renderVerdictSection(summary Summary, blockWithdrawn bool) (string, error) {
 	var rendering renderState
@@ -375,17 +344,6 @@ func RenderVerdictBody(summary Summary) string {
 		parts = append(parts, approvalWithheldMarker)
 	}
 
-	if omissions := encodeOmissionMarker(summary.Omissions); omissions != "" {
-		parts = append(parts, omissions)
-		parts = append(parts, encodeOmissionDecisionMarker(summary.OmissionsAccepted))
-	}
-
-	if reason := encodeDecisionReasonMarker(
-		scopeDecisionReason(summary.DecisionReason, summary.Omissions, summary.FileAssessments),
-	); reason != "" {
-		parts = append(parts, reason)
-	}
-
 	if checkpoints := renderFindingCheckpoints(summary); checkpoints != "" {
 		parts = append(parts, checkpoints)
 	}
@@ -414,164 +372,6 @@ func withdrawnBlockNote() (string, error) {
 
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.withdrawn_block", reflect.ValueOf(nil))),
-	)
-}
-
-// renderVerdictRefreshProse is the summary comment prose for a verdict
-// refreshed from thread state alone. It reports no run statistics because no
-// model ran; the verdict and what it still waits on are the whole story.
-//
-// blockWithdrawn says a person dismissed the verdict at this head, which the
-// prose has to carry because the refresh then submits no blocking review and
-// the comment is the only place a reader learns why.
-func renderVerdictRefreshProse(
-	summary Summary,
-	blockWithdrawn bool,
-	details string,
-	reportPrefix string,
-) (string, error) {
-	var rendering renderState
-	parts := []string{
-		rendering.capture(
-			renderVerdictBeforeReport(
-				reportPrefix,
-				rendering.capture(renderVerdictSection(summary, blockWithdrawn)),
-			),
-		),
-	}
-	if len(summary.Omissions) > 0 && !summary.OmissionsAccepted {
-		parts = append(
-			parts,
-			rendering.capture(
-				renderOutputTemplate(
-					"output.omissions",
-					reflect.ValueOf(rendering.capture(renderOmissions(summary.Omissions))),
-				),
-			),
-		)
-	}
-
-	parts = append(
-		parts,
-		details,
-		rendering.capture(
-			renderOutputTemplate(
-				"output.summary_checkpoint",
-				reflect.ValueOf(RenderVerdictBody(summary)),
-			),
-		),
-	)
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.paragraphs", reflect.ValueOf(parts))),
-	)
-}
-
-func refreshVerdictProse(
-	existingBody string,
-	summary Summary,
-	blockWithdrawn bool,
-) (string, error) {
-	var rendering renderState
-	if len(summary.FileAssessments) == 0 {
-		summary.FileAssessments = decodeFileAssessments(existingBody)
-	}
-
-	prose := ClearUpdateFailure(stripDurableStateMarker(existingBody))
-
-	fallbackRecord, recordedFallback := readFallbackRecord(prose, summary.Head)
-	if summary.ApprovalWithheld && len(summary.Fallback) == 0 && recordedFallback {
-		summary.Fallback = fallbackRecord.Findings
-	}
-
-	start := strings.Index(prose, verdictSectionStart)
-	if start < 0 {
-		return rendering.finish(
-			rendering.capture(
-				renderVerdictRefreshProse(
-					summary,
-					blockWithdrawn,
-					rendering.capture(preservedReviewDetails(prose, summary)),
-					rendering.capture(preservedReportPrefix(prose)),
-				),
-			),
-		)
-	}
-
-	endOffset := strings.Index(prose[start:], verdictSectionEnd)
-	if endOffset < 0 {
-		return rendering.finish(
-			rendering.capture(
-				renderVerdictRefreshProse(
-					summary,
-					blockWithdrawn,
-					rendering.capture(preservedReviewDetails(prose, summary)),
-					rendering.capture(preservedReportPrefix(prose)),
-				),
-			),
-		)
-	}
-
-	end := start + endOffset + len(verdictSectionEnd)
-
-	verdict := rendering.capture(renderVerdictSection(summary, blockWithdrawn))
-	if summary.ApprovalWithheld && len(summary.Fallback) == 0 && !recordedFallback {
-		if fallbackStart := strings.Index(
-			prose[start:end],
-			fallbackSectionStart,
-		); fallbackStart >= 0 {
-			fallback := prose[start+fallbackStart : end]
-			if fallbackEnd := strings.Index(fallback, fallbackSectionEnd); fallbackEnd >= 0 {
-				retained := fallback[:fallbackEnd+len(fallbackSectionEnd)]
-				verdict = strings.Replace(
-					verdict,
-					verdictSectionEnd,
-					rendering.capture(renderOutputParts(retained, verdictSectionEnd)),
-					1,
-				)
-			}
-		}
-	}
-
-	updated := rendering.capture(
-		renderVerdictBeforeReport(strings.TrimSpace(prose[:start]), verdict),
-	) + prose[end:]
-
-	updated = rendering.capture(refreshThreadDetails(updated, summary))
-	if markerStart := strings.LastIndex(updated, marker.Summary()); markerStart >= 0 {
-		updated = rendering.capture(
-			renderOutputParts(
-				strings.TrimSpace(updated[:markerStart]),
-				rendering.capture(
-					renderOutputTemplate(
-						"output.summary_checkpoint",
-						reflect.ValueOf(RenderVerdictBody(summary)),
-					),
-				),
-			),
-		)
-	}
-
-	return rendering.finish(updated)
-}
-
-func renderVerdictBeforeReport(reportPrefix, verdict string) (string, error) {
-	var rendering renderState
-	heading, report, _ := strings.Cut(reportPrefix, "\n\n")
-	parts := []string{heading, verdict}
-
-	if report != "" {
-		if !strings.HasPrefix(report, reportSectionStart) {
-			report = rendering.capture(
-				renderOutputTemplate("output.report_wrapper", reflect.ValueOf(report)),
-			)
-		}
-
-		parts = append(parts, report)
-	}
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.paragraphs", reflect.ValueOf(parts))),
 	)
 }
 
@@ -617,14 +417,6 @@ func refreshThreadDetails(body string, summary Summary) (string, error) {
 	}
 
 	return rendering.finish(strings.Join(lines, "\n"))
-}
-
-func formatYesNo(value bool) (string, error) {
-	var rendering renderState
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.boolean", reflect.ValueOf(value))),
-	)
 }
 
 func shortHead(head domain.HeadSHA) string {
@@ -787,16 +579,6 @@ func RenderIncompleteBody(
 
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.review_body", reflect.ValueOf(parts))),
-	)
-}
-
-// chunkCount names a number of chunks without the plural mismatch a bare
-// count leaves in a sentence a person reads.
-func chunkCount(count int) (string, error) {
-	var rendering renderState
-
-	return rendering.finish(
-		rendering.capture(renderOutputTemplate("output.chunk_count", reflect.ValueOf(count))),
 	)
 }
 

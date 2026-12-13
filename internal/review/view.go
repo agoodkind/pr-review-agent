@@ -35,9 +35,6 @@ func renderOutputText(text string) (string, error) {
 		checkFailureUsage, checkFailureDailyBudget, checkFailureUnavailable,
 		checkFailureDeadline, checkTitleAlreadyReviewed, checkFailureMixedUsage,
 		checkFailureRateLimited, checkFailureMixedRateLimit, checkFailurePanic,
-		oversizedHunkReason, binaryFileReason, patchAbsentReason,
-		patchUnreadableReason, contentMissingReason, truncatedAnswerReason,
-		unreviewedHeadReason, unsupportedInlineVerdictMessage, withheldApprovalMessage,
 		checkFailureAssessmentValidation, "output.already_reviewed":
 		return renderOutputTemplate(text, reflect.ValueOf(nil))
 	}

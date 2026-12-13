@@ -15,7 +15,15 @@ import (
 	"time"
 )
 
-var errCandidateReadiness = errors.New("candidate did not become healthy before promotion")
+var (
+	errCandidateReadiness = errors.New("candidate did not become healthy before promotion")
+	errHealthTransport    = errors.New("health request failed")
+)
+
+const (
+	prepareGatewayProbeAttempts    = 4
+	prepareGatewayProbeBaseBackoff = 2 * time.Second
+)
 
 type readinessHTTPError struct {
 	StatusCode int
@@ -76,6 +84,7 @@ type deployment struct {
 	slot            DeploymentSlot
 	directory       string
 	healthClient    *http.Client
+	sleep           func(context.Context, time.Duration) error
 	activeRevision  string
 	candidateExists bool
 	handoff         deploymentHandoff
@@ -208,6 +217,7 @@ func prepareDeployment(options DeploymentOptions) (*deployment, error) {
 			Timeout:       20 * time.Second,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		sleep: sleepContext,
 	}, nil
 }
 
@@ -335,7 +345,7 @@ func (operation *deployment) execute(ctx context.Context) error {
 		return err
 	}
 
-	if _, err := operation.probe(
+	if _, err := operation.probeWithRetry(
 		ctx,
 		operation.configuration.GatewayOrigin,
 		operation.activeRevision,
@@ -511,7 +521,7 @@ func (operation *deployment) probe(ctx context.Context, origin, revision string)
 	response, err := operation.healthClient.Do(request)
 	if err != nil {
 		slog.WarnContext(ctx, "Deployment health transport failed", "origin", origin)
-		return "", fmt.Errorf("health request failed: %w", err)
+		return "", fmt.Errorf("%w: %w", errHealthTransport, err)
 	}
 
 	defer func() { _ = response.Body.Close() }()
@@ -532,6 +542,88 @@ func (operation *deployment) probe(ctx context.Context, origin, revision string)
 	}
 
 	return actual, nil
+}
+
+func (operation *deployment) probeWithRetry(
+	ctx context.Context,
+	origin string,
+	revision string,
+) (string, error) {
+	sleep := operation.sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+
+	var lastErr error
+
+	for attempt := 1; attempt <= prepareGatewayProbeAttempts; attempt++ {
+		actual, err := operation.probe(ctx, origin, revision)
+		if err == nil {
+			return actual, nil
+		}
+
+		lastErr = err
+		if attempt == prepareGatewayProbeAttempts || !isRetryableProbeError(ctx, err) {
+			return actual, err
+		}
+
+		delay := prepareGatewayProbeBaseBackoff << (attempt - 1)
+		slog.WarnContext(
+			ctx,
+			"Gateway readiness probe failed; retrying",
+			"origin",
+			origin,
+			"attempt",
+			attempt,
+			"max_attempts",
+			prepareGatewayProbeAttempts,
+			"backoff",
+			delay,
+			"err",
+			err,
+		)
+
+		if sleepErr := sleep(ctx, delay); sleepErr != nil {
+			return "", errors.Join(lastErr, sleepErr)
+		}
+	}
+
+	return "", lastErr
+}
+
+func isRetryableProbeError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+
+	if httpErr, ok := errors.AsType[*readinessHTTPError](err); ok {
+		switch httpErr.StatusCode {
+		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		default:
+			return false
+		}
+	}
+
+	return errors.Is(err, errHealthTransport)
+}
+
+func sleepContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		slog.WarnContext(
+			ctx,
+			"deployment probe sleep canceled",
+			slog.String("err", ctx.Err().Error()),
+		)
+
+		return fmt.Errorf("sleep context canceled: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (operation *deployment) waitCandidate(ctx context.Context) error {

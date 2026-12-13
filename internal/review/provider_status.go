@@ -1,11 +1,6 @@
 package review
 
 import (
-	"reflect"
-	"slices"
-	"strconv"
-	"time"
-
 	"goodkind.io/pr-review-agent/internal/quota"
 )
 
@@ -38,24 +33,6 @@ type ProviderStatus struct {
 	QuotaKnown    bool
 	TokenWindow   quota.Window
 	QuotaSnapshot quota.Snapshot
-}
-
-func addAttemptedModels(summary *Summary, statuses []ProviderStatus) {
-	for _, status := range statuses {
-		if !slices.Contains(summary.Models, status.Model) {
-			summary.Models = append(summary.Models, status.Model)
-		}
-	}
-}
-
-func providerStatuses(failures []chunkFailure) []ProviderStatus {
-	statuses := make([]ProviderStatus, 0)
-
-	for _, failure := range failures {
-		collectProviderStatuses(failure.err, &statuses)
-	}
-
-	return statuses
 }
 
 func collectProviderStatuses(err error, statuses *[]ProviderStatus) {
@@ -106,79 +83,4 @@ func sameQuotaInterval(previous, current ProviderStatus) bool {
 	}
 
 	return previous.QuotaSnapshot.Bounds == current.QuotaSnapshot.Bounds
-}
-
-func renderProviderStatuses(statuses []ProviderStatus) (string, error) {
-	var state renderState
-
-	if len(statuses) == 0 {
-		return state.finish("")
-	}
-
-	rows := make([]providerStatusOutput, 0, len(statuses))
-	for _, status := range statuses {
-		label := state.capture(
-			renderOutputTemplate("output.provider-window", reflect.ValueOf(status.TokenWindow)),
-		)
-		rows = append(
-			rows,
-			providerStatusOutput{
-				Status:    status,
-				Provider:  state.capture(usageModelCell(status.ProviderID)),
-				Model:     state.capture(usageModelCell(status.Model)),
-				Used:      tokenCountGroups(status.Used),
-				Limit:     tokenCountGroups(status.Limit),
-				Remaining: tokenCountGroups(status.Remaining),
-				Cause:     state.capture(providerCauseLabel(status.Cause)),
-				Window:    state.capture(usageModelCell(label)),
-				HistoryStart: time.UnixMilli(status.QuotaSnapshot.HistoryStartMS).UTC().Format(
-					time.RFC3339,
-				),
-				AvailableAt: time.UnixMilli(status.QuotaSnapshot.AvailableAtMS).UTC().Format(
-					time.RFC3339,
-				),
-			},
-		)
-	}
-
-	return state.finish(
-		state.capture(renderOutputTemplate("output.provider-statuses", reflect.ValueOf(rows))),
-	)
-}
-
-type providerStatusOutput struct {
-	Status       ProviderStatus
-	Provider     string
-	Model        string
-	Used         []string
-	Limit        []string
-	Remaining    []string
-	Cause        string
-	Window       string
-	HistoryStart string
-	AvailableAt  string
-}
-
-func providerCauseLabel(cause ProviderFailureCause) (string, error) {
-	var state renderState
-
-	return state.finish(
-		state.capture(renderOutputTemplate("output.provider-cause", reflect.ValueOf(cause))),
-	)
-}
-
-func tokenCountGroups(count int64) []string {
-	digits := strconv.FormatInt(count, 10)
-	var groups []string
-
-	for len(digits) > 3 {
-		index := len(digits) - 3
-		groups = append(groups, digits[index:])
-		digits = digits[:index]
-	}
-
-	groups = append(groups, digits)
-	slices.Reverse(groups)
-
-	return groups
 }

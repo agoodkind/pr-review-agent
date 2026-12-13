@@ -228,9 +228,9 @@ func reviewCommentPayloadBody(action string, inReplyToID int64) []byte {
 	return body
 }
 
-func TestParseEventAcceptsInlineFindingReplies(t *testing.T) {
+func TestParseEventIgnoresInlineFindingReplies(t *testing.T) {
 	for _, action := range []string{"created", "edited"} {
-		event, supported, err := ParseEvent(
+		_, supported, err := ParseEvent(
 			"pull_request_review_comment",
 			"delivery-reply",
 			reviewCommentPayloadBody(action, 99),
@@ -239,9 +239,8 @@ func TestParseEventAcceptsInlineFindingReplies(t *testing.T) {
 			t.Fatalf("action %s: %v", action, err)
 		}
 
-		if !supported || event.ThreadRootCommentID != 99 || !event.RefreshVerdict ||
-			event.Job().ThreadRootCommentID != 99 || !event.Job().RefreshVerdict {
-			t.Fatalf("action %s: event = %+v, want a thread reply job", action, event)
+		if supported {
+			t.Fatalf("action %s: want ignored", action)
 		}
 	}
 
@@ -259,67 +258,39 @@ func TestParseEventAcceptsInlineFindingReplies(t *testing.T) {
 	}
 }
 
-func TestParseEventAcceptsResolvedAndUnresolvedThreadActions(t *testing.T) {
-	for _, action := range []string{"resolved", "unresolved"} {
-		event, supported, err := ParseEvent(
+func TestParseEventIgnoresReviewThreadAndEditedPullRequest(t *testing.T) {
+	for _, action := range []string{"resolved", "unresolved", "labeled"} {
+		_, supported, err := ParseEvent(
 			"pull_request_review_thread",
 			"delivery-thread",
 			reviewThreadPayloadBody(action, false),
 		)
 		if err != nil {
-			t.Fatalf("action %s: %v", action, err)
+			t.Fatalf("thread action %s: %v", action, err)
 		}
 
-		if !supported {
-			t.Fatalf("action %s: not supported", action)
-		}
-
-		if event.Head != "a3c4f1cac7f595bc824704b9d2a1f1191630dc32" {
-			t.Fatalf("head = %q, want the payload head sha", event.Head)
-		}
-
-		job := event.Job()
-		if job.Number != 7 || job.InstallationID != 42 || job.Repository.Owner != "owner" ||
-			!job.RefreshVerdict {
-			t.Fatalf("job = %+v, want the same job shape as a pull request event", job)
+		if supported {
+			t.Fatalf("thread action %s: want ignored", action)
 		}
 	}
-}
 
-func TestParseEventIgnoresUnsupportedThreadActionsAndDrafts(t *testing.T) {
-	_, supported, err := ParseEvent(
-		"pull_request_review_thread",
-		"delivery-thread",
-		reviewThreadPayloadBody("labeled", false),
+	editedBody := []byte(
+		`{
+		"action":"edited",
+		"changes":{"title":{"from":"old"}},
+		"installation":{"id":42},
+		"repository":{"name":"repo","owner":{"login":"owner"}},
+		"pull_request":{"number":7,"draft":false,"head":{"sha":"a3c4f1cac7f595bc824704b9d2a1f1191630dc32"}}
+	}`,
 	)
+
+	_, supported, err := ParseEvent("pull_request", "delivery-edited", editedBody)
 	if err != nil {
-		t.Fatalf("unsupported action: %v", err)
+		t.Fatalf("pull_request edited: %v", err)
 	}
 
 	if supported {
-		t.Fatal("unsupported action: want ignored")
-	}
-
-	_, supported, err = ParseEvent(
-		"pull_request_review_thread",
-		"delivery-thread",
-		reviewThreadPayloadBody("resolved", true),
-	)
-	if err != nil {
-		t.Fatalf("draft: %v", err)
-	}
-
-	if supported {
-		t.Fatal("draft: want ignored")
-	}
-}
-
-func TestParseReviewThreadRejectsMissingRequiredFields(t *testing.T) {
-	body := []byte(`{"action":"resolved"}`)
-
-	_, _, err := ParseReviewThread("pull_request_review_thread", "delivery-1", body)
-	if err == nil {
-		t.Fatal("missing fields: want error")
+		t.Fatal("pull_request edited: want ignored")
 	}
 }
 

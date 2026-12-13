@@ -536,7 +536,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		return err
 	}
 
-	policyHeader, err := review.ProseAuditPolicy(
+	policyHeader, err := review.PolicyHeader(
 		cfg.ReviewPolicy,
 		cfg.MinimumImportance,
 		cfg.RuleImportance,
@@ -897,15 +897,15 @@ func prepareEvaluationChunks(
 		return nil, fmt.Errorf("chunk evaluation input: %w", err)
 	}
 
-	chunks, err = review.BoundProseAuditChunks(
+	chunks, err = review.BoundModelReviewChunksWithContext(
+		client,
 		chunks,
 		input.Files,
-		"",
 		cfg.MinimumImportance,
+		"",
 		"",
 		cfg.ReviewPolicy,
 		cfg.PromptBytes(),
-		client,
 	)
 	if err != nil {
 		slog.Warn("Evaluation chunk bounding failed", "err", err)
@@ -930,56 +930,42 @@ func executeEvaluationChunks(
 	chunks []diff.Chunk,
 ) (caseResult, error) {
 	fileIndex := review.BuildFileIndex(input.Files)
-	metadataIndex := review.BuildMetadataIndex(input.Metadata)
+
+	metadataIndex := make(map[domain.FindingTarget]diff.MetadataSource, len(input.Metadata))
+	for _, source := range input.Metadata {
+		metadataIndex[source.Target()] = source
+	}
+
 	ctx, recorder := review.WithUsageRecorder(ctx)
 
-	var zeroUsage usageSummary
-
-	result := caseResult{
-		ID:                scenario.ID,
-		Provenance:        scenario.Provenance,
-		SourceSHA256:      hashes,
-		PromptSHA256:      nil,
-		PromptBytes:       nil,
-		Completed:         true,
-		RawFindings:       nil,
-		Findings:          nil,
-		Detected:          nil,
-		Missed:            nil,
-		NotEvaluated:      nil,
-		FalsePositives:    nil,
-		UnsafeCorrections: nil,
-		Usage:             zeroUsage,
-		HTTPStatuses:      nil,
-		HTTPErrors:        nil,
-		Errors:            nil,
-	}
+	result := newCaseResult(scenario, hashes)
 
 	for _, chunk := range chunks {
 		if !chunk.CoverageComplete {
 			return result, errIncompleteHunks
 		}
 
-		prompt, promptErr := review.BuildProseAuditPrompt(
+		prompt, promptErr := review.BuildModelReviewPrompt(
+			client,
 			chunk,
-			"",
 			cfg.MinimumImportance,
+			"",
 			"",
 			cfg.ReviewPolicy,
 			cfg.PromptBytes(),
 		)
 		if promptErr != nil {
 			logger := gklog.L(ctx)
-			logger.WarnContext(ctx, "Prose audit prompt build failed", "err", promptErr)
+			logger.WarnContext(ctx, "Review prompt build failed", "err", promptErr)
 
-			return result, fmt.Errorf("build prose audit prompt: %w", promptErr)
+			return result, fmt.Errorf("build review prompt: %w", promptErr)
 		}
 
 		result.PromptSHA256 = append(result.PromptSHA256, sha256Hex([]byte(prompt)))
 		result.PromptBytes = append(result.PromptBytes, len(prompt))
 
 		requestCtx, cancel := modelrequest.WithTimeout(ctx, client, cfg.ReviewChunkTimeout)
-		completion, requestErr := client.AuditProse(requestCtx, prompt)
+		completion, requestErr := client.Review(requestCtx, prompt)
 
 		cancel()
 
@@ -990,10 +976,17 @@ func executeEvaluationChunks(
 			continue
 		}
 
-		result.RawFindings = append(result.RawFindings, completion.Findings...)
+		if len(completion.InspectionRequests) > 0 {
+			result.Completed = false
+			result.Errors = append(result.Errors, "the model returned pending inspection requests")
+
+			continue
+		}
+
+		result.RawFindings = append(result.RawFindings, completion.Result.Findings...)
 		grounded := review.GroundedFindings(
 			ctx,
-			completion.Findings,
+			completion.Result.Findings,
 			fileIndex,
 			metadataIndex,
 			chunk.Text,
@@ -1012,6 +1005,30 @@ func executeEvaluationChunks(
 	}
 
 	return result, nil
+}
+
+func newCaseResult(scenario evaluationCase, hashes map[string]string) caseResult {
+	var zeroUsage usageSummary
+
+	return caseResult{
+		ID:                scenario.ID,
+		Provenance:        scenario.Provenance,
+		SourceSHA256:      hashes,
+		PromptSHA256:      nil,
+		PromptBytes:       nil,
+		Completed:         true,
+		RawFindings:       nil,
+		Findings:          nil,
+		Detected:          nil,
+		Missed:            nil,
+		NotEvaluated:      nil,
+		FalsePositives:    nil,
+		UnsafeCorrections: nil,
+		Usage:             zeroUsage,
+		HTTPStatuses:      nil,
+		HTTPErrors:        nil,
+		Errors:            nil,
+	}
 }
 
 func matchExpectations(result *caseResult, expected []caseExpectation) {

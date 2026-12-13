@@ -139,21 +139,37 @@ func marshalFindingDescriptions(policy reviewrules.Policy) (map[string]json.RawM
 }
 
 const (
-	reviewSchemaName    = "review_result"
-	reconcileSchemaName = "thread_resolutions"
+	reviewSchemaName = "review_result"
 )
 
 const inspectionRequestSchemaTemplate = `{"type":"array","maxItems":%d,"items":{"type":"object","additionalProperties":false,"properties":{"operation":{"type":"string","enum":["read_file","search_repository","read_url"]},"target":{"type":"string"},"query":{"type":"string"},"start_line":{"type":"integer","minimum":0},"end_line":{"type":"integer","minimum":0},"reason":{"type":"string"}},"required":["operation","target","query","start_line","end_line","reason"]}}`
 
 // The review schema asks for findings, whether supplied omission metadata is
 // sufficient to judge the rest of the change, and a plain explanation.
-var (
-	reviewSchemaTemplate = `{"type":"object","additionalProperties":false,"properties":{"inspection_requests":%s,"overview":{"type":"string"},"omissions_acceptable":{"type":"boolean"},"decision_reason":{"type":"string"},"file_assessments":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"path":{"type":"string"},"identity":{"type":"string"},"content_review_requirement":{"type":"string","enum":["required","unnecessary","uncertain"]},"content_kind":{"type":"string","enum":["source","generated","encrypted","binary","dependency","data","external","unknown"]},"action":{"type":"string","enum":["review","inspect_related","exclude","gap"]},"reason":%s,"evidence":{"type":"array","minItems":1,"maxItems":%d,"items":{"type":"string"}}},"required":["path","identity","content_review_requirement","content_kind","action","reason","evidence"]}},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"rule_id":{"type":"string","enum":%s},"surface":{"type":"string","enum":%s,"description":%s},"commit_sha":{"type":"string","description":%s},"correction_action":{"type":"string","enum":%s,"description":%s},"path":{"type":"string","description":%s},"start_line":{"type":"integer","minimum":1,"description":%s},"end_line":{"type":"integer","minimum":1,"description":%s},"title":{"type":"string"},"body":{"type":"string"},"evidence":{"type":"string"},"claim":{"type":"string"},"suggestion":{"type":"string"},"importance":{"type":"integer","minimum":1,"maximum":10}},"required":["rule_id","surface","commit_sha","correction_action","path","start_line","end_line","title","body","evidence","claim","suggestion","importance"]}}},"required":["inspection_requests","overview","omissions_acceptable","decision_reason","findings","file_assessments"]}`
-	reconcileSchemaJSON  = json.RawMessage(
-		`{"type":"object","additionalProperties":false,"properties":{"resolutions":` +
-			`{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{` +
-			`"thread_node_id":{"type":"string"},"resolution":{"type":"string",` +
-			`"enum":["resolved","open","uncertain"]},"reason":{"type":"string"}},` +
-			`"required":["thread_node_id","resolution","reason"]}}},"required":["resolutions"]}`,
-	)
-)
+var reviewSchemaTemplate = `{"type":"object","additionalProperties":false,"properties":{` +
+	`"inspection_requests":%s,"overview":{"type":"string"},` +
+	`"omissions_acceptable":{"type":"boolean"},"decision_reason":{"type":"string"},` +
+	`"file_assessments":{"type":"array","items":{"type":"object","additionalProperties":false,` +
+	`"properties":{"path":{"type":"string"},"identity":{"type":"string"},` +
+	`"content_review_requirement":{"type":"string","enum":["required","unnecessary","uncertain"]},` +
+	`"content_kind":{"type":"string","enum":["source","generated","encrypted","binary",` +
+	`"dependency","data","external","unknown"]},` +
+	`"action":{"type":"string","enum":["review","inspect_related","exclude","gap"]},` +
+	`"reason":%s,"evidence":{"type":"array","minItems":1,"maxItems":%d,` +
+	`"items":{"type":"string"}}},"required":["path","identity","content_review_requirement",` +
+	`"content_kind","action","reason","evidence"]}},` +
+	`"findings":{"type":"array","items":{"type":"object","additionalProperties":false,` +
+	`"properties":{"rule_id":{"type":"string","enum":%s},` +
+	`"surface":{"type":"string","enum":%s,"description":%s},` +
+	`"commit_sha":{"type":"string","description":%s},` +
+	`"correction_action":{"type":"string","enum":%s,"description":%s},` +
+	`"path":{"type":"string","description":%s},` +
+	`"start_line":{"type":"integer","minimum":1,"description":%s},` +
+	`"end_line":{"type":"integer","minimum":1,"description":%s},` +
+	`"title":{"type":"string"},"body":{"type":"string"},"evidence":{"type":"string"},` +
+	`"claim":{"type":"string"},"suggestion":{"type":"string"},` +
+	`"importance":{"type":"integer","minimum":1,"maximum":10}},` +
+	`"required":["rule_id","surface","commit_sha","correction_action","path","start_line",` +
+	`"end_line","title","body","evidence","claim","suggestion","importance"]}}},` +
+	`"required":["inspection_requests","overview","omissions_acceptable","decision_reason",` +
+	`"findings","file_assessments"]}`

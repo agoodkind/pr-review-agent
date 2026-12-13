@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"runtime/debug"
+	"sync"
 	"time"
 
 	"goodkind.io/gklog"
@@ -43,17 +44,6 @@ const (
 )
 
 const (
-	// checkTitleAlreadyReviewed names a run that found nothing owed, whether
-	// the durable state says so or an existing review marker does.
-	// checkConclusionDeclined is how every run that reviewed less than the whole
-	// head ends: a delta the admission gate refused, a pass that left chunks
-	// pending, and a head holding changes no run can read.
-	//
-	// It is deliberately not "skipped". GitHub counts a required check concluded
-	// skipped as passing, and an unreviewed delta must not merge on the strength
-	// of having been declined. This conclusion holds the gate while the title
-	// and the summary still say what happened rather than reporting a failure.
-	checkConclusionDeclined = "action_required"
 	// completionBudget bounds the calls that finish the visible check.
 	completionBudget = 30 * time.Second
 	// publicationBudget bounds one batch of GitHub writes. Every such batch is
@@ -77,11 +67,6 @@ type Collector interface {
 	) (diff.ReviewInput, error)
 }
 
-// Reconciler silently resolves earlier bot findings on the current head.
-type Reconciler interface {
-	Reconcile(context.Context, domain.ReviewJob) ([]githubapp.ReviewThread, error)
-}
-
 // Service reviews pull requests and publishes findings and decisions.
 type Service struct {
 	approveEachCommit  bool
@@ -89,7 +74,6 @@ type Service struct {
 	github             GitHub
 	collector          Collector
 	model              Model
-	reconciler         Reconciler
 	locker             *queue.KeyedLocker
 	botLogin           string
 	checkName          string
@@ -103,6 +87,7 @@ type Service struct {
 	// a review at all. A run is bounded by admission instead, so a large diff
 	// cannot run out of time part way through and lose what it already read.
 	chunkTimeout           time.Duration
+	reviewTimeout          time.Duration
 	checkCompletionTimeout time.Duration
 	publicationTimeout     time.Duration
 	failureAppearances     config.FailureAppearances
@@ -121,7 +106,6 @@ func NewService(
 	github GitHub,
 	collector Collector,
 	model Model,
-	reconciler Reconciler,
 	locker *queue.KeyedLocker,
 	botLogin string,
 	minimumImportance int,
@@ -154,8 +138,8 @@ func NewService(
 		reviewMaxChunks = config.DefaultReviewMaxChunks
 	}
 
-	if chunkTimeout <= 0 {
-		chunkTimeout = config.DefaultReviewChunkTimeout
+	if chunkTimeout <= 0 || chunkTimeout > config.DefaultProviderAttemptTimeout {
+		chunkTimeout = config.DefaultProviderAttemptTimeout
 	}
 
 	return &Service{
@@ -164,7 +148,6 @@ func NewService(
 		github:                 github,
 		collector:              collector,
 		model:                  model,
-		reconciler:             reconciler,
 		locker:                 locker,
 		botLogin:               botLogin,
 		checkName:              config.ReviewCheckName,
@@ -175,6 +158,7 @@ func NewService(
 		maximumPromptBytes:     maximumPromptBytes,
 		reviewPolicy:           reviewPolicy,
 		chunkTimeout:           chunkTimeout,
+		reviewTimeout:          config.DefaultReviewTimeout,
 		failureAppearances:     failureAppearances,
 		checkCompletionTimeout: completionBudget,
 		publicationTimeout:     publicationBudget,
@@ -189,9 +173,8 @@ func NewService(
 // capture is published in the check run body. A reader who opens a failed check
 // therefore sees what the review did, not only the stage that failed.
 //
-// The run carries no deadline of its own. Admission is what bounds it, and the
-// only clock inside it is the per chunk timeout, so a review can never run out
-// of time part way through and lose the chunks it already read.
+// config.DefaultReviewTimeout caps each run, and a newer commit on the same
+// pull request can preempt an active run.
 func (service *Service) run(parent context.Context, job domain.ReviewJob) error {
 	recorder := runlog.NewRecorder()
 	logger := slog.New(runlog.Tee(service.logger.Handler(), recorder)).With(
@@ -207,6 +190,10 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 	// be reading what the process booted with rather than what this delivery
 	// asked for, which is the whole failure this carrying exists to end.
 	settings := service.settingsFor(job)
+	if settings.chunkTimeout <= 0 || settings.chunkTimeout > config.DefaultProviderAttemptTimeout {
+		settings.chunkTimeout = config.DefaultProviderAttemptTimeout
+	}
+
 	ctx = modelrequest.WithMaximumBytes(ctx, settings.maximumPromptBytes)
 	logger.InfoContext(
 		ctx,
@@ -224,8 +211,38 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 		return errors.New("review check was not admitted")
 	}
 
-	unlock := service.locker.Lock(job.Key())
-	defer unlock()
+	runCtx, release := service.locker.AcquirePreemptive(parent, job.Key())
+	defer release()
+
+	if parent.Err() != nil {
+		logger.WarnContext(
+			ctx,
+			"review job canceled before start",
+			slog.String("err", parent.Err().Error()),
+		)
+
+		return fmt.Errorf("review job canceled before start: %w", parent.Err())
+	}
+
+	timeout := service.reviewTimeout
+	if timeout <= 0 {
+		timeout = config.DefaultReviewTimeout
+	}
+
+	reviewCtx, cancelDeadline := context.WithTimeout(runCtx, timeout)
+	defer cancelDeadline()
+
+	reviewCtx = gklog.WithLogger(reviewCtx, logger)
+	reviewCtx = withRecorder(reviewCtx, recorder)
+	reviewCtx = withShutdown(reviewCtx, parent)
+	reviewCtx = withPreemption(reviewCtx, runCtx)
+	reviewCtx = modelrequest.WithMaximumBytes(reviewCtx, settings.maximumPromptBytes)
+	reviewCtx, cancelModelTimeout := modelRequestContext(
+		reviewCtx,
+		service.model,
+		settings.chunkTimeout,
+	)
+	defer cancelModelTimeout()
 
 	var outcome domain.AssessmentOutcome
 
@@ -242,7 +259,14 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 		ExternalID: "",
 	}
 
-	return service.runLocked(ctx, job, checkRun, settings)
+	if runCtx.Err() != nil && parent.Err() == nil {
+		cancelCtx, cancel := service.shutdownOnlyContext(reviewCtx)
+		defer cancel()
+
+		return service.cancelCheck(cancelCtx, job, checkRun.ID)
+	}
+
+	return service.runLocked(reviewCtx, runCtx, parent, job, checkRun, settings)
 }
 
 // Admit creates or resumes the visible review check.
@@ -330,6 +354,8 @@ func (service *Service) Reject(parent context.Context, job domain.ReviewJob, cau
 
 func (service *Service) runLocked(
 	ctx context.Context,
+	runCtx context.Context,
+	parent context.Context,
 	job domain.ReviewJob,
 	checkRun githubapp.CheckRun,
 	settings reviewSettings,
@@ -342,6 +368,16 @@ func (service *Service) runLocked(
 
 	progress.usage = usage
 	defer service.finalizeFailure(ctx, job, checkRun.ID, progress, &runErr)
+	defer func() {
+		if runCtx.Err() == nil || parent.Err() != nil {
+			return
+		}
+
+		cancelCtx, cancel := service.shutdownOnlyContext(ctx)
+		defer cancel()
+
+		runErr = service.cancelCheck(cancelCtx, job, checkRun.ID)
+	}()
 	defer func() {
 		recovered := recover()
 		if recovered == nil {
@@ -385,19 +421,15 @@ func (service *Service) runLocked(
 	return service.reviewSnapshot(ctx, job, checkRun, head, startedAt, progress, settings)
 }
 
-// reviewOwedWork reviews the current pull request as GitHub presents it now,
-// minus identical chunks this same incomplete review already finished.
-//
-// The durable state is read here rather than at the top of the run, because
-// every exit above it returns without a delta and would only pay for an issue
-// comment read nothing uses.
+// reviewOwedWork runs the lean single-stage diff-batch review for the current
+// pull request head, posts inline findings, and concludes the check run.
 func (service *Service) reviewOwedWork(
 	ctx context.Context,
 	job domain.ReviewJob,
 	checkRun githubapp.CheckRun,
 	pullRequest githubapp.PullRequest,
-	reviews []githubapp.Review,
-	startedAt time.Time,
+	_ []githubapp.Review,
+	_ time.Time,
 	progress *reviewProgress,
 	settings reviewSettings,
 ) error {
@@ -405,6 +437,10 @@ func (service *Service) reviewOwedWork(
 
 	state, hasState, err := service.loadDurableState(ctx, job)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
 		return service.failCheck(
 			ctx,
 			job,
@@ -417,26 +453,187 @@ func (service *Service) reviewOwedWork(
 
 	state, fromScratch := service.prepareOwedState(state, hasState, pullRequest, job, settings)
 
-	// Nothing is owed when the checkpoint already names this head with no chunk
-	// pending. Deciding that here, rather than letting the collector compare a
-	// commit against itself, spends no API call proving what the state already
-	// says.
-	if !fromScratch && hasState && state.LastReviewed == head && len(state.Pending) == 0 {
-		return service.refreshReviewedCheck(ctx, job, reviews, settings)
+	if !fromScratch && hasState && state.LastReviewed == head {
+		return service.succeed(
+			ctx,
+			job,
+			checkRun.ID,
+			bugbotCheckTitleAlready,
+			bugbotCheckTitleAlready,
+		)
 	}
 
-	return service.reviewOwedWorkHuman(
+	existingThreads, err := service.github.ListReviewThreads(
+		ctx,
+		job.InstallationID,
+		job.Repository,
+		job.Number,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			slog.WarnContext(ctx, "list review threads canceled", slog.String("err", err.Error()))
+
+			return fmt.Errorf("list review threads: %w", err)
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureThreads,
+			err,
+		)
+	}
+
+	lastReviewed := state.LastReviewed
+	if fromScratch {
+		lastReviewed = ""
+	}
+
+	return service.runAndPublishDiffBatches(
 		ctx,
 		job,
 		checkRun,
 		pullRequest,
-		reviews,
-		startedAt,
+		lastReviewed,
+		existingThreads,
 		progress,
 		settings,
-		state,
-		fromScratch,
 	)
+}
+
+func (service *Service) runAndPublishDiffBatches(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRun githubapp.CheckRun,
+	pullRequest githubapp.PullRequest,
+	lastReviewed domain.HeadSHA,
+	existingThreads []githubapp.ReviewThread,
+	progress *reviewProgress,
+	settings reviewSettings,
+) error {
+	manifestSource, hasSource := service.github.(diff.ManifestSource)
+	if !hasSource {
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureDiff,
+			errDiffBatchManifestSourceRequired,
+		)
+	}
+
+	plan, err := buildIncrementalDiffBatches(
+		ctx,
+		manifestSource,
+		job.PullRequestRef,
+		pullRequest,
+		lastReviewed,
+		service.reviewPolicy,
+		settings.maximumPromptBytes,
+		defaultMaxDiffBatches,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureDiff,
+			err,
+		)
+	}
+
+	result, err := reviewDiffBatches(
+		ctx,
+		service.model,
+		manifestSource,
+		job.PullRequestRef,
+		job.Head,
+		plan,
+		service.reviewPolicy,
+		settings.chunkConcurrency,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureAnalysis,
+			err,
+		)
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		slog.WarnContext(
+			ctx,
+			"review context canceled before publication",
+			slog.String("err", ctx.Err().Error()),
+		)
+
+		return fmt.Errorf("review context canceled: %w", ctx.Err())
+	}
+
+	return service.publishDiffBatchOutcome(
+		ctx,
+		job,
+		checkRun.ID,
+		plan.Manifest,
+		result,
+		existingThreads,
+		progress,
+		settings,
+	)
+}
+
+func (service *Service) publishDiffBatchOutcome(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRunID int64,
+	manifest diff.Manifest,
+	result batchReviewResult,
+	existingThreads []githubapp.ReviewThread,
+	progress *reviewProgress,
+	settings reviewSettings,
+) error {
+	pubCtx, cancelPub := service.publicationContext(ctx)
+	defer cancelPub()
+
+	if err := service.publishBugbotReview(
+		pubCtx,
+		job,
+		checkRunID,
+		manifest,
+		result,
+		existingThreads,
+		settings.minimumImportance,
+	); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRunID,
+			progress.summary(service.now()),
+			checkFailurePublish,
+			err,
+		)
+	}
+
+	return nil
 }
 
 func (service *Service) prepareOwedState(
@@ -479,42 +676,71 @@ func stateClearedByThisDelivery(state marker.State, hasState bool, job domain.Re
 	return hasState && state.ForcedBy == job.DeliveryID
 }
 
-// publicationContext gives publication its own budget, freed from whatever the
-// caller's context carries but still bound to the service lifetime.
+// publicationContext creates a publication deadline independent of the review
+// timeout while still canceling on process shutdown or run preemption.
 func (service *Service) publicationContext(
 	ctx context.Context,
 ) (context.Context, context.CancelFunc) {
 	return detachFromReviewDeadline(ctx, service.publicationTimeout)
 }
 
-// detachFromReviewDeadline gives one stage of GitHub writes its own budget,
-// freed from the caller's context but still bound to the service lifetime.
-//
-// Every stage that reports an outcome needs this: posting a chunk's findings,
-// publishing the verdict, writing the failure notice, and completing the check.
-// A cancelled or expired caller is exactly when the reader most needs the
-// outcome, so it must not cancel the work that reports it. Shutdown still does,
-// because a stopping service must not hold the process open writing to GitHub.
+// shutdownOnlyContext creates a check cancellation deadline independent of the
+// review timeout and run preemption while still canceling on shutdown.
+func (service *Service) shutdownOnlyContext(
+	ctx context.Context,
+) (context.Context, context.CancelFunc) {
+	return detachContext(ctx, service.checkCompletionTimeout, false)
+}
+
+// detachFromReviewDeadline creates a GitHub write deadline independent of the
+// caller's review timeout while still canceling on shutdown or preemption by a
+// newer commit.
 func detachFromReviewDeadline(
 	ctx context.Context,
 	budget time.Duration,
 ) (context.Context, context.CancelFunc) {
-	shutdown := shutdownFrom(ctx)
+	return detachContext(ctx, budget, true)
+}
 
-	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
-	if shutdown == nil {
-		return detached, cancel
+func detachContext(
+	ctx context.Context,
+	budget time.Duration,
+	cancelOnPreemption bool,
+) (context.Context, context.CancelFunc) {
+	shutdown := shutdownFrom(ctx)
+	var preemption context.Context
+	if cancelOnPreemption {
+		preemption = preemptionFrom(ctx)
 	}
 
-	// A service already stopping never starts. Checking here rather than only in
-	// the watch below removes the race where the first GitHub call would get
-	// away before the watch observed the shutdown.
-	if shutdown.Err() != nil {
-		cancel()
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+
+	var shutdownDone <-chan struct{}
+	if shutdown != nil {
+		if shutdown.Err() != nil {
+			cancel()
+			return detached, cancel
+		}
+
+		shutdownDone = shutdown.Done()
+	}
+
+	var preemptionDone <-chan struct{}
+	if preemption != nil {
+		if preemption.Err() != nil {
+			cancel()
+			return detached, cancel
+		}
+
+		preemptionDone = preemption.Done()
+	}
+
+	if shutdownDone == nil && preemptionDone == nil {
 		return detached, cancel
 	}
 
 	stopWatch := make(chan struct{})
+	var stopOnce sync.Once
 
 	go func() {
 		defer func() {
@@ -529,20 +755,28 @@ func detachFromReviewDeadline(
 		}()
 
 		select {
-		case <-shutdown.Done():
+		case <-shutdownDone:
+			cancel()
+		case <-preemptionDone:
 			cancel()
 		case <-stopWatch:
 		}
 	}()
 
 	return detached, func() {
-		close(stopWatch)
+		stopOnce.Do(func() {
+			close(stopWatch)
+		})
 		cancel()
 	}
 }
 
 // shutdownKey names the service lifetime context carried alongside the review.
 type shutdownKey struct{}
+
+// preemptionKey identifies the per-PR preemptive context stored on the review
+// context.
+type preemptionKey struct{}
 
 // withShutdown carries the service lifetime context, so a later stage can free
 // itself from the review deadline without also freeing itself from shutdown.
@@ -558,6 +792,23 @@ func shutdownFrom(ctx context.Context) context.Context {
 	}
 
 	return shutdown
+}
+
+// withPreemption stores the per-PR preemptive context on ctx. Detached
+// publication checks that context and stops when a newer commit supersedes
+// the run.
+func withPreemption(ctx context.Context, preemption context.Context) context.Context {
+	return context.WithValue(ctx, preemptionKey{}, preemption)
+}
+
+// preemptionFrom returns the per-PR preemptive context, or nil if unset.
+func preemptionFrom(ctx context.Context) context.Context {
+	preemption, ok := ctx.Value(preemptionKey{}).(context.Context)
+	if !ok {
+		return nil
+	}
+
+	return preemption
 }
 
 // loadReviewHistory reads every prior review and reports whether this head was
@@ -588,36 +839,6 @@ func (service *Service) loadReviewHistory(
 	}
 
 	return reviews, false, nil
-}
-
-// reconcileThreads silently resolves earlier bot findings on the current head
-// and reports what survives, returning the check failure directly so the
-// caller does not repeat the two-step report-and-return pattern.
-func (service *Service) reconcileThreads(
-	ctx context.Context,
-	job domain.ReviewJob,
-	checkRunID int64,
-	progress *reviewProgress,
-) ([]githubapp.ReviewThread, error) {
-	logger := gklog.L(ctx)
-
-	threads, err := service.reconciler.Reconcile(ctx, job)
-	if err != nil {
-		return nil, service.failCheck(
-			ctx,
-			job,
-			checkRunID,
-			progress.summary(service.now()),
-			checkFailureReconcile,
-			err,
-		)
-	}
-
-	progress.threads = traceThreads(threads, service.botLogin)
-	progress.reached("thread reconciliation")
-	logger.InfoContext(ctx, "review threads reconciled", slog.Any("bot_threads", progress.threads))
-
-	return threads, nil
 }
 
 func (service *Service) newProgress(
@@ -660,42 +881,6 @@ func (service *Service) checkAlreadySucceeded(
 	logger.InfoContext(ctx, "review job suppressed", slog.String("reason", "completed_check"))
 
 	return true
-}
-
-// openThreads reads the service's own threads as they stand now, which is one
-// of the two inputs the verdict is computed from.
-//
-// It runs after this run's findings are posted. A snapshot taken before
-// analysis omits every thread this run just opened, and a verdict computed
-// from it would approve over defects the same run had raised minutes earlier.
-func (service *Service) openThreads(
-	ctx context.Context,
-	job domain.ReviewJob,
-	progress *reviewProgress,
-) ([]githubapp.ReviewThread, error) {
-	logger := gklog.L(ctx)
-
-	threads, err := service.github.ListReviewThreads(
-		ctx,
-		job.InstallationID,
-		job.Repository,
-		job.Number,
-	)
-	if err != nil {
-		logger.ErrorContext(
-			ctx,
-			"list review threads for the verdict",
-			slog.String("err", err.Error()),
-		)
-
-		return nil, fmt.Errorf("list review threads: %w", err)
-	}
-
-	progress.threads = traceThreads(threads, service.botLogin)
-	progress.reached("the thread refresh")
-	logger.InfoContext(ctx, "verdict threads loaded", slog.Any("bot_threads", progress.threads))
-
-	return threads, nil
 }
 
 func repositoryURL(repo domain.Repository) string {
