@@ -103,6 +103,7 @@ type Service struct {
 	// a review at all. A run is bounded by admission instead, so a large diff
 	// cannot run out of time part way through and lose what it already read.
 	chunkTimeout           time.Duration
+	reviewTimeout          time.Duration
 	checkCompletionTimeout time.Duration
 	publicationTimeout     time.Duration
 	failureAppearances     config.FailureAppearances
@@ -175,6 +176,7 @@ func NewService(
 		maximumPromptBytes:     maximumPromptBytes,
 		reviewPolicy:           reviewPolicy,
 		chunkTimeout:           chunkTimeout,
+		reviewTimeout:          config.DefaultReviewTimeout,
 		failureAppearances:     failureAppearances,
 		checkCompletionTimeout: completionBudget,
 		publicationTimeout:     publicationBudget,
@@ -233,7 +235,12 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 		return parent.Err()
 	}
 
-	reviewCtx, cancelDeadline := context.WithTimeout(runCtx, config.DefaultReviewTimeout)
+	timeout := service.reviewTimeout
+	if timeout <= 0 {
+		timeout = config.DefaultReviewTimeout
+	}
+
+	reviewCtx, cancelDeadline := context.WithTimeout(runCtx, timeout)
 	defer cancelDeadline()
 
 	reviewCtx = gklog.WithLogger(reviewCtx, logger)
@@ -423,19 +430,15 @@ func (service *Service) runLocked(
 	return service.reviewSnapshot(ctx, job, checkRun, head, startedAt, progress, settings)
 }
 
-// reviewOwedWork reviews the current pull request as GitHub presents it now,
-// minus identical chunks this same incomplete review already finished.
-//
-// The durable state is read here rather than at the top of the run, because
-// every exit above it returns without a delta and would only pay for an issue
-// comment read nothing uses.
+// reviewOwedWork runs the lean single-stage diff-batch review for the current
+// pull request head, posts inline findings, and concludes the check run.
 func (service *Service) reviewOwedWork(
 	ctx context.Context,
 	job domain.ReviewJob,
 	checkRun githubapp.CheckRun,
 	pullRequest githubapp.PullRequest,
-	reviews []githubapp.Review,
-	startedAt time.Time,
+	_ []githubapp.Review,
+	_ time.Time,
 	progress *reviewProgress,
 	settings reviewSettings,
 ) error {
@@ -443,6 +446,10 @@ func (service *Service) reviewOwedWork(
 
 	state, hasState, err := service.loadDurableState(ctx, job)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
 		return service.failCheck(
 			ctx,
 			job,
@@ -455,26 +462,156 @@ func (service *Service) reviewOwedWork(
 
 	state, fromScratch := service.prepareOwedState(state, hasState, pullRequest, job, settings)
 
-	// Nothing is owed when the checkpoint already names this head with no chunk
-	// pending. Deciding that here, rather than letting the collector compare a
-	// commit against itself, spends no API call proving what the state already
-	// says.
-	if !fromScratch && hasState && state.LastReviewed == head && len(state.Pending) == 0 {
-		return service.refreshReviewedCheck(ctx, job, reviews, settings)
+	if !fromScratch && hasState && state.LastReviewed == head {
+		return service.succeed(
+			ctx,
+			job,
+			checkRun.ID,
+			bugbotCheckTitleAlready,
+			bugbotCheckTitleAlready,
+		)
 	}
 
-	return service.reviewOwedWorkHuman(
+	existingThreads, err := service.github.ListReviewThreads(
+		ctx,
+		job.InstallationID,
+		job.Repository,
+		job.Number,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return fmt.Errorf("list review threads: %w", err)
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureThreads,
+			err,
+		)
+	}
+
+	lastReviewed := state.LastReviewed
+	if fromScratch {
+		lastReviewed = ""
+	}
+
+	return service.runAndPublishDiffBatches(
 		ctx,
 		job,
 		checkRun,
 		pullRequest,
-		reviews,
-		startedAt,
+		lastReviewed,
+		existingThreads,
 		progress,
 		settings,
-		state,
-		fromScratch,
 	)
+}
+
+func (service *Service) runAndPublishDiffBatches(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRun githubapp.CheckRun,
+	pullRequest githubapp.PullRequest,
+	lastReviewed domain.HeadSHA,
+	existingThreads []githubapp.ReviewThread,
+	progress *reviewProgress,
+	settings reviewSettings,
+) error {
+	manifestSource, hasSource := service.github.(diff.ManifestSource)
+	if !hasSource {
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureDiff,
+			errDiffBatchManifestSourceRequired,
+		)
+	}
+
+	plan, err := buildIncrementalDiffBatches(
+		ctx,
+		manifestSource,
+		job.PullRequestRef,
+		pullRequest,
+		lastReviewed,
+		service.reviewPolicy,
+		settings.maximumPromptBytes,
+		defaultMaxDiffBatches,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureDiff,
+			err,
+		)
+	}
+
+	result, err := reviewDiffBatches(
+		ctx,
+		service.model,
+		manifestSource,
+		job.PullRequestRef,
+		job.Head,
+		plan,
+		service.reviewPolicy,
+		settings.chunkConcurrency,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailureAnalysis,
+			err,
+		)
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return fmt.Errorf("review context canceled: %w", ctx.Err())
+	}
+
+	pubCtx, cancelPub := service.publicationContext(ctx)
+	defer cancelPub()
+
+	if err := service.publishBugbotReview(
+		pubCtx,
+		job,
+		checkRun.ID,
+		result,
+		existingThreads,
+		settings.minimumImportance,
+	); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return err
+		}
+
+		return service.failCheck(
+			ctx,
+			job,
+			checkRun.ID,
+			progress.summary(service.now()),
+			checkFailurePublish,
+			err,
+		)
+	}
+
+	return nil
 }
 
 func (service *Service) prepareOwedState(
