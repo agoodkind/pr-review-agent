@@ -146,134 +146,143 @@ func TestIncrementalDiffComparesLastReviewedToHead(t *testing.T) {
 		Head:   headSHA,
 	}
 
-	t.Run("ancestor lastReviewed includes only delta files", func(t *testing.T) {
-		t.Parallel()
+	t.Run(
+		"ancestor lastReviewed includes only delta files",
+		func(t *testing.T) {
+			t.Parallel()
 
-		source := newFakeDiffBatchSource()
-		source.comparisons[compareCall{base: lastReviewed, head: headSHA}] = githubapp.Comparison{
-			MergeBase: lastReviewed,
-			Files: []githubapp.ChangedFile{
-				{
-					Path:   "internal/service/delta.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
+			source := newFakeDiffBatchSource()
+			source.comparisons[compareCall{base: lastReviewed, head: headSHA}] = githubapp.Comparison{
+				MergeBase: lastReviewed,
+				Files: []githubapp.ChangedFile{
+					{
+						Path:   "internal/service/delta.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
+					},
 				},
-			},
-		}
-		source.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
-			MergeBase: baseSHA,
-			Files: []githubapp.ChangedFile{
-				{
-					Path:   "internal/service/older.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var older = true\n",
-				},
-				{
-					Path:   "internal/service/delta.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
-				},
-			},
-		}
-		source.files["internal/service/delta.go"] = githubapp.FileContent{
-			Data: []byte("package service\nvar delta = true\n"),
-		}
-
-		manifest, err := diff.BuildIncrementalDiff(
-			context.Background(),
-			source,
-			ref,
-			pr,
-			lastReviewed,
-			policy,
-		)
-		if err != nil {
-			t.Fatalf("BuildIncrementalDiff(): %v", err)
-		}
-
-		if len(manifest.Files) != 1 {
-			t.Fatalf("len(manifest.Files) = %d, want 1", len(manifest.Files))
-		}
-
-		if manifest.Files[0].Path != "internal/service/delta.go" {
-			t.Fatalf("manifest.Files[0].Path = %q, want internal/service/delta.go", manifest.Files[0].Path)
-		}
-
-		if !manifest.Files[0].InDelta {
-			t.Fatal("manifest.Files[0].InDelta = false, want true")
-		}
-
-		calls := source.recordedCalls()
-		if len(calls) != 1 || calls[0] != (compareCall{base: lastReviewed, head: headSHA}) {
-			t.Fatalf("CompareTrees calls = %+v, want only lastReviewed..head", calls)
-		}
-	})
-
-	t.Run("non-ancestor lastReviewed falls back to merge_base..head", func(t *testing.T) {
-		t.Parallel()
-
-		source := newFakeDiffBatchSource()
-		// Rebase or force-push: merge base of lastReviewed and head differs from lastReviewed.
-		source.comparisons[compareCall{base: lastReviewed, head: headSHA}] = githubapp.Comparison{
-			MergeBase: baseSHA,
-			Files: []githubapp.ChangedFile{
-				{
-					Path:   "internal/service/delta.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
-				},
-			},
-		}
-		source.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
-			MergeBase: baseSHA,
-			Files: []githubapp.ChangedFile{
-				{
-					Path:   "internal/service/older.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var older = true\n",
-				},
-				{
-					Path:   "internal/service/delta.go",
-					Status: "modified",
-					Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
-				},
-			},
-		}
-		source.files["internal/service/older.go"] = githubapp.FileContent{
-			Data: []byte("package service\nvar older = true\n"),
-		}
-		source.files["internal/service/delta.go"] = githubapp.FileContent{
-			Data: []byte("package service\nvar delta = true\n"),
-		}
-
-		manifest, err := diff.BuildIncrementalDiff(
-			context.Background(),
-			source,
-			ref,
-			pr,
-			lastReviewed,
-			policy,
-		)
-		if err != nil {
-			t.Fatalf("BuildIncrementalDiff(): %v", err)
-		}
-
-		if len(manifest.Files) != 2 {
-			t.Fatalf("len(manifest.Files) = %d, want 2", len(manifest.Files))
-		}
-
-		gotPaths := []string{manifest.Files[0].Path, manifest.Files[1].Path}
-		wantPaths := []string{"internal/service/delta.go", "internal/service/older.go"}
-		if !slices.Equal(gotPaths, wantPaths) {
-			t.Fatalf("manifest file paths = %v, want %v", gotPaths, wantPaths)
-		}
-
-		for _, file := range manifest.Files {
-			if !file.InDelta {
-				t.Fatalf("file %q InDelta = false, want true", file.Path)
 			}
-		}
-	})
+			source.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
+				MergeBase: baseSHA,
+				Files: []githubapp.ChangedFile{
+					{
+						Path:   "internal/service/older.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var older = true\n",
+					},
+					{
+						Path:   "internal/service/delta.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
+					},
+				},
+			}
+			source.files["internal/service/delta.go"] = githubapp.FileContent{
+				Data: []byte("package service\nvar delta = true\n"),
+			}
+
+			manifest, err := diff.BuildIncrementalDiff(
+				context.Background(),
+				source,
+				ref,
+				pr,
+				lastReviewed,
+				policy,
+			)
+			if err != nil {
+				t.Fatalf("BuildIncrementalDiff(): %v", err)
+			}
+
+			if len(manifest.Files) != 1 {
+				t.Fatalf("len(manifest.Files) = %d, want 1", len(manifest.Files))
+			}
+
+			if manifest.Files[0].Path != "internal/service/delta.go" {
+				t.Fatalf(
+					"manifest.Files[0].Path = %q, want internal/service/delta.go",
+					manifest.Files[0].Path,
+				)
+			}
+
+			if !manifest.Files[0].InDelta {
+				t.Fatal("manifest.Files[0].InDelta = false, want true")
+			}
+
+			calls := source.recordedCalls()
+			if len(calls) != 1 || calls[0] != (compareCall{base: lastReviewed, head: headSHA}) {
+				t.Fatalf("CompareTrees calls = %+v, want only lastReviewed..head", calls)
+			}
+		},
+	)
+
+	t.Run(
+		"non-ancestor lastReviewed falls back to merge_base..head",
+		func(t *testing.T) {
+			t.Parallel()
+
+			source := newFakeDiffBatchSource()
+			// Rebase or force-push: merge base of lastReviewed and head differs from lastReviewed.
+			source.comparisons[compareCall{base: lastReviewed, head: headSHA}] = githubapp.Comparison{
+				MergeBase: baseSHA,
+				Files: []githubapp.ChangedFile{
+					{
+						Path:   "internal/service/delta.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
+					},
+				},
+			}
+			source.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
+				MergeBase: baseSHA,
+				Files: []githubapp.ChangedFile{
+					{
+						Path:   "internal/service/older.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var older = true\n",
+					},
+					{
+						Path:   "internal/service/delta.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package service\n+var delta = true\n",
+					},
+				},
+			}
+			source.files["internal/service/older.go"] = githubapp.FileContent{
+				Data: []byte("package service\nvar older = true\n"),
+			}
+			source.files["internal/service/delta.go"] = githubapp.FileContent{
+				Data: []byte("package service\nvar delta = true\n"),
+			}
+
+			manifest, err := diff.BuildIncrementalDiff(
+				context.Background(),
+				source,
+				ref,
+				pr,
+				lastReviewed,
+				policy,
+			)
+			if err != nil {
+				t.Fatalf("BuildIncrementalDiff(): %v", err)
+			}
+
+			if len(manifest.Files) != 2 {
+				t.Fatalf("len(manifest.Files) = %d, want 2", len(manifest.Files))
+			}
+
+			gotPaths := []string{manifest.Files[0].Path, manifest.Files[1].Path}
+			wantPaths := []string{"internal/service/delta.go", "internal/service/older.go"}
+			if !slices.Equal(gotPaths, wantPaths) {
+				t.Fatalf("manifest file paths = %v, want %v", gotPaths, wantPaths)
+			}
+
+			for _, file := range manifest.Files {
+				if !file.InDelta {
+					t.Fatalf("file %q InDelta = false, want true", file.Path)
+				}
+			}
+		},
+	)
 }
 
 func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T) {
@@ -290,7 +299,10 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 		Head:   headSHA,
 	}
 
-	largePatch := "@@ -1,2 +1,40 @@\n package core\n" + strings.Repeat("+var line = \"value\"\n", 30)
+	largePatch := "@@ -1,2 +1,40 @@\n package core\n" + strings.Repeat(
+		"+var line = \"value\"\n",
+		30,
+	)
 	mediumPatch := "@@ -1,2 +1,12 @@\n" + strings.Repeat("+content line here\n", 8)
 
 	source := newFakeDiffBatchSource()
@@ -302,7 +314,11 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 			{Path: "go.sum", Status: "modified", Patch: mediumPatch},
 			{Path: "package-lock.json", Status: "modified", Patch: mediumPatch},
 			{Path: "api/gen.pb.go", Status: "modified", Patch: mediumPatch},
-			{Path: "assets/logo.png", Status: "added", Patch: "Binary files /dev/null and b/assets/logo.png differ"},
+			{
+				Path:   "assets/logo.png",
+				Status: "added",
+				Patch:  "Binary files /dev/null and b/assets/logo.png differ",
+			},
 			{Path: "internal/core/z_test.go", Status: "modified", Patch: mediumPatch},
 			{Path: "internal/core/a_test.go", Status: "modified", Patch: mediumPatch},
 			{Path: "internal/core/beta.go", Status: "modified", Patch: mediumPatch},
@@ -318,7 +334,9 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 	source.files["api/gen.pb.go"] = githubapp.FileContent{
 		Data: []byte("// Code generated by protoc-gen-go. DO NOT EDIT.\npackage api\n"),
 	}
-	source.files["assets/logo.png"] = githubapp.FileContent{Data: []byte{0x89, 'P', 'N', 'G', 0x00, 0x01}}
+	source.files["assets/logo.png"] = githubapp.FileContent{
+		Data: []byte{0x89, 'P', 'N', 'G', 0x00, 0x01},
+	}
 	source.files["internal/core/z_test.go"] = githubapp.FileContent{Data: []byte("package core\n")}
 	source.files["internal/core/a_test.go"] = githubapp.FileContent{Data: []byte("package core\n")}
 	source.files["internal/core/beta.go"] = githubapp.FileContent{Data: []byte("package core\n")}
@@ -353,9 +371,15 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 	}
 
 	orderedIncluded := make([]string, 0)
+
 	for _, batch := range plan.Batches {
 		if batch.PromptBytes > maxPromptBytes {
-			t.Fatalf("batch %d PromptBytes = %d, exceeds %d", batch.Index, batch.PromptBytes, maxPromptBytes)
+			t.Fatalf(
+				"batch %d PromptBytes = %d, exceeds %d",
+				batch.Index,
+				batch.PromptBytes,
+				maxPromptBytes,
+			)
 		}
 
 		for _, file := range batch.Files {
@@ -381,6 +405,7 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 	// Verify oversized single file patch was truncated cleanly instead of failing.
 	var alphaFile diff.ManifestFile
 	foundAlpha := false
+
 	for _, batch := range plan.Batches {
 		for _, file := range batch.Files {
 			if file.Path == "internal/core/alpha.go" {
@@ -758,7 +783,16 @@ func TestReviewDiffBatchesProviderTimeoutWhileParentActiveReturnsError(t *testin
 		},
 	}
 
-	result, err := reviewDiffBatches(context.Background(), model, nil, ref, headSHA, plan, policy, 1)
+	result, err := reviewDiffBatches(
+		context.Background(),
+		model,
+		nil,
+		ref,
+		headSHA,
+		plan,
+		policy,
+		1,
+	)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("reviewDiffBatches() err = %v, want %v", err, context.DeadlineExceeded)
 	}
@@ -853,7 +887,10 @@ func TestReviewDiffBatchesOmitsSystemPromptAndWrapsUntrustedContent(t *testing.T
 		t.Fatal("first prompt did not wrap anchors with WrapUntrusted")
 	}
 
-	if !strings.Contains(prompts[1], policy.WrapUntrusted("File: internal/helper/util.go\npackage helper\n\nfunc Helper() {}\n")) {
+	if !strings.Contains(
+		prompts[1],
+		policy.WrapUntrusted("File: internal/helper/util.go\npackage helper\n\nfunc Helper() {}\n"),
+	) {
 		t.Fatal("follow-up prompt did not wrap referenced snippets with WrapUntrusted")
 	}
 }

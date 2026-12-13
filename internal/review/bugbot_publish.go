@@ -157,11 +157,11 @@ func buildManifestGroundIndex(manifest diff.Manifest) (map[string]diff.FileConte
 			continue
 		}
 
-		fileIndex[normalizedPath] = diff.FileContext{
-			Path:              normalizedPath,
-			ChangedRightLines: file.ChangedRightLines,
-			ChangedRightHunks: file.ChangedRightHunks,
-		}
+		var fileCtx diff.FileContext
+		fileCtx.Path = normalizedPath
+		fileCtx.ChangedRightLines = file.ChangedRightLines
+		fileCtx.ChangedRightHunks = file.ChangedRightHunks
+		fileIndex[normalizedPath] = fileCtx
 		if file.Patch != "" {
 			patchParts = append(patchParts, file.Patch)
 		}
@@ -304,18 +304,16 @@ func (service *Service) saveBugbotState(ctx context.Context, job domain.ReviewJo
 		forcedBy = runID
 	}
 
-	body := marker.EncodeState(
-		marker.State{
-			PolicyRevision: "",
-			LastReviewed:   job.Head,
-			RunID:          runID,
-			Status:         marker.StateDone,
-			Pending:        nil,
-			Completed:      nil,
-			ForcedBy:       forcedBy,
-			Unread:         nil,
-		},
-	)
+	body := marker.EncodeState(marker.State{
+		PolicyRevision: "",
+		LastReviewed:   job.Head,
+		RunID:          runID,
+		Status:         marker.StateDone,
+		Pending:        nil,
+		Completed:      nil,
+		ForcedBy:       forcedBy,
+		Unread:         nil,
+	})
 
 	if existing, found := findSummaryComment(comments, service.botLogin); found {
 		if _, err := service.github.UpdateIssueComment(

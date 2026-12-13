@@ -113,6 +113,7 @@ func (client *Client) checkBudget(ctx context.Context, target provider) (budgetS
 
 	if err != nil {
 		client.recordBudgetFailure(target, err)
+
 		return snapshot, err
 	}
 
@@ -120,6 +121,7 @@ func (client *Client) checkBudget(ctx context.Context, target provider) (budgetS
 		checked, checkErr := client.checkWindowBudget(ctx, target, now, snapshot, limit)
 		if checkErr != nil {
 			client.recordBudgetFailure(target, checkErr)
+
 			return checked, checkErr
 		}
 
@@ -173,6 +175,7 @@ func (client *Client) localBudgetExhausted(target provider) (budgetSnapshot, boo
 
 	if !client.now().Before(entry.until) {
 		delete(client.exhaustedBudgets, target.id)
+
 		return empty, false
 	}
 

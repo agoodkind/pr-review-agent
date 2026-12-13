@@ -193,6 +193,7 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 	if settings.chunkTimeout <= 0 || settings.chunkTimeout > config.DefaultProviderAttemptTimeout {
 		settings.chunkTimeout = config.DefaultProviderAttemptTimeout
 	}
+
 	ctx = modelrequest.WithMaximumBytes(ctx, settings.maximumPromptBytes)
 	logger.InfoContext(
 		ctx,
@@ -214,7 +215,13 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 	defer release()
 
 	if parent.Err() != nil {
-		return parent.Err()
+		logger.WarnContext(
+			ctx,
+			"review job canceled before start",
+			slog.String("err", parent.Err().Error()),
+		)
+
+		return fmt.Errorf("review job canceled before start: %w", parent.Err())
 	}
 
 	timeout := service.reviewTimeout
@@ -464,6 +471,8 @@ func (service *Service) reviewOwedWork(
 	)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
+			slog.WarnContext(ctx, "list review threads canceled", slog.String("err", err.Error()))
+
 			return fmt.Errorf("list review threads: %w", err)
 		}
 
@@ -567,17 +576,45 @@ func (service *Service) runAndPublishDiffBatches(
 	}
 
 	if errors.Is(ctx.Err(), context.Canceled) {
+		slog.WarnContext(
+			ctx,
+			"review context canceled before publication",
+			slog.String("err", ctx.Err().Error()),
+		)
+
 		return fmt.Errorf("review context canceled: %w", ctx.Err())
 	}
 
+	return service.publishDiffBatchOutcome(
+		ctx,
+		job,
+		checkRun.ID,
+		plan.Manifest,
+		result,
+		existingThreads,
+		progress,
+		settings,
+	)
+}
+
+func (service *Service) publishDiffBatchOutcome(
+	ctx context.Context,
+	job domain.ReviewJob,
+	checkRunID int64,
+	manifest diff.Manifest,
+	result batchReviewResult,
+	existingThreads []githubapp.ReviewThread,
+	progress *reviewProgress,
+	settings reviewSettings,
+) error {
 	pubCtx, cancelPub := service.publicationContext(ctx)
 	defer cancelPub()
 
 	if err := service.publishBugbotReview(
 		pubCtx,
 		job,
-		checkRun.ID,
-		plan.Manifest,
+		checkRunID,
+		manifest,
 		result,
 		existingThreads,
 		settings.minimumImportance,
@@ -589,7 +626,7 @@ func (service *Service) runAndPublishDiffBatches(
 		return service.failCheck(
 			ctx,
 			job,
-			checkRun.ID,
+			checkRunID,
 			progress.summary(service.now()),
 			checkFailurePublish,
 			err,
@@ -737,7 +774,7 @@ func detachContext(
 // shutdownKey names the service lifetime context carried alongside the review.
 type shutdownKey struct{}
 
-// preemptionKey names the per-PR preemptive context carried alongside the review.
+// preemptionKey names the per-PR preemptive context carried with the review.
 type preemptionKey struct{}
 
 // withShutdown carries the service lifetime context, so a later stage can free
@@ -762,7 +799,7 @@ func withPreemption(ctx context.Context, preemption context.Context) context.Con
 	return context.WithValue(ctx, preemptionKey{}, preemption)
 }
 
-// preemptionFrom returns the per-PR preemptive context, or nil when none was set.
+// preemptionFrom returns the per-PR preemptive context, or nil if unset.
 func preemptionFrom(ctx context.Context) context.Context {
 	preemption, ok := ctx.Value(preemptionKey{}).(context.Context)
 	if !ok {

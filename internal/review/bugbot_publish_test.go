@@ -762,6 +762,7 @@ func TestBugbotReviewPreemptionCancelsCheckWithoutPublishing(t *testing.T) {
 				}
 
 				<-ctx.Done()
+
 				return Completion{}, ctx.Err()
 			}
 
@@ -1036,7 +1037,10 @@ func TestBugbotReviewSubmitFallbackSkipsUnanchoredLines(t *testing.T) {
 	defer gh.mu.Unlock()
 
 	if len(gh.submittedReviews) != 0 {
-		t.Fatalf("len(submittedReviews) = %d, want 0 after SubmitReview error", len(gh.submittedReviews))
+		t.Fatalf(
+			"len(submittedReviews) = %d, want 0 after SubmitReview error",
+			len(gh.submittedReviews),
+		)
 	}
 
 	if len(gh.inlineComments) != 1 {
@@ -1056,7 +1060,11 @@ func TestBugbotReviewSubmitFallbackSkipsUnanchoredLines(t *testing.T) {
 	}
 
 	if gh.completions[0].Conclusion != checkConclusionSuccess {
-		t.Fatalf("check conclusion = %q, want %q", gh.completions[0].Conclusion, checkConclusionSuccess)
+		t.Fatalf(
+			"check conclusion = %q, want %q",
+			gh.completions[0].Conclusion,
+			checkConclusionSuccess,
+		)
 	}
 
 	if gh.completions[0].Summary != "1 finding posted" {

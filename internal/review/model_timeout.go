@@ -13,5 +13,6 @@ func modelRequestContext(
 	timeout time.Duration,
 ) (context.Context, context.CancelFunc) {
 	manager, _ := model.(modelrequest.ProviderTimeoutManager)
+
 	return modelrequest.WithTimeout(ctx, manager, timeout)
 }

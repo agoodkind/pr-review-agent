@@ -596,8 +596,7 @@ func isRetryableProbeError(ctx context.Context, err error) bool {
 		return false
 	}
 
-	var httpErr *readinessHTTPError
-	if errors.As(err, &httpErr) {
+	if httpErr, ok := errors.AsType[*readinessHTTPError](err); ok {
 		switch httpErr.StatusCode {
 		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return true
@@ -615,7 +614,13 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		slog.WarnContext(
+			ctx,
+			"deployment probe sleep canceled",
+			slog.String("err", ctx.Err().Error()),
+		)
+
+		return fmt.Errorf("sleep context canceled: %w", ctx.Err())
 	case <-timer.C:
 		return nil
 	}

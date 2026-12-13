@@ -1,6 +1,8 @@
 package review
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -157,6 +159,45 @@ func stripFailureDiagnostics(body string) string {
 	}
 
 	return body[:first] + body[first+last+len(end):]
+}
+
+// MetadataMatches checks whether body carries a metadata marker for head and
+// revision.
+//
+// The check decodes the legacy metadata record embedded in historical summary
+// comments so review-details repair verifies the pull request revision.
+//
+// Example:
+//
+//	matched := MetadataMatches(body, head, revision)
+//	fmt.Println(matched)
+func MetadataMatches(body string, head domain.HeadSHA, revision string) bool {
+	const prefix = "<!-- pr-review-agent:metadata:v1 "
+
+	_, after, foundPrefix := strings.CutLast(body, prefix)
+	if !foundPrefix {
+		return false
+	}
+
+	payload, _, found := strings.Cut(after, " -->")
+	if !found {
+		return false
+	}
+
+	decoded, err := base64.RawURLEncoding.DecodeString(payload)
+	if err != nil {
+		return false
+	}
+
+	var stored struct {
+		Head     domain.HeadSHA `json:"head"`
+		Revision string         `json:"revision"`
+	}
+	if err := json.Unmarshal(decoded, &stored); err != nil {
+		return false
+	}
+
+	return stored.Head == head && stored.Revision == revision && revision != ""
 }
 
 // RestoreReviewDetails preserves the destination verdict and checkpoint when copying source details.

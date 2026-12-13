@@ -430,7 +430,9 @@ func readLimitedBody(reader io.Reader) ([]byte, error) {
 
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		return nil, errors.New("read response body")
+		slog.Warn("read response body", slog.String("err", err.Error()))
+
+		return nil, fmt.Errorf("read response body: %w", err)
 	}
 
 	if int64(len(body)) > maxResponseBytes {

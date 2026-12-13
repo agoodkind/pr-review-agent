@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/openai/openai-go/v4/responses"
@@ -40,7 +42,13 @@ func (client *Client) attemptCompletion(
 	accept func(string) error,
 ) (content string, model string, budget budgetSnapshot, err error) {
 	if parentErr := ctx.Err(); parentErr != nil {
-		return "", "", budget, parentErr
+		slog.WarnContext(
+			ctx,
+			"completion attempt skipped after context cancellation",
+			slog.String("err", parentErr.Error()),
+		)
+
+		return "", "", budget, fmt.Errorf("attempt completion: %w", parentErr)
 	}
 
 	candidateTimeout := target.requestTimeout

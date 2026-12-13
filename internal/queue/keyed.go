@@ -31,28 +31,6 @@ func NewKeyedLocker() *KeyedLocker {
 	}
 }
 
-func (locker *KeyedLocker) getOrCreateLocked(key string) *refCountedMutex {
-	entry, ok := locker.locks[key]
-	if !ok {
-		entry = &refCountedMutex{
-			sem:                make(chan struct{}, 1),
-			refs:               0,
-			nextGen:            0,
-			activeGen:          0,
-			highestAcquiredGen: 0,
-			activeCancel:       nil,
-			waiters:            make(map[uint64]struct{}),
-			holder:             locker,
-			key:                key,
-		}
-		locker.locks[key] = entry
-	}
-
-	entry.refs++
-
-	return entry
-}
-
 // Lock acquires the mutex for key and returns an unlock function.
 func (locker *KeyedLocker) Lock(key string) func() {
 	locker.mu.Lock()
@@ -126,10 +104,12 @@ func (locker *KeyedLocker) AcquirePreemptive(
 		for waiterGen := range entry.waiters {
 			if waiterGen > generation {
 				superseded = true
+
 				break
 			}
 		}
 	}
+
 	locker.mu.Unlock()
 
 	if superseded {
@@ -146,12 +126,35 @@ func (locker *KeyedLocker) AcquirePreemptive(
 			if entry.activeGen == generation {
 				entry.activeCancel = nil
 			}
+
 			locker.mu.Unlock()
 
 			<-entry.sem
 			entry.holder.release(entry)
 		})
 	}
+}
+
+func (locker *KeyedLocker) getOrCreateLocked(key string) *refCountedMutex {
+	entry, ok := locker.locks[key]
+	if !ok {
+		entry = &refCountedMutex{
+			sem:                make(chan struct{}, 1),
+			refs:               0,
+			nextGen:            0,
+			activeGen:          0,
+			highestAcquiredGen: 0,
+			activeCancel:       nil,
+			waiters:            make(map[uint64]struct{}),
+			holder:             locker,
+			key:                key,
+		}
+		locker.locks[key] = entry
+	}
+
+	entry.refs++
+
+	return entry
 }
 
 func (locker *KeyedLocker) release(entry *refCountedMutex) {

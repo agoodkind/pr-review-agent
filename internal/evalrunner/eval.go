@@ -930,33 +930,15 @@ func executeEvaluationChunks(
 	chunks []diff.Chunk,
 ) (caseResult, error) {
 	fileIndex := review.BuildFileIndex(input.Files)
+
 	metadataIndex := make(map[domain.FindingTarget]diff.MetadataSource, len(input.Metadata))
 	for _, source := range input.Metadata {
 		metadataIndex[source.Target()] = source
 	}
+
 	ctx, recorder := review.WithUsageRecorder(ctx)
 
-	var zeroUsage usageSummary
-
-	result := caseResult{
-		ID:                scenario.ID,
-		Provenance:        scenario.Provenance,
-		SourceSHA256:      hashes,
-		PromptSHA256:      nil,
-		PromptBytes:       nil,
-		Completed:         true,
-		RawFindings:       nil,
-		Findings:          nil,
-		Detected:          nil,
-		Missed:            nil,
-		NotEvaluated:      nil,
-		FalsePositives:    nil,
-		UnsafeCorrections: nil,
-		Usage:             zeroUsage,
-		HTTPStatuses:      nil,
-		HTTPErrors:        nil,
-		Errors:            nil,
-	}
+	result := newCaseResult(scenario, hashes)
 
 	for _, chunk := range chunks {
 		if !chunk.CoverageComplete {
@@ -1023,6 +1005,30 @@ func executeEvaluationChunks(
 	}
 
 	return result, nil
+}
+
+func newCaseResult(scenario evaluationCase, hashes map[string]string) caseResult {
+	var zeroUsage usageSummary
+
+	return caseResult{
+		ID:                scenario.ID,
+		Provenance:        scenario.Provenance,
+		SourceSHA256:      hashes,
+		PromptSHA256:      nil,
+		PromptBytes:       nil,
+		Completed:         true,
+		RawFindings:       nil,
+		Findings:          nil,
+		Detected:          nil,
+		Missed:            nil,
+		NotEvaluated:      nil,
+		FalsePositives:    nil,
+		UnsafeCorrections: nil,
+		Usage:             zeroUsage,
+		HTTPStatuses:      nil,
+		HTTPErrors:        nil,
+		Errors:            nil,
+	}
 }
 
 func matchExpectations(result *caseResult, expected []caseExpectation) {

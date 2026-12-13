@@ -4,6 +4,8 @@ package modelrequest
 import (
 	"context"
 	"time"
+
+	"goodkind.io/pr-review-agent/internal/clock"
 )
 
 // ProviderTimeoutManager permits independent deadlines during fallback.
@@ -45,7 +47,7 @@ func EffectiveAttemptTimeout(ctx context.Context, configured time.Duration) time
 		return configured
 	}
 
-	remaining := time.Until(deadline)
+	remaining := deadline.Sub(clock.System())
 	if remaining <= 0 {
 		return remaining
 	}

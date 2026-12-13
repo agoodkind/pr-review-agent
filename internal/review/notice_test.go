@@ -25,13 +25,12 @@ func TestAMixedFailurePassesOnlyWhenEveryClassDoes(t *testing.T) {
 	}
 	joined := errors.Join(usageFailure{}, unavailableFailure{})
 
-	if got := service.presentedConclusion(failureClassesOf(joined), "failure"); got != "failure" {
+	if got := service.presentedConclusion(failureClassesOf(joined)); got != "failure" {
 		t.Fatalf("joined conclusion = %q, want failure", got)
 	}
 
 	if got := service.presentedConclusion(
 		failureClassesOf(usageFailure{}),
-		"failure",
 	); got != "success" {
 		t.Fatalf("usage conclusion = %q, want success", got)
 	}

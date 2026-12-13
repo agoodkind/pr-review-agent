@@ -57,7 +57,7 @@ func (service *Service) finalizeFailure(
 		checkRunID,
 		progress.summary(service.now()),
 		checkFailurePublish,
-		service.presentedConclusion(failureClassesOf(*runErr), "failure"),
+		service.presentedConclusion(failureClassesOf(*runErr)),
 		*runErr,
 	)
 }

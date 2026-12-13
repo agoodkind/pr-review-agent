@@ -33,9 +33,7 @@ const (
 )
 
 var (
-	errCatalogIncomplete = errors.New(
-		"rule catalog requires preamble, output preamble, and rules",
-	)
+	errCatalogIncomplete = errors.New("rule catalog requires preamble, output preamble, and rules")
 	errRuleDeduplication = errors.New("review rule deduplication must be defect or location")
 	errRuleIncomplete    = errors.New("review rule requires an ID, title, and instructions")
 	errDuplicateRuleID   = errors.New("duplicate review rule ID")
@@ -470,7 +468,7 @@ func (policy Policy) Render(name string, data PromptData) (string, error) {
 	return render(policy.templates, name, data, policy.limits)
 }
 
-// UnifiedReviewSystemPrompt renders review.system using the unified catalog prompt.
+// UnifiedReviewSystemPrompt renders review.system with the unified catalog.
 //
 // The renderer populates the unified rule catalog and untrusted input policy
 // when the caller omits them from data.
@@ -508,7 +506,7 @@ func (policy Policy) UnifiedReviewSystemPrompt(data PromptData) (string, error) 
 
 // UnifiedReviewInputPrompt renders review.input for a diff batch.
 //
-// The renderer applies configured formatting limits to the supplied prompt data.
+// The renderer applies configured formatting limits to the prompt data.
 //
 // For example:
 //

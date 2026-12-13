@@ -386,6 +386,16 @@ func (service *Service) completeCheckRun(
 ) error {
 	logger := gklog.L(ctx)
 
+	if conclusion == checkConclusionSuccess && ctx.Err() != nil {
+		logger.WarnContext(
+			ctx,
+			"skip completing check run after context cancellation",
+			slog.String("err", ctx.Err().Error()),
+		)
+
+		return fmt.Errorf("complete check run: %w", ctx.Err())
+	}
+
 	completionCtx, cancel := context.WithTimeout(
 		context.WithoutCancel(ctx),
 		service.checkCompletionTimeout,

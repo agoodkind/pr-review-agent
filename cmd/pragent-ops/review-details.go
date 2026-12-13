@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/config"
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/review"
@@ -255,6 +256,16 @@ func prepareReviewDetails(
 	}
 
 	if state.Status == marker.StateFailed {
+		if !review.MetadataMatches(
+			snapshot.Comment.Body,
+			head,
+			diff.PullRequestRevision(snapshot.Original.PullRequest),
+		) {
+			return errors.New(
+				"a failed checkpoint requires a metadata assessment matching the current pull request revision",
+			)
+		}
+
 		latest := githubapp.LatestDecisionReview(snapshot.Original.Reviews, cfg.GitHubBotLogin)
 		if latest.State != "APPROVED" || latest.CommitID != head {
 			return errors.New(

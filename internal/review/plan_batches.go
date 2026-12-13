@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"path"
 	"slices"
 	"strings"
@@ -14,12 +16,13 @@ import (
 )
 
 const (
-	defaultMaxDiffBatchPromptBytes = 120 * 1024
-	defaultDiffBatchHeadroomBytes  = 16 * 1024
-	diffBatchSchemaReserveBytes    = 32 * 1024
-	defaultMaxDiffBatches          = 8
-	diffBatchSeparator             = "\n"
-	diffBatchTruncatedSuffix       = "\n[truncated]"
+	defaultMaxDiffBatchPromptBytes   = 120 * 1024
+	defaultDiffBatchHeadroomBytes    = 16 * 1024
+	diffBatchSchemaReserveBytes      = 32 * 1024
+	diffBatchFallbackHeadroomDivisor = 4
+	defaultMaxDiffBatches            = 8
+	diffBatchSeparator               = "\n"
+	diffBatchTruncatedSuffix         = "\n[truncated]"
 )
 
 type diffBatchPriority int
@@ -46,15 +49,17 @@ func buildIncrementalDiffBatches(
 	ctx context.Context,
 	source diff.ManifestSource,
 	ref domain.PullRequestRef,
-	pr githubapp.PullRequest,
+	pullRequest githubapp.PullRequest,
 	lastReviewed domain.HeadSHA,
 	policy reviewrules.Policy,
 	maxPromptBytes int,
 	maxBatches int,
 ) (incrementalDiffPlan, error) {
-	manifest, err := diff.BuildIncrementalDiff(ctx, source, ref, pr, lastReviewed, policy)
+	manifest, err := diff.BuildIncrementalDiff(ctx, source, ref, pullRequest, lastReviewed, policy)
 	if err != nil {
-		return incrementalDiffPlan{}, err
+		slog.WarnContext(ctx, "Build incremental diff failed", slog.String("err", err.Error()))
+
+		return incrementalDiffPlan{}, fmt.Errorf("build incremental diff: %w", err)
 	}
 
 	if maxPromptBytes <= 0 {
@@ -67,7 +72,8 @@ func buildIncrementalDiffBatches(
 
 	reviewable := make([]diff.ManifestFile, 0, len(manifest.Files))
 	for _, file := range manifest.Files {
-		if file.AutoSkip || file.IsBinary || file.IsSubmodule || strings.TrimSpace(file.Patch) == "" {
+		if file.AutoSkip || file.IsBinary || file.IsSubmodule ||
+			strings.TrimSpace(file.Patch) == "" {
 			continue
 		}
 
@@ -101,7 +107,7 @@ func diffBatchHeadroom(maxPromptBytes int, policy reviewrules.Policy) int {
 
 	overhead := diffBatchPromptOverhead(policy)
 	if overhead >= maxPromptBytes {
-		return maxPromptBytes / 4
+		return maxPromptBytes / diffBatchFallbackHeadroomDivisor
 	}
 
 	return overhead
@@ -109,9 +115,12 @@ func diffBatchHeadroom(maxPromptBytes int, policy reviewrules.Policy) int {
 
 func diffBatchPromptOverhead(policy reviewrules.Policy) int {
 	policyBytes := 0
+	var emptyPromptData reviewrules.PromptData
 	if header, err := PolicyHeader(policy, 0, nil); err == nil {
 		policyBytes = len(header)
-	} else if unified, unifiedErr := policy.UnifiedReviewSystemPrompt(reviewrules.PromptData{}); unifiedErr == nil {
+	} else if unified, unifiedErr := policy.UnifiedReviewSystemPrompt(
+		emptyPromptData,
+	); unifiedErr == nil {
 		policyBytes = len(unified)
 	}
 
@@ -292,8 +301,7 @@ func classifyDiffBatchPriority(filePath string) diffBatchPriority {
 }
 
 func isDocPath(lowerPath string, base string, ext string) bool {
-	switch ext {
-	case ".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc":
+	if slices.Contains([]string{".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc"}, ext) {
 		return true
 	}
 
@@ -305,12 +313,11 @@ func isDocPath(lowerPath string, base string, ext string) bool {
 	}
 
 	stem := strings.TrimSuffix(base, ext)
-	switch stem {
-	case "readme", "changelog", "license", "contributing", "authors", "notice":
-		return true
-	}
 
-	return false
+	return slices.Contains(
+		[]string{"readme", "changelog", "license", "contributing", "authors", "notice"},
+		stem,
+	)
 }
 
 func isTestPath(lowerPath string, base string) bool {

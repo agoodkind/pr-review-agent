@@ -39,7 +39,7 @@ func (service *Service) failCheck(
 		checkRunID,
 		progress,
 		stage,
-		service.presentedConclusion(failureClassesOf(cause), "failure"),
+		service.presentedConclusion(failureClassesOf(cause)),
 		cause,
 	)
 }
@@ -184,7 +184,8 @@ func failureClassOf(cause error) config.FailureClass {
 }
 
 // presentedConclusion prevents an allowed failure from hiding a blocking failure in the same run.
-func (service *Service) presentedConclusion(classes []config.FailureClass, blocking string) string {
+func (service *Service) presentedConclusion(classes []config.FailureClass) string {
+	const blocking = "failure"
 	if len(classes) == 0 {
 		return blocking
 	}
