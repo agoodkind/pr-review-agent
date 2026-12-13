@@ -774,7 +774,8 @@ func detachContext(
 // shutdownKey names the service lifetime context carried alongside the review.
 type shutdownKey struct{}
 
-// preemptionKey identifies the per-PR preemptive context stored on the review context.
+// preemptionKey identifies the per-PR preemptive context stored on the review
+// context.
 type preemptionKey struct{}
 
 // withShutdown carries the service lifetime context, so a later stage can free
@@ -794,7 +795,8 @@ func shutdownFrom(ctx context.Context) context.Context {
 }
 
 // withPreemption stores the per-PR preemptive context on ctx. Detached
-// publication checks that context and stops when a newer commit supersedes the run.
+// publication checks that context and stops when a newer commit supersedes
+// the run.
 func withPreemption(ctx context.Context, preemption context.Context) context.Context {
 	return context.WithValue(ctx, preemptionKey{}, preemption)
 }
