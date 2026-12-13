@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -860,5 +861,218 @@ func TestBugbotReviewPreemptionCancelsCheckWithoutPublishing(t *testing.T) {
 
 	if decodedState.LastReviewed != head2SHA {
 		t.Fatalf("LastReviewed = %q, want %q", decodedState.LastReviewed, head2SHA)
+	}
+}
+
+func TestBugbotReviewModelPanicFailsCheckWithoutCrashing(t *testing.T) {
+	t.Parallel()
+
+	baseSHA := domain.HeadSHA("0000000000000000000000000000000000000001")
+	headSHA := domain.HeadSHA("5555555555555555555555555555555555555555")
+	botLogin := "pr-review-agent[bot]"
+
+	pr := githubapp.PullRequest{
+		Number: 45,
+		Title:  "Model panic recovery",
+		State:  "open",
+		Base:   baseSHA,
+		Head:   headSHA,
+	}
+	gh := newBugbotTestGitHub(pr, botLogin)
+	gh.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
+		MergeBase: baseSHA,
+		Files: []githubapp.ChangedFile{
+			{
+				Path:   "internal/pkg/panic.go",
+				Status: "modified",
+				Patch:  "@@ -1,2 +1,3 @@\n package pkg\n+var panicCase = true\n",
+			},
+		},
+	}
+
+	model := fakeBatchModel{
+		reviewFn: func(_ context.Context, _ string) (Completion, error) {
+			panic("simulated model panic")
+		},
+	}
+
+	service := newBugbotTestService(t, gh, model, 7)
+
+	job := domain.ReviewJob{
+		DeliveryID: "delivery-bugbot-panic",
+		PullRequestRef: domain.PullRequestRef{
+			InstallationID: 99,
+			Repository:     domain.Repository{Owner: "goodkind", Name: "pr-review-agent"},
+			Number:         45,
+			Head:           headSHA,
+		},
+		CheckRunID:     41,
+		CheckRunStatus: checkRunInProgress,
+	}
+
+	err := service.run(context.Background(), job)
+	if err == nil {
+		t.Fatal("service.run() = nil, want error on model panic")
+	}
+
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+
+	if len(gh.submittedReviews) != 0 {
+		t.Fatalf("len(submittedReviews) = %d, want 0", len(gh.submittedReviews))
+	}
+
+	if len(gh.inlineComments) != 0 {
+		t.Fatalf("len(inlineComments) = %d, want 0", len(gh.inlineComments))
+	}
+
+	if len(gh.completions) != 1 {
+		t.Fatalf("len(completions) = %d, want 1", len(gh.completions))
+	}
+
+	if gh.completions[0].Conclusion != "failure" {
+		t.Fatalf("check conclusion = %q, want %q", gh.completions[0].Conclusion, "failure")
+	}
+
+	for _, comment := range gh.issueComments {
+		if decoded, ok := marker.DecodeState(comment.Body); ok && decoded.LastReviewed == headSHA {
+			t.Fatalf("LastReviewed advanced to %q on panic failure", decoded.LastReviewed)
+		}
+	}
+}
+
+func TestBugbotReviewSubmitFallbackSkipsUnanchoredLines(t *testing.T) {
+	t.Parallel()
+
+	baseSHA := domain.HeadSHA("0000000000000000000000000000000000000001")
+	headSHA := domain.HeadSHA("6666666666666666666666666666666666666666")
+	botLogin := "pr-review-agent[bot]"
+
+	pr := githubapp.PullRequest{
+		Number: 46,
+		Title:  "Submit fallback test",
+		State:  "open",
+		Base:   baseSHA,
+		Head:   headSHA,
+	}
+	gh := newBugbotTestGitHub(pr, botLogin)
+	gh.submitReviewErr = githubapp.APIError{
+		StatusCode: http.StatusUnprocessableEntity,
+		Message:    "line could not be resolved",
+	}
+	gh.createCommentErrs["internal/pkg/unanchored.go"] = githubapp.APIError{
+		StatusCode: http.StatusUnprocessableEntity,
+		Message:    "line could not be resolved",
+	}
+	gh.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
+		MergeBase: baseSHA,
+		Files: []githubapp.ChangedFile{
+			{
+				Path:   "internal/pkg/good.go",
+				Status: "modified",
+				Patch:  "@@ -1,2 +1,3 @@\n package pkg\n+var good = true\n",
+			},
+			{
+				Path:   "internal/pkg/unanchored.go",
+				Status: "modified",
+				Patch:  "@@ -1,2 +1,3 @@\n package pkg\n+var unanchored = true\n",
+			},
+		},
+	}
+
+	model := fakeBatchModel{
+		reviewFn: func(_ context.Context, _ string) (Completion, error) {
+			return Completion{
+				Model: "test-model",
+				Result: domain.ReviewResult{
+					Findings: []domain.Finding{
+						{
+							Surface:    domain.FindingFile,
+							Path:       "internal/pkg/good.go",
+							StartLine:  2,
+							EndLine:    2,
+							Title:      "Valid finding",
+							Body:       "This finding anchors cleanly.",
+							Evidence:   "var good = true",
+							Claim:      "good finding",
+							Importance: 8,
+						},
+						{
+							Surface:    domain.FindingFile,
+							Path:       "internal/pkg/unanchored.go",
+							StartLine:  2,
+							EndLine:    2,
+							Title:      "Unanchored finding",
+							Body:       "GitHub rejects this line with HTTP 422.",
+							Evidence:   "var unanchored = true",
+							Claim:      "unanchored finding",
+							Importance: 8,
+						},
+					},
+				},
+			}, nil
+		},
+	}
+
+	service := newBugbotTestService(t, gh, model, 7)
+
+	job := domain.ReviewJob{
+		DeliveryID: "delivery-bugbot-fallback",
+		PullRequestRef: domain.PullRequestRef{
+			InstallationID: 99,
+			Repository:     domain.Repository{Owner: "goodkind", Name: "pr-review-agent"},
+			Number:         46,
+			Head:           headSHA,
+		},
+		CheckRunID:     42,
+		CheckRunStatus: checkRunInProgress,
+	}
+
+	if err := service.run(context.Background(), job); err != nil {
+		t.Fatalf("service.run(): %v", err)
+	}
+
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+
+	if len(gh.submittedReviews) != 0 {
+		t.Fatalf("len(submittedReviews) = %d, want 0 after SubmitReview error", len(gh.submittedReviews))
+	}
+
+	if len(gh.inlineComments) != 1 {
+		t.Fatalf("len(inlineComments) = %d, want 1", len(gh.inlineComments))
+	}
+
+	if gh.inlineComments[0].Path != "internal/pkg/good.go" || gh.inlineComments[0].Line != 2 {
+		t.Fatalf(
+			"fallback inline comment = %s:%d, want internal/pkg/good.go:2",
+			gh.inlineComments[0].Path,
+			gh.inlineComments[0].Line,
+		)
+	}
+
+	if len(gh.completions) != 1 {
+		t.Fatalf("len(completions) = %d, want 1", len(gh.completions))
+	}
+
+	if gh.completions[0].Conclusion != checkConclusionSuccess {
+		t.Fatalf("check conclusion = %q, want %q", gh.completions[0].Conclusion, checkConclusionSuccess)
+	}
+
+	if gh.completions[0].Summary != "1 finding posted" {
+		t.Fatalf("check summary = %q, want %q", gh.completions[0].Summary, "1 finding posted")
+	}
+
+	if len(gh.issueComments) != 1 {
+		t.Fatalf("len(issueComments) = %d, want 1", len(gh.issueComments))
+	}
+
+	decodedState, ok := marker.DecodeState(gh.issueComments[0].Body)
+	if !ok {
+		t.Fatalf("state comment did not decode: %q", gh.issueComments[0].Body)
+	}
+
+	if decodedState.LastReviewed != headSHA {
+		t.Fatalf("LastReviewed = %q, want %q", decodedState.LastReviewed, headSHA)
 	}
 }

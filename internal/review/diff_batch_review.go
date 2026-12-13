@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,7 +111,30 @@ func reviewDiffBatches(
 		go func() {
 			defer wg.Done()
 
+			currentBatchIdx := -1
+
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					panicErr := fmt.Errorf("diff batch review panic: %v", recovered)
+					slog.ErrorContext(
+						ctx,
+						"diff batch worker panicked",
+						slog.Int("batch_index", currentBatchIdx),
+						slog.Any("panic", recovered),
+						slog.String("stack", string(debug.Stack())),
+						slog.String("err", panicErr.Error()),
+					)
+
+					if currentBatchIdx >= 0 && currentBatchIdx < len(outcomes) {
+						outcomes[currentBatchIdx] = singleBatchOutcome{err: panicErr}
+					}
+
+					cancelRun()
+				}
+			}()
+
 			for batchIdx := range work {
+				currentBatchIdx = batchIdx
 				if errors.Is(ctx.Err(), context.Canceled) {
 					return
 				}
