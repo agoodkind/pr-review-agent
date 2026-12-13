@@ -425,13 +425,7 @@ func TestAreaAgentPromptExcludesProseCatalog(t *testing.T) {
 
 	for _, technicalID := range technicalRules {
 		if !strings.Contains(areaSystemPrompt, string(technicalID)) {
-			t.Fatalf("AreaPolicy missing technical rule %q", technicalID)
-		}
-	}
-
-	for _, proseID := range proseRules {
-		if strings.Contains(areaSystemPrompt, string(proseID)) {
-			t.Fatalf("AreaPolicy must exclude prose rule %q", proseID)
+			t.Fatalf("AreaPolicy missing unified rule %q", technicalID)
 		}
 	}
 

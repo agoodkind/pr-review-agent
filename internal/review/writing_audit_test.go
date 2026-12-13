@@ -199,18 +199,10 @@ func TestRunProseAuditGroundsFindingsAndSkipsWhenEmpty(t *testing.T) {
 	}
 
 	proseRules := policy.Catalog().ProseIDs()
-	technicalRules := policy.Catalog().TechnicalIDs()
 
 	for _, proseID := range proseRules {
 		if !strings.Contains(proseSystemPrompt, string(proseID)) {
-			t.Fatalf("ProseAuditPolicy missing prose rule %q", proseID)
-		}
-	}
-
-	for _, techID := range technicalRules {
-		marker := "[" + string(techID) + "]"
-		if strings.Contains(proseSystemPrompt, marker) {
-			t.Fatalf("ProseAuditPolicy must exclude technical rule %s", marker)
+			t.Fatalf("ProseAuditPolicy missing unified rule %q", proseID)
 		}
 	}
 

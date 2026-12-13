@@ -1245,8 +1245,8 @@ func TestReviewSmallPullRequestFastPath(t *testing.T) {
 	}
 
 	for _, proseID := range proseRules {
-		if strings.Contains(areaSystemPrompt, string(proseID)) {
-			t.Fatalf("AreaPolicy must exclude prose rule %q", proseID)
+		if !strings.Contains(areaSystemPrompt, string(proseID)) {
+			t.Fatalf("AreaPolicy missing unified rule %q", proseID)
 		}
 	}
 

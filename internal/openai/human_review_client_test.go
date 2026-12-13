@@ -115,9 +115,8 @@ func assertHumanReviewSchemasAndPolicies(
 		t.Fatalf("AreaPolicy: %v", err)
 	}
 
-	if !strings.Contains(areaPolicy, string(technicalID)) ||
-		strings.Contains(areaPolicy, string(proseID)) {
-		t.Fatalf("AreaPolicy must include technical rules and exclude prose rules")
+	if !strings.Contains(areaPolicy, string(technicalID)) {
+		t.Fatalf("AreaPolicy must include unified rules")
 	}
 
 	prosePolicy, err := review.ProseAuditPolicy(policy, 7, nil)
@@ -125,9 +124,8 @@ func assertHumanReviewSchemasAndPolicies(
 		t.Fatalf("ProseAuditPolicy: %v", err)
 	}
 
-	if !strings.Contains(prosePolicy, string(proseID)) ||
-		strings.Contains(prosePolicy, string(technicalID)) {
-		t.Fatalf("ProseAuditPolicy must include prose rules and exclude technical rules")
+	if !strings.Contains(prosePolicy, string(proseID)) {
+		t.Fatalf("ProseAuditPolicy must include unified rules")
 	}
 
 	synthesisPolicy, err := review.SynthesisPolicy(policy)
@@ -185,9 +183,8 @@ func assertHumanReviewSchemasAndPolicies(
 	)
 	areaFindingProps := nestedMap(t, areaSchema, "properties", "findings", "items", "properties")
 	areaRuleIDs := stringSliceFromAny(t, areaFindingProps["rule_id"].(map[string]any)["enum"])
-	if !slices.Contains(areaRuleIDs, string(technicalID)) ||
-		slices.Contains(areaRuleIDs, string(proseID)) {
-		t.Fatalf("Area schema rule_id enum leaked prose rules: %v", areaRuleIDs)
+	if !slices.Contains(areaRuleIDs, string(technicalID)) {
+		t.Fatalf("Area schema rule_id enum missing unified rules: %v", areaRuleIDs)
 	}
 
 	areaSurfaces := stringSliceFromAny(t, areaFindingProps["surface"].(map[string]any)["enum"])
@@ -206,9 +203,8 @@ func assertHumanReviewSchemasAndPolicies(
 	)
 	proseFindingProps := nestedMap(t, proseSchema, "properties", "findings", "items", "properties")
 	proseRuleIDs := stringSliceFromAny(t, proseFindingProps["rule_id"].(map[string]any)["enum"])
-	if !slices.Contains(proseRuleIDs, string(proseID)) ||
-		slices.Contains(proseRuleIDs, string(technicalID)) {
-		t.Fatalf("Prose schema rule_id enum leaked technical rules: %v", proseRuleIDs)
+	if !slices.Contains(proseRuleIDs, string(proseID)) {
+		t.Fatalf("Prose schema rule_id enum missing unified rules: %v", proseRuleIDs)
 	}
 
 	proseSurfaces := stringSliceFromAny(t, proseFindingProps["surface"].(map[string]any)["enum"])
@@ -612,11 +608,11 @@ func assertRuleIDSeparationAndFallback(
 		t,
 		map[string]any{
 			"inspection_requests": []any{},
-			"summary":             "Incorrectly emitted prose rule during area review.",
+			"summary":             "Incorrectly emitted unknown rule during area review.",
 			"cross_area_notes":    []string{},
 			"findings": []map[string]any{
 				{
-					"rule_id":           string(proseID),
+					"rule_id":           "unknown_rule_id",
 					"surface":           "file",
 					"commit_sha":        "",
 					"correction_action": "none",
@@ -685,13 +681,13 @@ func assertRuleIDSeparationAndFallback(
 		)
 	}
 
-	// AuditProse rejects technical rule ID from primary and falls back to secondary.
+	// AuditProse rejects unknown rule ID from primary and falls back to secondary.
 	techRuleInProseJSON := mustJSON(
 		t,
 		map[string]any{
 			"findings": []map[string]any{
 				{
-					"rule_id":           string(technicalID),
+					"rule_id":           "unknown_rule_id",
 					"surface":           "file",
 					"commit_sha":        "",
 					"correction_action": "none",
