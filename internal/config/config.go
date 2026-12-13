@@ -97,6 +97,10 @@ const (
 	// DefaultReviewMaxChunks is a legacy compatibility default that the hybrid
 	// review pipeline ignores.
 	DefaultReviewMaxChunks = 60
+	// DefaultReviewTimeout is the hard wall clock deadline for one review run.
+	DefaultReviewTimeout = 5 * time.Minute
+	// DefaultProviderAttemptTimeout is the default timeout for one provider attempt.
+	DefaultProviderAttemptTimeout = 60 * time.Second
 	// DefaultReviewChunkTimeout is the timeout for one model call. The
 	// measured worst completed call was 2m19s.
 	DefaultReviewChunkTimeout = 5 * time.Minute

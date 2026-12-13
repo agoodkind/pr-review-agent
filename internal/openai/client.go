@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	openaigo "github.com/openai/openai-go/v4"
@@ -89,6 +90,8 @@ type Client struct {
 	budgetSigningKey        []byte
 	budgetReportPolicy      quota.ReportPolicy
 	usageQueryTimeout       time.Duration
+	budgetMu                sync.Mutex
+	exhaustedBudgets        map[string]exhaustedBudget
 	httpClient              *http.Client
 	now                     clock.Clock
 	maximumRequestBytes     int
@@ -126,6 +129,8 @@ func NewClient(cfg config.Config, httpClient *http.Client) *Client {
 		budgetSigningKey:        cfg.GitHubWebhookSecret,
 		budgetReportPolicy:      cfg.BudgetReportPolicy(),
 		usageQueryTimeout:       cfg.UsageQueryTimeout(),
+		budgetMu:                sync.Mutex{},
+		exhaustedBudgets:        make(map[string]exhaustedBudget),
 		httpClient:              httpClient,
 		now:                     clock.System,
 		maximumRequestBytes:     cfg.PromptBytes(),
@@ -490,15 +495,26 @@ func (client *Client) complete(
 			return "", errors.Join(append(failures, parentErr)...)
 		}
 
-		_, model, budget, attemptErr := client.attemptCompletion(
-			ctx,
-			target,
-			prompt,
-			instructions,
-			schemaName,
-			schema,
-			accept,
+		var (
+			model      string
+			budget     budgetSnapshot
+			attemptErr error
 		)
+		if cachedBudget, exhausted := client.localBudgetExhausted(target); exhausted {
+			budget = cachedBudget
+			attemptErr = budgetFailure(target, cachedBudget, errDailyTokenLimitExhausted)
+		} else {
+			_, model, budget, attemptErr = client.attemptCompletion(
+				ctx,
+				target,
+				prompt,
+				instructions,
+				schemaName,
+				schema,
+				accept,
+			)
+		}
+
 		if attemptErr == nil {
 			client.recordProviderAttempt(ctx, target, budget, nil, false)
 			return model, nil
