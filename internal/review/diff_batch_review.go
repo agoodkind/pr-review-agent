@@ -161,11 +161,7 @@ func reviewDiffBatches(
 	timedOut := timedOutHit.Load() || errors.Is(ctx.Err(), context.DeadlineExceeded)
 
 	for _, outcome := range outcomes {
-		if errors.Is(outcome.err, context.Canceled) {
-			return batchReviewResult{}, context.Canceled
-		}
-
-		if outcome.err != nil && firstErr == nil {
+		if outcome.err != nil && !errors.Is(outcome.err, context.Canceled) && firstErr == nil {
 			firstErr = outcome.err
 		}
 
@@ -301,13 +297,17 @@ func reviewSingleDiffBatch(
 }
 
 func classifyBatchError(parentCtx context.Context, err error) singleBatchOutcome {
-	if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+	if errors.Is(parentCtx.Err(), context.Canceled) {
 		return singleBatchOutcome{err: context.Canceled}
 	}
 
 	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) ||
 		errors.Is(err, context.DeadlineExceeded) {
 		return singleBatchOutcome{timedOut: true}
+	}
+
+	if errors.Is(err, context.Canceled) {
+		return singleBatchOutcome{}
 	}
 
 	return singleBatchOutcome{err: err}
@@ -345,7 +345,7 @@ func loadValidatedReferencedFiles(
 			continue
 		}
 
-		if !strings.Contains(batchBody, target) {
+		if !diffBodyReferencesPath(batchBody, target) {
 			continue
 		}
 
@@ -371,13 +371,17 @@ func loadValidatedReferencedFiles(
 			head,
 		)
 		if err != nil {
-			if errors.Is(parentCtx.Err(), context.Canceled) || errors.Is(err, context.Canceled) {
+			if errors.Is(parentCtx.Err(), context.Canceled) {
 				return "", false, context.Canceled
 			}
 
 			if errors.Is(parentCtx.Err(), context.DeadlineExceeded) ||
 				errors.Is(err, context.DeadlineExceeded) {
 				return strings.Join(sections, "\n"), true, nil
+			}
+
+			if errors.Is(err, context.Canceled) {
+				return "", false, nil
 			}
 
 			continue
@@ -414,6 +418,54 @@ func loadValidatedReferencedFiles(
 	}
 
 	return strings.Join(sections, "\n"), false, nil
+}
+
+func diffBodyReferencesPath(batchBody string, target string) bool {
+	if target == "" {
+		return false
+	}
+
+	offset := 0
+	for offset <= len(batchBody)-len(target) {
+		idx := strings.Index(batchBody[offset:], target)
+		if idx < 0 {
+			return false
+		}
+
+		start := offset + idx
+		end := start + len(target)
+
+		beforeOK := start == 0 || !isPathOrIdentByte(batchBody[start-1])
+		afterOK := end == len(batchBody) || !isPathOrIdentByte(batchBody[end])
+		if beforeOK && afterOK {
+			return true
+		}
+
+		offset = start + 1
+	}
+
+	return false
+}
+
+func isPathOrIdentByte(character byte) bool {
+	if character >= 'a' && character <= 'z' {
+		return true
+	}
+
+	if character >= 'A' && character <= 'Z' {
+		return true
+	}
+
+	if character >= '0' && character <= '9' {
+		return true
+	}
+
+	switch character {
+	case '_', '.', '/', '-':
+		return true
+	default:
+		return false
+	}
 }
 
 func isSafeReferencedFilePath(filePath string) bool {

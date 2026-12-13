@@ -408,6 +408,9 @@ func TestReferencedFileLookupRunsAtMostOneFollowUpAndRejectsTraversal(t *testing
 	source.files["internal/auth/helper.go"] = githubapp.FileContent{
 		Data: []byte("package auth\nfunc VerifyToken(tok string) bool { return tok != \"\" }\n"),
 	}
+	source.files["auth/helper.go"] = githubapp.FileContent{
+		Data: []byte("package auth\nfunc PartialMatchShouldNotLoad() {}\n"),
+	}
 	source.files["internal/auth/secret.bin"] = githubapp.FileContent{
 		Data: []byte{0x00, 0x01, 0x02, 0xff},
 	}
@@ -457,6 +460,11 @@ func TestReferencedFileLookupRunsAtMostOneFollowUpAndRejectsTraversal(t *testing
 							Operation: InspectionReadFile,
 							Target:    "/etc/passwd",
 							Reason:    "leading slash attempt",
+						},
+						{
+							Operation: InspectionReadFile,
+							Target:    "auth/helper.go",
+							Reason:    "partial substring match must be rejected",
 						},
 						{
 							Operation: InspectionReadFile,
@@ -538,7 +546,7 @@ func TestReferencedFileLookupRunsAtMostOneFollowUpAndRejectsTraversal(t *testing
 	reads := source.recordedReads()
 	for _, readPath := range reads {
 		if readPath == "../etc/passwd" || readPath == "/etc/passwd" ||
-			readPath == "internal/unrelated/other.go" {
+			readPath == "auth/helper.go" || readPath == "internal/unrelated/other.go" {
 			t.Fatalf("rejected path %q was passed to ReadFileAtRef", readPath)
 		}
 	}
@@ -657,5 +665,65 @@ func TestDeadlineExpiryReturnsCollectedFindingsWithoutPartialNote(t *testing.T) 
 	_, cancelErr := reviewDiffBatches(canceledCtx, model, nil, ref, headSHA, plan, policy, 2)
 	if !errors.Is(cancelErr, context.Canceled) {
 		t.Fatalf("reviewDiffBatches(canceled) err = %v, want context.Canceled", cancelErr)
+	}
+}
+
+func TestParallelBatchErrorPreservesOriginErrorOverSiblingCancel(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	ref := testPullRequestRef()
+	headSHA := domain.HeadSHA("head-sha-err")
+	errProviderFailure := errors.New("provider failure")
+
+	plan := incrementalDiffPlan{
+		Batches: []diffBatch{
+			{
+				Index: 1,
+				Files: []diff.ManifestFile{
+					{
+						Path:   "internal/sibling/wait.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package sibling\n+var waiting = true\n",
+					},
+				},
+			},
+			{
+				Index: 2,
+				Files: []diff.ManifestFile{
+					{
+						Path:   "internal/failing/fail.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package failing\n+var failing = true\n",
+					},
+				},
+			},
+		},
+	}
+
+	siblingStarted := make(chan struct{})
+
+	model := fakeBatchModel{
+		reviewFn: func(ctx context.Context, prompt string) (Completion, error) {
+			if strings.Contains(prompt, "internal/sibling/wait.go") {
+				close(siblingStarted)
+				<-ctx.Done()
+
+				return Completion{}, ctx.Err()
+			}
+
+			<-siblingStarted
+
+			return Completion{}, errProviderFailure
+		},
+	}
+
+	_, err := reviewDiffBatches(context.Background(), model, nil, ref, headSHA, plan, policy, 2)
+	if !errors.Is(err, errProviderFailure) {
+		t.Fatalf("reviewDiffBatches() err = %v, want %v", err, errProviderFailure)
+	}
+
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("reviewDiffBatches() returned context.Canceled instead of %v", errProviderFailure)
 	}
 }
