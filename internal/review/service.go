@@ -154,8 +154,8 @@ func NewService(
 		reviewMaxChunks = config.DefaultReviewMaxChunks
 	}
 
-	if chunkTimeout <= 0 {
-		chunkTimeout = config.DefaultReviewChunkTimeout
+	if chunkTimeout <= 0 || chunkTimeout > config.DefaultProviderAttemptTimeout {
+		chunkTimeout = config.DefaultProviderAttemptTimeout
 	}
 
 	return &Service{
@@ -189,9 +189,8 @@ func NewService(
 // capture is published in the check run body. A reader who opens a failed check
 // therefore sees what the review did, not only the stage that failed.
 //
-// The run carries no deadline of its own. Admission is what bounds it, and the
-// only clock inside it is the per chunk timeout, so a review can never run out
-// of time part way through and lose the chunks it already read.
+// Each run is bounded by config.DefaultReviewTimeout and may be preempted by a
+// newer commit on the same pull request.
 func (service *Service) run(parent context.Context, job domain.ReviewJob) error {
 	recorder := runlog.NewRecorder()
 	logger := slog.New(runlog.Tee(service.logger.Handler(), recorder)).With(
@@ -207,6 +206,9 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 	// be reading what the process booted with rather than what this delivery
 	// asked for, which is the whole failure this carrying exists to end.
 	settings := service.settingsFor(job)
+	if settings.chunkTimeout <= 0 || settings.chunkTimeout > config.DefaultProviderAttemptTimeout {
+		settings.chunkTimeout = config.DefaultProviderAttemptTimeout
+	}
 	ctx = modelrequest.WithMaximumBytes(ctx, settings.maximumPromptBytes)
 	logger.InfoContext(
 		ctx,
@@ -224,8 +226,20 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 		return errors.New("review check was not admitted")
 	}
 
-	unlock := service.locker.Lock(job.Key())
-	defer unlock()
+	runCtx, release := service.locker.AcquirePreemptive(parent, job.Key())
+	defer release()
+
+	if parent.Err() != nil {
+		return parent.Err()
+	}
+
+	reviewCtx, cancelDeadline := context.WithTimeout(runCtx, config.DefaultReviewTimeout)
+	defer cancelDeadline()
+
+	reviewCtx = gklog.WithLogger(reviewCtx, logger)
+	reviewCtx = withRecorder(reviewCtx, recorder)
+	reviewCtx = withShutdown(reviewCtx, parent)
+	reviewCtx = modelrequest.WithMaximumBytes(reviewCtx, settings.maximumPromptBytes)
 
 	var outcome domain.AssessmentOutcome
 
@@ -242,7 +256,14 @@ func (service *Service) run(parent context.Context, job domain.ReviewJob) error 
 		ExternalID: "",
 	}
 
-	return service.runLocked(ctx, job, checkRun, settings)
+	if runCtx.Err() != nil && parent.Err() == nil {
+		pubCtx, cancelPub := service.publicationContext(reviewCtx)
+		defer cancelPub()
+
+		return service.cancelCheck(pubCtx, job, checkRun.ID)
+	}
+
+	return service.runLocked(reviewCtx, runCtx, parent, job, checkRun, settings)
 }
 
 // Admit creates or resumes the visible review check.
@@ -330,6 +351,8 @@ func (service *Service) Reject(parent context.Context, job domain.ReviewJob, cau
 
 func (service *Service) runLocked(
 	ctx context.Context,
+	runCtx context.Context,
+	parent context.Context,
 	job domain.ReviewJob,
 	checkRun githubapp.CheckRun,
 	settings reviewSettings,
@@ -342,6 +365,21 @@ func (service *Service) runLocked(
 
 	progress.usage = usage
 	defer service.finalizeFailure(ctx, job, checkRun.ID, progress, &runErr)
+	defer func() {
+		if runCtx.Err() == nil || parent.Err() != nil {
+			return
+		}
+
+		var reported *reportedFailureError
+		if runErr == nil || errors.As(runErr, &reported) {
+			return
+		}
+
+		pubCtx, cancelPub := service.publicationContext(ctx)
+		defer cancelPub()
+
+		runErr = service.cancelCheck(pubCtx, job, checkRun.ID)
+	}()
 	defer func() {
 		recovered := recover()
 		if recovered == nil {
