@@ -250,6 +250,193 @@ func BuildManifest(
 	}, nil
 }
 
+// BuildIncrementalDiff builds a manifest containing only the files to review.
+//
+// When lastReviewed is non-empty and is an ancestor of pullRequest.Head, the
+// function compares lastReviewed..pullRequest.Head directly and constructs
+// ManifestFile entries only for files changed in that delta. When lastReviewed
+// is empty, unreachable, or not an ancestor of pullRequest.Head, the function
+// falls back to comparing merge_base..pullRequest.Head.
+//
+// Example:
+//
+//	manifest, err := BuildIncrementalDiff(
+//		ctx,
+//		source,
+//		ref,
+//		pullRequest,
+//		lastReviewed,
+//		policy,
+//	)
+//	if err != nil {
+//		return err
+//	}
+//	_ = manifest.Files
+func BuildIncrementalDiff(
+	ctx context.Context,
+	source ManifestSource,
+	ref domain.PullRequestRef,
+	pullRequest githubapp.PullRequest,
+	lastReviewed domain.HeadSHA,
+	policy reviewrules.Policy,
+) (Manifest, error) {
+	if source == nil {
+		return Manifest{}, errManifestSourceRequired
+	}
+
+	if pullRequest.Base == "" {
+		return Manifest{}, errManifestBaseRequired
+	}
+
+	if pullRequest.Head == "" {
+		return Manifest{}, errManifestHeadRequired
+	}
+
+	comparison, useIncremental, err := compareIncrementalOrFull(
+		ctx,
+		source,
+		ref,
+		pullRequest,
+		lastReviewed,
+	)
+	if err != nil {
+		return Manifest{}, err
+	}
+
+	mergeBase := comparison.MergeBase
+	if mergeBase == "" {
+		if useIncremental {
+			mergeBase = lastReviewed
+		} else {
+			mergeBase = pullRequest.Base
+		}
+	}
+
+	builder := &manifestBuilder{
+		source:      source,
+		ref:         ref,
+		pullRequest: pullRequest,
+		mergeBase:   mergeBase,
+		attrCache:   newManifestAttributeCache(source, ref),
+		policy:      policy,
+	}
+
+	commits, err := builder.loadCommits(ctx)
+	if err != nil {
+		return Manifest{}, err
+	}
+
+	sortedFiles := slices.Clone(comparison.Files)
+	slices.SortFunc(
+		sortedFiles,
+		func(left githubapp.ChangedFile, right githubapp.ChangedFile) int {
+			return strings.Compare(left.Path, right.Path)
+		},
+	)
+
+	manifestFiles := make([]ManifestFile, 0, len(sortedFiles))
+
+	for _, changedFile := range sortedFiles {
+		manifestFile, buildErr := builder.buildFile(ctx, changedFile, true)
+		if buildErr != nil {
+			return Manifest{}, buildErr
+		}
+
+		manifestFiles = append(manifestFiles, manifestFile)
+	}
+
+	repoGuidance, err := builder.loadRepoGuidance(ctx)
+	if err != nil {
+		return Manifest{}, err
+	}
+
+	return Manifest{
+		PullRequest:  pullRequest,
+		MergeBase:    mergeBase,
+		LastReviewed: lastReviewed,
+		Files:        manifestFiles,
+		Commits:      commits,
+		Metadata:     PullRequestMetadata(pullRequest, commits),
+		RepoGuidance: repoGuidance,
+	}, nil
+}
+
+func compareIncrementalOrFull(
+	ctx context.Context,
+	source ManifestSource,
+	ref domain.PullRequestRef,
+	pullRequest githubapp.PullRequest,
+	lastReviewed domain.HeadSHA,
+) (githubapp.Comparison, bool, error) {
+	if lastReviewed != "" {
+		var (
+			delta githubapp.Comparison
+			err   error
+		)
+
+		if incremental, available := source.(incrementalSource); available {
+			delta, err = incremental.CompareIncremental(
+				ctx,
+				ref.InstallationID,
+				ref.Repository,
+				lastReviewed,
+				pullRequest,
+			)
+		} else {
+			delta, err = source.CompareTrees(
+				ctx,
+				ref.InstallationID,
+				ref.Repository,
+				lastReviewed,
+				pullRequest.Head,
+			)
+		}
+
+		if err == nil {
+			if delta.MergeBase == lastReviewed {
+				return delta, true, nil
+			}
+
+			slog.WarnContext(
+				ctx,
+				"Previous reviewed commit diverged from head; falling back to full pull request diff",
+				slog.String("last_reviewed", string(lastReviewed)),
+				slog.String("merge_base", string(delta.MergeBase)),
+			)
+		} else {
+			if ctx.Err() != nil {
+				return githubapp.Comparison{}, false, fmt.Errorf("compare incremental delta: %w", err)
+			}
+
+			if !manifestBaseUnreachable(err) {
+				return githubapp.Comparison{}, false, fmt.Errorf("compare incremental delta: %w", err)
+			}
+
+			slog.WarnContext(
+				ctx,
+				"Previous reviewed commit is unreachable; falling back to full pull request diff",
+				slog.String("last_reviewed", string(lastReviewed)),
+				slog.String("err", err.Error()),
+			)
+		}
+	}
+
+	comparison, err := source.CompareTrees(
+		ctx,
+		ref.InstallationID,
+		ref.Repository,
+		pullRequest.Base,
+		pullRequest.Head,
+	)
+	if err != nil {
+		slog.WarnContext(ctx, "Compare pull request trees failed", "err", err)
+
+		return githubapp.Comparison{}, false, fmt.Errorf("compare pull request trees: %w", err)
+	}
+
+	return comparison, false, nil
+}
+
 // ReadFileDiff formats a manifest file's unified diff and returns its anchors.
 //
 // Pass hunkIndex, startLine, and endLine as zero to read the complete patch.
