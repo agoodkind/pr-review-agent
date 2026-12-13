@@ -520,7 +520,7 @@ func TestBuildManifestHandles350FilesAnd300Commits(t *testing.T) {
 			commitIndex,
 			commitIndex,
 		)
-		headSHA = source.commit(
+		_ = source.commit(
 			t,
 			map[string][]byte{filePath: []byte(content)},
 			fmt.Sprintf("Add module %03d", commitIndex),

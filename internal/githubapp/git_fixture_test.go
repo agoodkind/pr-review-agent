@@ -487,7 +487,7 @@ func serveGitFixture(
 		fixture.haves = append(fixture.haves, bytes.Count(payload, []byte("have ")))
 		upload := packp.NewUploadPackRequest()
 
-		decodeError := upload.UploadRequest.Decode(bytes.NewReader(payload))
+		decodeError := upload.Decode(bytes.NewReader(payload))
 		if decodeError != nil {
 			t.Error(decodeError)
 			http.Error(writer, "The Git request cannot be decoded", http.StatusBadRequest)

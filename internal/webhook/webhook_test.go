@@ -228,9 +228,9 @@ func reviewCommentPayloadBody(action string, inReplyToID int64) []byte {
 	return body
 }
 
-func TestParseEventAcceptsInlineFindingReplies(t *testing.T) {
+func TestParseEventIgnoresInlineFindingReplies(t *testing.T) {
 	for _, action := range []string{"created", "edited"} {
-		event, supported, err := ParseEvent(
+		_, supported, err := ParseEvent(
 			"pull_request_review_comment",
 			"delivery-reply",
 			reviewCommentPayloadBody(action, 99),
@@ -239,9 +239,8 @@ func TestParseEventAcceptsInlineFindingReplies(t *testing.T) {
 			t.Fatalf("action %s: %v", action, err)
 		}
 
-		if !supported || event.ThreadRootCommentID != 99 || !event.RefreshVerdict ||
-			event.Job().ThreadRootCommentID != 99 || !event.Job().RefreshVerdict {
-			t.Fatalf("action %s: event = %+v, want a thread reply job", action, event)
+		if supported {
+			t.Fatalf("action %s: want ignored", action)
 		}
 	}
 

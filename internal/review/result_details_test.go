@@ -50,9 +50,9 @@ func TestReviewDetailsPreserveMultilineErrorText(t *testing.T) {
 		t.Fatalf("Review details changed the error text: %q", encoded)
 	}
 
-	markdownParser := goldmarkparser.New(goldmarkparser.WithExtensions(extension.GFMParser))
+	markdownParser := goldmarkparser.New(goldmarkparser.WithExtensions(extension.NewGFMParser()))
 	markdownRenderer := goldmarkhtml.New(
-		goldmarkhtml.WithExtensions(extension.GFMHTMLRenderer),
+		goldmarkhtml.WithExtensions(extension.NewGFMHTMLRenderer()),
 		goldmarkhtml.WithUnsafe(),
 	)
 	source := []byte(body)

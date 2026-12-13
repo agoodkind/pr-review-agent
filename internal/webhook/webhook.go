@@ -139,22 +139,6 @@ func (action pullRequestAction) supported() bool {
 	}
 }
 
-type reviewCommentAction string
-
-const (
-	actionReviewCommentCreated reviewCommentAction = "created"
-	actionReviewCommentEdited  reviewCommentAction = "edited"
-)
-
-func (action reviewCommentAction) supported() bool {
-	switch action {
-	case actionReviewCommentCreated, actionReviewCommentEdited:
-		return true
-	default:
-		return false
-	}
-}
-
 func emptyEvent() PullRequestEvent {
 	return PullRequestEvent{
 		Action:              "",
@@ -176,8 +160,7 @@ func emptyEvent() PullRequestEvent {
 type githubEventType string
 
 const (
-	eventPullRequest   githubEventType = "pull_request"
-	eventReviewComment githubEventType = "pull_request_review_comment"
+	eventPullRequest githubEventType = "pull_request"
 )
 
 // ParseEvent parses any supported webhook delivery into a pull request event.
@@ -185,8 +168,6 @@ func ParseEvent(eventType string, deliveryID string, body []byte) (PullRequestEv
 	switch githubEventType(eventType) {
 	case eventPullRequest:
 		return ParsePullRequest(eventType, deliveryID, body)
-	case eventReviewComment:
-		return ParseReviewComment(eventType, deliveryID, body)
 	default:
 		return emptyEvent(), false, nil
 	}
@@ -305,39 +286,6 @@ func mentionsBot(body string, botLogin string) bool {
 func isLoginCharacter(character byte) bool {
 	return character >= 'a' && character <= 'z' ||
 		character >= '0' && character <= '9' || character == '-' || character == '_'
-}
-
-// ParseReviewComment accepts a reply on an inline finding so the reviewer can
-// weigh the latest discussion without waiting for another push.
-func ParseReviewComment(
-	eventType string,
-	deliveryID string,
-	body []byte,
-) (PullRequestEvent, bool, error) {
-	if githubEventType(eventType) != eventReviewComment {
-		return emptyEvent(), false, nil
-	}
-
-	payload, ok, err := decodePayload(deliveryID, body)
-	if !ok {
-		return emptyEvent(), false, err
-	}
-
-	if !reviewCommentAction(payload.Action).supported() {
-		return emptyEvent(), false, nil
-	}
-
-	if payload.Comment.InReplyToID == 0 || payload.PullRequest.Draft {
-		return emptyEvent(), false, nil
-	}
-
-	event, supported, err := eventFromPayload(deliveryID, payload, false)
-	if supported && err == nil {
-		event.ThreadRootCommentID = payload.Comment.InReplyToID
-		event.RefreshVerdict = true
-	}
-
-	return event, supported, err
 }
 
 // ParsePullRequest parses a supported pull request webhook payload.

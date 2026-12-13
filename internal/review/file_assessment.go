@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"strings"
 
 	"goodkind.io/pr-review-agent/internal/domain"
 )
@@ -103,77 +101,4 @@ func fileAssessmentMarkerBytes(prefix string, payloadBytes int) int {
 	return len(prefix) + base64.RawURLEncoding.EncodedLen(payloadBytes) + len(
 		fileAssessmentMarkerEnd,
 	)
-}
-
-func decodeFileAssessments(body string) []domain.FileAssessment {
-	_, payload, compressed := strings.Cut(body, compressedAssessmentPrefix)
-	if !compressed {
-		var found bool
-		_, payload, found = strings.Cut(body, fileAssessmentMarkerPrefix)
-		if !found {
-			return nil
-		}
-	}
-
-	payload, _, found := strings.Cut(payload, fileAssessmentMarkerEnd)
-	if !found {
-		return nil
-	}
-
-	decoded, err := base64.RawURLEncoding.DecodeString(payload)
-	if err != nil {
-		return nil
-	}
-
-	if compressed {
-		decoded, err = readCompressedFileAssessments(decoded)
-		if err != nil {
-			return nil
-		}
-	}
-
-	var assessments []domain.FileAssessment
-	if err := json.Unmarshal(decoded, &assessments); err != nil {
-		return nil
-	}
-
-	seen := make(map[string]bool)
-
-	for _, assessment := range assessments {
-		if assessment.Validate() != nil || seen[assessment.Path] ||
-			(assessment.Action == domain.FileActionExclude && !assessment.PermitsContentExclusion()) {
-			return nil
-		}
-
-		seen[assessment.Path] = true
-	}
-
-	return assessments
-}
-
-func readCompressedFileAssessments(payload []byte) ([]byte, error) {
-	reader, err := gzip.NewReader(bytes.NewReader(payload))
-	if err != nil {
-		slog.Warn("Could not open compressed file assessments", "err", err)
-
-		return nil, fmt.Errorf("open compressed file assessments: %w", err)
-	}
-
-	decoded, err := io.ReadAll(io.LimitReader(reader, maximumAssessmentDecodedBytes+1))
-	if err := errors.Join(err, reader.Close()); err != nil {
-		slog.Warn("Could not read compressed file assessments", "err", err)
-
-		return nil, fmt.Errorf("read compressed file assessments: %w", err)
-	}
-
-	if len(decoded) > maximumAssessmentDecodedBytes {
-		return nil, fmt.Errorf(
-			"%w: decoded %d bytes exceeds %d",
-			errAssessmentPersistenceLimit,
-			len(decoded),
-			maximumAssessmentDecodedBytes,
-		)
-	}
-
-	return decoded, nil
 }

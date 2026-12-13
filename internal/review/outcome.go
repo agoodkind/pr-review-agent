@@ -78,18 +78,6 @@ func failureNames(cause error) []string {
 	return names
 }
 
-func persistVerdictOutcome(ctx context.Context, checkID int64, summary *Summary) error {
-	disposition := domain.AssessmentCompleted
-	if summary.Decision == domain.ReviewDecisionComment {
-		disposition = domain.AssessmentDeclined
-	}
-
-	var err error
-	summary.Outcome, err = persistRecordedOutcome(ctx, checkID, disposition, summary, nil, 0)
-
-	return err
-}
-
 func persistFailedOutcome(
 	ctx context.Context,
 	checkID int64,

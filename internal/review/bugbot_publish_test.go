@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/config"
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -233,7 +234,7 @@ func (gh *bugbotTestGitHub) DismissReview(
 	reviewID int64,
 	_ string,
 ) (githubapp.Review, error) {
-	return githubapp.Review{ID: reviewID, State: reviewStateDismissed}, nil
+	return githubapp.Review{ID: reviewID, State: "DISMISSED"}, nil
 }
 
 func (gh *bugbotTestGitHub) FindReviewDismissal(
@@ -631,7 +632,7 @@ func TestBugbotReviewDeadlinePostsCollectedFindingsWithoutPartialNote(t *testing
 								EndLine:    2,
 								Title:      "Fast batch defect",
 								Body:       "Collected before deadline.",
-								Evidence:   "var fast",
+								Evidence:   "var fast = \"" + patchPadding + "\"",
 								Claim:      "fast batch defect",
 								Importance: 9,
 							},
@@ -1073,5 +1074,113 @@ func TestBugbotReviewSubmitFallbackSkipsUnanchoredLines(t *testing.T) {
 
 	if decodedState.LastReviewed != headSHA {
 		t.Fatalf("LastReviewed = %q, want %q", decodedState.LastReviewed, headSHA)
+	}
+}
+
+func TestSelectBugbotFindingsFiltersUngroundedAndOutOfHunk(t *testing.T) {
+	t.Parallel()
+
+	manifest := diff.Manifest{
+		Files: []diff.ManifestFile{
+			{
+				Path:  "internal/auth/check.go",
+				Patch: "@@ -1,2 +1,3 @@\n package auth\n+func check() {}\n",
+				ChangedRightLines: map[int]struct{}{
+					2: {},
+				},
+				ChangedRightHunks: map[int]int{
+					2: 1,
+				},
+			},
+		},
+	}
+
+	findings := []domain.Finding{
+		{
+			Surface:    domain.FindingFile,
+			Path:       "internal/auth/check.go",
+			StartLine:  2,
+			EndLine:    2,
+			Title:      "Valid grounded finding",
+			Body:       "Valid finding body.",
+			Evidence:   "func check() {}",
+			Claim:      "valid claim",
+			Importance: 8,
+		},
+		{
+			Surface:    domain.FindingFile,
+			Path:       "internal/auth/check.go",
+			StartLine:  2,
+			EndLine:    2,
+			Title:      "Fabricated evidence finding",
+			Body:       "Fabricated body.",
+			Evidence:   "func nonexistent() {}",
+			Claim:      "fabricated claim",
+			Importance: 9,
+		},
+		{
+			Surface:    domain.FindingFile,
+			Path:       "internal/auth/check.go",
+			StartLine:  99,
+			EndLine:    99,
+			Title:      "Out of hunk finding",
+			Body:       "Out of hunk body.",
+			Evidence:   "func check() {}",
+			Claim:      "out of hunk claim",
+			Importance: 9,
+		},
+	}
+
+	selected := selectBugbotFindings(
+		context.Background(),
+		manifest,
+		findings,
+		nil,
+		"pr-review-agent[bot]",
+		7,
+	)
+	if len(selected) != 1 {
+		t.Fatalf("len(selected) = %d, want 1", len(selected))
+	}
+
+	if selected[0].Title != "Valid grounded finding" {
+		t.Fatalf("selected[0].Title = %q, want %q", selected[0].Title, "Valid grounded finding")
+	}
+}
+
+func TestPublicationContextCancelsOnPreemptionWhileShutdownOnlyStaysActive(t *testing.T) {
+	t.Parallel()
+
+	shutdownCtx, cancelShutdown := context.WithCancel(context.Background())
+	defer cancelShutdown()
+
+	runCtx, cancelRun := context.WithCancel(shutdownCtx)
+	reviewCtx, cancelDeadline := context.WithTimeout(runCtx, 5*time.Millisecond)
+	defer cancelDeadline()
+
+	reviewCtx = withShutdown(reviewCtx, shutdownCtx)
+	reviewCtx = withPreemption(reviewCtx, runCtx)
+
+	service := &Service{
+		publicationTimeout:     time.Second,
+		checkCompletionTimeout: time.Second,
+	}
+
+	pubCtx, cancelPub := service.publicationContext(reviewCtx)
+	defer cancelPub()
+
+	cancelCtx, cancelShutdownOnly := service.shutdownOnlyContext(reviewCtx)
+	defer cancelShutdownOnly()
+
+	cancelRun()
+
+	select {
+	case <-pubCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("publicationContext did not cancel when runCtx was preempted")
+	}
+
+	if cancelCtx.Err() != nil {
+		t.Fatalf("shutdownOnlyContext err = %v, want nil after preemption", cancelCtx.Err())
 	}
 }

@@ -78,11 +78,6 @@ func reviewDiffBatches(
 		}, nil
 	}
 
-	systemPrompt, err := policy.UnifiedReviewSystemPrompt(reviewrules.PromptData{})
-	if err != nil {
-		return batchReviewResult{}, fmt.Errorf("render unified review system prompt: %w", err)
-	}
-
 	if concurrency <= 0 {
 		concurrency = defaultDiffBatchConcurrency
 	}
@@ -159,7 +154,6 @@ func reviewDiffBatches(
 					head,
 					plan.Batches[batchIdx],
 					totalBatches,
-					systemPrompt,
 					policy,
 				)
 				outcomes[batchIdx] = outcome
@@ -196,7 +190,7 @@ func reviewDiffBatches(
 		}
 	}
 
-	if firstErr != nil && !timedOut {
+	if firstErr != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return batchReviewResult{}, firstErr
 	}
 
@@ -214,7 +208,6 @@ func reviewSingleDiffBatch(
 	head domain.HeadSHA,
 	batch diffBatch,
 	totalBatches int,
-	systemPrompt string,
 	policy reviewrules.Policy,
 ) singleBatchOutcome {
 	batchBody := formatDiffBatchBody(batch)
@@ -222,8 +215,8 @@ func reviewSingleDiffBatch(
 		reviewrules.PromptData{
 			Index:   batch.Index,
 			Total:   totalBatches,
-			Anchors: buildDiffBatchAnchors(batch),
-			Input:   batchBody,
+			Anchors: policy.WrapUntrusted(buildDiffBatchAnchors(batch)),
+			Input:   policy.WrapUntrusted(batchBody),
 		},
 	)
 	if err != nil {
@@ -232,9 +225,7 @@ func reviewSingleDiffBatch(
 		}
 	}
 
-	prompt := systemPrompt + "\n\n" + inputPrompt
-
-	completion, err := model.Review(runCtx, prompt)
+	completion, err := model.Review(runCtx, inputPrompt)
 	if err != nil {
 		return classifyBatchError(parentCtx, err)
 	}
@@ -296,9 +287,9 @@ func reviewSingleDiffBatch(
 		return outcome
 	}
 
-	followUpPrompt := prompt +
+	followUpPrompt := inputPrompt +
 		"\n\nReferenced files at head (final turn; do not request additional files):\n\n" +
-		snippets
+		policy.WrapUntrusted(snippets)
 
 	followUp, followUpErr := model.Review(runCtx, followUpPrompt)
 	if followUpErr != nil {
@@ -327,8 +318,7 @@ func classifyBatchError(parentCtx context.Context, err error) singleBatchOutcome
 		return singleBatchOutcome{err: context.Canceled}
 	}
 
-	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) ||
-		errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
 		return singleBatchOutcome{timedOut: true}
 	}
 
@@ -383,8 +373,8 @@ func loadValidatedReferencedFiles(
 			return strings.Join(sections, "\n"), true, nil
 		}
 
-		if runCtx.Err() != nil {
-			return "", false, nil
+		if runErr := runCtx.Err(); runErr != nil {
+			return "", false, runErr
 		}
 
 		seen[target] = struct{}{}
@@ -401,13 +391,12 @@ func loadValidatedReferencedFiles(
 				return "", false, context.Canceled
 			}
 
-			if errors.Is(parentCtx.Err(), context.DeadlineExceeded) ||
-				errors.Is(err, context.DeadlineExceeded) {
+			if errors.Is(parentCtx.Err(), context.DeadlineExceeded) {
 				return strings.Join(sections, "\n"), true, nil
 			}
 
 			if errors.Is(err, context.Canceled) {
-				return "", false, nil
+				return "", false, err
 			}
 
 			continue

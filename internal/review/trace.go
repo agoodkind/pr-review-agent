@@ -1,16 +1,9 @@
 package review
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
-	"log/slog"
 	"reflect"
 	"sort"
 
-	"goodkind.io/gklog"
-	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
 )
@@ -42,16 +35,6 @@ func countResolvedThreadTraces(threads []threadTrace) int {
 	return count
 }
 
-type findingTrace struct {
-	ID         string                `json:"id"`
-	Surface    domain.FindingSurface `json:"surface"`
-	CommitSHA  domain.HeadSHA        `json:"commit_sha,omitempty"`
-	Path       string                `json:"path,omitempty"`
-	StartLine  int                   `json:"start_line"`
-	EndLine    int                   `json:"end_line"`
-	Importance int                   `json:"importance"`
-}
-
 type reviewTrace struct {
 	ID              int64  `json:"id"`
 	CommitID        string `json:"commit_id"`
@@ -68,47 +51,6 @@ type threadTrace struct {
 	FindingID   string `json:"finding_id,omitempty"`
 	FindingHead string `json:"finding_head,omitempty"`
 	Importance  int    `json:"importance,omitempty"`
-}
-
-func traceFindings(ctx context.Context, findings []domain.Finding) ([]findingTrace, error) {
-	logger := gklog.L(ctx)
-
-	traces := make([]findingTrace, 0, len(findings))
-	for _, finding := range findings {
-		var (
-			findingID string
-			err       error
-		)
-		if finding.EffectiveSurface() == domain.FindingFile {
-			findingID, err = marker.FindingID(finding)
-		} else {
-			err = finding.Validate()
-			if err == nil {
-				sum := sha256.Sum256([]byte(normalizedFindingKey(finding)))
-				findingID = hex.EncodeToString(sum[:])
-			}
-		}
-
-		if err != nil {
-			logger.ErrorContext(ctx, "identify finding for trace", slog.String("err", err.Error()))
-			return nil, fmt.Errorf("identify finding for trace: %w", err)
-		}
-
-		traces = append(
-			traces,
-			findingTrace{
-				ID:         findingID,
-				Surface:    finding.EffectiveSurface(),
-				CommitSHA:  finding.CommitSHA,
-				Path:       finding.Path,
-				StartLine:  finding.StartLine,
-				EndLine:    finding.EndLine,
-				Importance: finding.Importance,
-			},
-		)
-	}
-
-	return traces, nil
 }
 
 func traceReviews(reviews []githubapp.Review, botLogin string) []reviewTrace {

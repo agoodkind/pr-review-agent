@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/policytest"
+	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
 type compareCall struct {
@@ -725,5 +727,133 @@ func TestParallelBatchErrorPreservesOriginErrorOverSiblingCancel(t *testing.T) {
 
 	if errors.Is(err, context.Canceled) {
 		t.Fatalf("reviewDiffBatches() returned context.Canceled instead of %v", errProviderFailure)
+	}
+}
+
+func TestReviewDiffBatchesProviderTimeoutWhileParentActiveReturnsError(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	ref := testPullRequestRef()
+	headSHA := domain.HeadSHA("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+	plan := incrementalDiffPlan{
+		Batches: []diffBatch{
+			{
+				Index: 1,
+				Files: []diff.ManifestFile{
+					{
+						Path:   "internal/timeout/slow.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package timeout\n+var slow = true\n",
+					},
+				},
+			},
+		},
+	}
+
+	model := fakeBatchModel{
+		reviewFn: func(_ context.Context, _ string) (Completion, error) {
+			return Completion{}, context.DeadlineExceeded
+		},
+	}
+
+	result, err := reviewDiffBatches(context.Background(), model, nil, ref, headSHA, plan, policy, 1)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("reviewDiffBatches() err = %v, want %v", err, context.DeadlineExceeded)
+	}
+
+	if result.TimedOut {
+		t.Fatal("result.TimedOut = true, want false when parent context is still active")
+	}
+}
+
+func TestReviewDiffBatchesOmitsSystemPromptAndWrapsUntrustedContent(t *testing.T) {
+	t.Parallel()
+
+	policy := policytest.Load(t)
+	ref := testPullRequestRef()
+	headSHA := domain.HeadSHA("cccccccccccccccccccccccccccccccccccccccc")
+
+	systemPrompt, err := policy.UnifiedReviewSystemPrompt(reviewrules.PromptData{})
+	if err != nil {
+		t.Fatalf("UnifiedReviewSystemPrompt(): %v", err)
+	}
+
+	header, err := PolicyHeader(policy, 0, nil)
+	if err != nil {
+		t.Fatalf("PolicyHeader(): %v", err)
+	}
+
+	wantMinHeadroom := len(header) + diffBatchSchemaReserveBytes + defaultDiffBatchHeadroomBytes
+	if got := diffBatchHeadroom(config.MaximumPromptBytes, policy); got < wantMinHeadroom {
+		t.Fatalf("diffBatchHeadroom() = %d, want >= %d", got, wantMinHeadroom)
+	}
+
+	source := newFakeDiffBatchSource()
+	source.files["internal/helper/util.go"] = githubapp.FileContent{
+		Data: []byte("package helper\n\nfunc Helper() {}\n"),
+	}
+
+	plan := incrementalDiffPlan{
+		Batches: []diffBatch{
+			{
+				Index: 1,
+				Files: []diff.ManifestFile{
+					{
+						Path:   "internal/app/run.go",
+						Status: "modified",
+						Patch:  "@@ -1,2 +1,3 @@\n package app\n+// see internal/helper/util.go\n",
+						ChangedRightLines: map[int]struct{}{
+							2: {},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var prompts []string
+	callCount := 0
+	model := fakeBatchModel{
+		reviewFn: func(_ context.Context, prompt string) (Completion, error) {
+			callCount++
+			prompts = append(prompts, prompt)
+			if callCount == 1 {
+				return Completion{
+					Model: "test-model",
+					InspectionRequests: []InspectionRequest{
+						{
+							Operation: InspectionReadFile,
+							Target:    "internal/helper/util.go",
+							Reason:    "verify helper signature",
+						},
+					},
+				}, nil
+			}
+
+			return Completion{Model: "test-model"}, nil
+		},
+	}
+
+	_, err = reviewDiffBatches(context.Background(), model, source, ref, headSHA, plan, policy, 1)
+	if err != nil {
+		t.Fatalf("reviewDiffBatches(): %v", err)
+	}
+
+	if len(prompts) != 2 {
+		t.Fatalf("len(prompts) = %d, want 2", len(prompts))
+	}
+
+	if strings.Contains(prompts[0], systemPrompt) {
+		t.Fatal("user prompt duplicated UnifiedReviewSystemPrompt")
+	}
+
+	if !strings.Contains(prompts[0], policy.WrapUntrusted("internal/app/run.go:2")) {
+		t.Fatal("first prompt did not wrap anchors with WrapUntrusted")
+	}
+
+	if !strings.Contains(prompts[1], policy.WrapUntrusted("File: internal/helper/util.go\npackage helper\n\nfunc Helper() {}\n")) {
+		t.Fatal("follow-up prompt did not wrap referenced snippets with WrapUntrusted")
 	}
 }

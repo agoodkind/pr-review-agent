@@ -1966,21 +1966,6 @@ func (fixture *appFixture) waitForSummaryHead(t *testing.T, head string) {
 	)
 }
 
-func (fixture *appFixture) waitForResolveCalls(t *testing.T, count int) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if fixture.githubState.resolveCallCount() >= count {
-			return
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	t.Fatalf("resolve count = %d, want >= %d", fixture.githubState.resolveCallCount(), count)
-}
-
 type webhookRequestOptions struct {
 	eventType  string
 	deliveryID string
@@ -2096,64 +2081,6 @@ func labeledPayload(head string, labelName string) []byte {
 		"label": map[string]any{
 			"name": labelName,
 		},
-		"installation": map[string]any{
-			"id": float64(testInstallation),
-		},
-		"repository": map[string]any{
-			"name": testRepoName,
-			"owner": map[string]any{
-				"login": testRepoOwner,
-			},
-		},
-		"pull_request": map[string]any{
-			"number": float64(testPRNumber),
-			"draft":  false,
-			"head": map[string]any{
-				"sha": head,
-			},
-		},
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return body
-}
-
-func reviewThreadPayload(action string, head string) []byte {
-	payload := map[string]any{
-		"action": action,
-		"installation": map[string]any{
-			"id": float64(testInstallation),
-		},
-		"repository": map[string]any{
-			"name": testRepoName,
-			"owner": map[string]any{
-				"login": testRepoOwner,
-			},
-		},
-		"pull_request": map[string]any{
-			"number": float64(testPRNumber),
-			"draft":  false,
-			"head": map[string]any{
-				"sha": head,
-			},
-		},
-	}
-
-	body, err := json.Marshal(payload)
-	if err != nil {
-		panic(err)
-	}
-
-	return body
-}
-
-func synchronizePayload(head string) []byte {
-	payload := map[string]any{
-		"action": "synchronize",
 		"installation": map[string]any{
 			"id": float64(testInstallation),
 		},
@@ -2325,53 +2252,8 @@ func defectiveChangedFiles() []map[string]any {
 	}
 }
 
-func writingChangedFile(path string, evidence string) []map[string]any {
-	patch := strings.Join(
-		[]string{
-			"@@ -1,1 +1,2 @@",
-			" existing prose",
-			"+" + evidence,
-		},
-		"\n",
-	)
-
-	return []map[string]any{
-		{
-			"filename": path,
-			"status":   "modified",
-			"patch":    patch,
-		},
-	}
-}
-
-func correctedChangedFiles() []map[string]any {
-	patch := strings.Join(
-		[]string{
-			"@@ -1,3 +1,4 @@",
-			" package app",
-			" ",
-			" // missing validation",
-			"+if payload == nil { return }",
-		},
-		"\n",
-	)
-
-	return []map[string]any{
-		{
-			"filename": testFindingPath,
-			"status":   "modified",
-			"patch":    patch,
-		},
-	}
-}
-
 func defectiveFileContent() string {
 	content := "package app\n\n// missing validation\n"
-	return base64.StdEncoding.EncodeToString([]byte(content))
-}
-
-func correctedFileContent() string {
-	content := "package app\n\n// missing validation\nif payload == nil { return }\n"
 	return base64.StdEncoding.EncodeToString([]byte(content))
 }
 
@@ -2601,19 +2483,6 @@ func (state *githubServerState) handleUpdateIssueComment(
 	writeJSON(writer, http.StatusOK, updated)
 }
 
-// issueCommentCount reports how many top level comments the service has
-// created, which must stay one across repeat runs.
-func (state *githubServerState) issueCommentCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return len(state.issueComments)
-}
-
-func (state *githubServerState) issueCommentUpdateCount() int32 {
-	return atomic.LoadInt32(&state.issueCommentUpdates)
-}
-
 // summaryCommentBody returns the body of the service's one top level
 // comment, the durable state marker included.
 func (state *githubServerState) summaryCommentBody() string {
@@ -2647,54 +2516,6 @@ func (state *githubServerState) lastSubmitReview() map[string]any {
 	}
 
 	return state.submitReviews[len(state.submitReviews)-1]
-}
-
-func (state *githubServerState) summaryReviewBody() string {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	for _, page := range state.listReviewPages {
-		for _, item := range page {
-			body, _ := item["body"].(string)
-			if marker.HasSummary(body) {
-				return body
-			}
-		}
-	}
-
-	return ""
-}
-
-func (state *githubServerState) summaryReviewCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	count := 0
-
-	for _, page := range state.listReviewPages {
-		for _, item := range page {
-			body, _ := item["body"].(string)
-			if marker.HasSummary(body) {
-				count++
-			}
-		}
-	}
-
-	return count
-}
-
-func (state *githubServerState) resolveCallCount() int {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return len(state.resolveCalls)
-}
-
-func (state *githubServerState) lastResolveThreadID() string {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	return state.lastResolveID
 }
 
 func (state *githubServerState) forbiddenEndpointHits() int32 {
@@ -2731,27 +2552,12 @@ func (state *githubServerState) lastCheckStatus() string {
 	return status
 }
 
-func (state *githubServerState) checkStartCount() int32 {
-	return atomic.LoadInt32(&state.checkStarts)
-}
-
 func (state *githubServerState) listedFilePages() int32 {
 	return atomic.LoadInt32(&state.filePageFetches)
 }
 
 func (state *githubServerState) comparedRanges() int32 {
 	return atomic.LoadInt32(&state.comparePageFetches)
-}
-
-func (state *githubServerState) listedThreadPages() int32 {
-	return atomic.LoadInt32(&state.threadPageFetches)
-}
-
-func (state *githubServerState) setHead(head string) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	state.currentHead = head
 }
 
 func (state *githubServerState) setChangedFiles(files []map[string]any) {
@@ -2764,24 +2570,6 @@ func (state *githubServerState) setChangedFiles(files []map[string]any) {
 	state.changedFilePageIndex = 0
 	if state.currentHead != state.correctedHead {
 		state.rebuildGit()
-	}
-}
-
-func (state *githubServerState) setFileContent(content string) {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	state.fileContent = content
-}
-
-// markAllThreadsResolved is a person resolving every open thread in the GitHub
-// UI: the threads stay listed, and later reads report them resolved.
-func (state *githubServerState) markAllThreadsResolved() {
-	state.mu.Lock()
-	defer state.mu.Unlock()
-
-	for _, node := range state.threads {
-		node["isResolved"] = true
 	}
 }
 
@@ -3368,10 +3156,6 @@ func (state *clydeServerState) requestCount() int32 {
 	return atomic.LoadInt32(&state.requests)
 }
 
-func (state *clydeServerState) reconcileRequestCount() int32 {
-	return atomic.LoadInt32(&state.reconcileRequests)
-}
-
 // models returns the model named on every request this server has answered.
 func (state *clydeServerState) models() []string {
 	state.mu.Lock()
@@ -3625,103 +3409,6 @@ func writeJSON(writer http.ResponseWriter, status int, payload any) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(payload)
-}
-
-// summaryProse is the wording that belongs to the one top level comment. A
-// verdict review body carrying any of it puts a second identical Review box on
-// the page, which is what a reader saw twice two seconds apart.
-var summaryProse = []string{
-	"## Review",
-	"This review did not identify findings at or above the minimum importance.",
-	"This review found severe defects and listed them inline.",
-	"<summary>Review details</summary>",
-}
-
-// assertVerdictBody checks that native decisions do not repeat the editable summary.
-func assertVerdictBody(
-	t *testing.T,
-	fixture *appFixture,
-	value any,
-	head string,
-	blocking bool,
-	explanation string,
-) {
-	t.Helper()
-
-	if !blocking {
-		if value != nil && value != "" {
-			t.Fatalf("The native approval includes a standalone body: %v.", value)
-		}
-
-		return
-	}
-
-	if nativeBody, ok := value.(string); ok &&
-		strings.Contains(nativeBody, "This pull request updates") {
-		t.Fatalf("The native rejection repeats the review summary: %q", nativeBody)
-	}
-
-	body := fixture.githubState.summaryCommentBody()
-	if markerHead, found := marker.FindReview(body); !found || markerHead != domain.HeadSHA(head) {
-		t.Fatalf("body = %q, want the review marker for %s", body, head)
-	}
-
-	fixture.githubState.mu.Lock()
-	commentCount := len(fixture.githubState.issueComments)
-
-	var commentID any
-	if commentCount == 1 {
-		commentID = fixture.githubState.issueComments[0]["id"]
-	}
-
-	fixture.githubState.mu.Unlock()
-
-	if commentCount != 1 || commentID == nil {
-		t.Fatalf(
-			"The native review requires one canonical summary, but the fixture contains %d comments.",
-			commentCount,
-		)
-	}
-
-	currentInlineCount := 0
-
-	for _, comment := range fixture.githubState.streamedCommentBodies() {
-		inlineBody, _ := comment["body"].(string)
-
-		finding, marked := marker.FindFinding(inlineBody)
-		if !marked || finding.Head != domain.HeadSHA(head) {
-			continue
-		}
-
-		currentInlineCount++
-
-		if !strings.Contains(inlineBody, explanation) {
-			t.Fatalf(
-				"The inline finding does not preserve its blocking explanation: %q.",
-				inlineBody,
-			)
-		}
-	}
-
-	if currentInlineCount != 1 {
-		t.Fatalf(
-			"The current head must retain exactly one inline finding, but it has %d.",
-			currentInlineCount,
-		)
-	}
-
-	if !strings.Contains(body, "<!-- pr-review-agent:metadata:v1 ") {
-		t.Fatal("The editable summary omitted its metadata recovery record.")
-	}
-
-	if marker.ReviewBlocked(body) != blocking {
-		t.Fatalf(
-			"verdict body records blocked=%v, want %v: %q",
-			marker.ReviewBlocked(body),
-			blocking,
-			body,
-		)
-	}
 }
 
 func writeCompletionStream(writer http.ResponseWriter, content string) {

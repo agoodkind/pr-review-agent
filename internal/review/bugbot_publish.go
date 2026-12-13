@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"goodkind.io/gklog"
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
@@ -30,12 +31,14 @@ func (service *Service) publishBugbotReview(
 	ctx context.Context,
 	job domain.ReviewJob,
 	checkRunID int64,
+	manifest diff.Manifest,
 	result batchReviewResult,
 	existingThreads []githubapp.ReviewThread,
 	minimumImportance int,
 ) error {
 	selected := selectBugbotFindings(
 		ctx,
+		manifest,
 		result.Findings,
 		existingThreads,
 		service.botLogin,
@@ -69,18 +72,15 @@ func (service *Service) publishBugbotReview(
 
 func selectBugbotFindings(
 	ctx context.Context,
+	manifest diff.Manifest,
 	findings []domain.Finding,
 	existingThreads []githubapp.ReviewThread,
 	botLogin string,
 	minimumImportance int,
 ) []domain.Finding {
-	eligible := make([]domain.Finding, 0, len(findings))
+	valid := make([]domain.Finding, 0, len(findings))
 	for _, finding := range findings {
 		if finding.EffectiveSurface() != domain.FindingFile {
-			continue
-		}
-
-		if finding.Importance < minimumImportance {
 			continue
 		}
 
@@ -88,9 +88,16 @@ func selectBugbotFindings(
 			continue
 		}
 
-		eligible = append(eligible, finding)
+		valid = append(valid, finding)
 	}
 
+	if len(valid) == 0 {
+		return nil
+	}
+
+	fileIndex, manifestDiffText := buildManifestGroundIndex(manifest)
+	grounded := GroundedFindings(ctx, valid, fileIndex, nil, manifestDiffText)
+	eligible := EligibleFindings(grounded, fileIndex, nil, minimumImportance)
 	if len(eligible) == 0 {
 		return nil
 	}
@@ -138,6 +145,29 @@ func selectBugbotFindings(
 	}
 
 	return selected
+}
+
+func buildManifestGroundIndex(manifest diff.Manifest) (map[string]diff.FileContext, string) {
+	fileIndex := make(map[string]diff.FileContext, len(manifest.Files))
+	patchParts := make([]string, 0, len(manifest.Files))
+
+	for _, file := range manifest.Files {
+		normalizedPath, err := marker.NormalizePath(file.Path)
+		if err != nil {
+			continue
+		}
+
+		fileIndex[normalizedPath] = diff.FileContext{
+			Path:              normalizedPath,
+			ChangedRightLines: file.ChangedRightLines,
+			ChangedRightHunks: file.ChangedRightHunks,
+		}
+		if file.Patch != "" {
+			patchParts = append(patchParts, file.Patch)
+		}
+	}
+
+	return fileIndex, strings.Join(patchParts, "\n")
 }
 
 func buildExistingThreadMemory(

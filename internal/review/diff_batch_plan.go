@@ -16,6 +16,7 @@ import (
 const (
 	defaultMaxDiffBatchPromptBytes = 120 * 1024
 	defaultDiffBatchHeadroomBytes  = 16 * 1024
+	diffBatchSchemaReserveBytes    = 32 * 1024
 	defaultMaxDiffBatches          = 8
 	diffBatchSeparator             = "\n"
 	diffBatchTruncatedSuffix       = "\n[truncated]"
@@ -75,7 +76,7 @@ func buildIncrementalDiffBatches(
 
 	slices.SortFunc(reviewable, compareDiffBatchFiles)
 
-	headroom := diffBatchHeadroom(maxPromptBytes)
+	headroom := diffBatchHeadroom(maxPromptBytes, policy)
 	payloadBudget := max(1, maxPromptBytes-headroom)
 
 	batches := packDiffBatches(reviewable, payloadBudget, headroom)
@@ -93,13 +94,28 @@ func buildIncrementalDiffBatches(
 	}, nil
 }
 
-func diffBatchHeadroom(maxPromptBytes int) int {
-	quarter := maxPromptBytes / 4
-	if quarter < defaultDiffBatchHeadroomBytes {
-		return quarter
+func diffBatchHeadroom(maxPromptBytes int, policy reviewrules.Policy) int {
+	if maxPromptBytes <= 0 {
+		return 0
 	}
 
-	return defaultDiffBatchHeadroomBytes
+	overhead := diffBatchPromptOverhead(policy)
+	if overhead >= maxPromptBytes {
+		return maxPromptBytes / 4
+	}
+
+	return overhead
+}
+
+func diffBatchPromptOverhead(policy reviewrules.Policy) int {
+	policyBytes := 0
+	if header, err := PolicyHeader(policy, 0, nil); err == nil {
+		policyBytes = len(header)
+	} else if unified, unifiedErr := policy.UnifiedReviewSystemPrompt(reviewrules.PromptData{}); unifiedErr == nil {
+		policyBytes = len(unified)
+	}
+
+	return policyBytes + diffBatchSchemaReserveBytes + defaultDiffBatchHeadroomBytes
 }
 
 func packDiffBatches(
