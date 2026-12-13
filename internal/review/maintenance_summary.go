@@ -24,10 +24,7 @@ func preserveCheckpointSummary(state marker.State, body string) bool {
 	_, reviewed := marker.FindReview(body)
 
 	return reviewed || len(state.Completed) > 0 || len(state.Pending) > 0 ||
-		strings.Contains(
-			body,
-			metadataRecordPrefix,
-		) || strings.Contains(body, fileAssessmentMarkerPrefix)
+		strings.Contains(body, fileAssessmentMarkerPrefix)
 }
 
 func refreshFailureResult(body, result string) (string, error) {
@@ -322,12 +319,6 @@ func preservedReportPrefix(body string) (string, error) {
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.review_heading", reflect.ValueOf(nil))),
 	)
-}
-
-// MetadataMatches checks the revision because title and description edits can keep the commit unchanged.
-func MetadataMatches(body string, head domain.HeadSHA, revision string) bool {
-	record, found, err := decodeMetadataRecord(body)
-	return err == nil && found && record.Head == head && record.Revision == revision
 }
 
 // RestoreReviewDetails preserves the destination verdict and checkpoint when copying source details.

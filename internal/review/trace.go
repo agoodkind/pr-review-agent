@@ -84,7 +84,7 @@ func traceFindings(ctx context.Context, findings []domain.Finding) ([]findingTra
 		} else {
 			err = finding.Validate()
 			if err == nil {
-				sum := sha256.Sum256([]byte(metadataFindingKey(finding)))
+				sum := sha256.Sum256([]byte(normalizedFindingKey(finding)))
 				findingID = hex.EncodeToString(sum[:])
 			}
 		}

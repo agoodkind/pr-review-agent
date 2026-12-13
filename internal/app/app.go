@@ -18,7 +18,6 @@ import (
 	"goodkind.io/pr-review-agent/internal/openai"
 	"goodkind.io/pr-review-agent/internal/queue"
 	"goodkind.io/pr-review-agent/internal/reassessment"
-	"goodkind.io/pr-review-agent/internal/reconcile"
 	"goodkind.io/pr-review-agent/internal/review"
 )
 
@@ -61,20 +60,11 @@ func New(
 
 	githubClient := githubapp.NewClient(cfg, githubHTTP, time.Now, logger)
 	openaiClient := openai.NewClient(cfg, openaiHTTP)
-	reconcileService := reconcile.NewService(
-		githubClient,
-		openaiClient,
-		cfg.GitHubBotLogin,
-		logger,
-		cfg.PromptBytes(),
-		cfg.ReviewPolicy,
-	)
 	collector := diff.NewCollector(githubClient)
 	reviewService := review.NewService(
 		githubClient,
 		collector,
 		openaiClient,
-		reconcileService,
 		queue.NewKeyedLocker(),
 		cfg.GitHubBotLogin,
 		cfg.MinimumImportance,
@@ -89,7 +79,6 @@ func New(
 		cfg.ReviewPolicy,
 	)
 	reviewService.SetFailureVerdictPolicy(cfg.FailureVerdictPolicy)
-	reviewService.SetApproveEachCommit(cfg.ApproveEachCommit)
 
 	cache := queue.NewDeliveryCache(config.DeliveryCacheCapacity, config.DeliveryCacheTTL, time.Now)
 	coordinator := &reassessment.Coordinator{

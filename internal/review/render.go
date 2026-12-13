@@ -55,7 +55,6 @@ type Summary struct {
 	fallbackCheckpoint      *findingCheckpoint
 	MetadataRevision        string
 	MetadataFindingsDisplay reviewrules.FindingDisplay
-	Omissions               []unreadHunk
 	PriorReviews            []reviewTrace
 	Threads                 []threadTrace
 	// Reached names the last stage the review completed. A failed review fills
@@ -144,18 +143,6 @@ func RenderBody(summary Summary) (string, error) {
 			parts,
 			rendering.capture(
 				renderFileAssessments(summary.FileAssessments, summary.FileAssessmentMaximumBytes),
-			),
-		)
-	}
-
-	if len(summary.Omissions) > 0 && !summary.OmissionsAccepted {
-		parts = append(
-			parts,
-			rendering.capture(
-				renderOutputTemplate(
-					"output.omissions",
-					reflect.ValueOf(rendering.capture(renderOmissions(summary.Omissions))),
-				),
 			),
 		)
 	}
@@ -251,17 +238,6 @@ func renderReportSummary(report Report) (string, error) {
 	return rendering.finish(
 		rendering.capture(renderOutputTemplate("output.report_fallback", reflect.ValueOf(nil))),
 	)
-}
-
-func renderOmissions(hunks []unreadHunk) (string, error) {
-	var rendering renderState
-	if len(hunks) == 0 {
-		return rendering.finish(
-			rendering.capture(renderOutputTemplate("output.omissions_empty", reflect.ValueOf(nil))),
-		)
-	}
-
-	return rendering.finish(rendering.capture(renderUnreadHunks(hunks)))
 }
 
 const (
@@ -375,17 +351,6 @@ func RenderVerdictBody(summary Summary) string {
 		parts = append(parts, approvalWithheldMarker)
 	}
 
-	if omissions := encodeOmissionMarker(summary.Omissions); omissions != "" {
-		parts = append(parts, omissions)
-		parts = append(parts, encodeOmissionDecisionMarker(summary.OmissionsAccepted))
-	}
-
-	if reason := encodeDecisionReasonMarker(
-		scopeDecisionReason(summary.DecisionReason, summary.Omissions, summary.FileAssessments),
-	); reason != "" {
-		parts = append(parts, reason)
-	}
-
 	if checkpoints := renderFindingCheckpoints(summary); checkpoints != "" {
 		parts = append(parts, checkpoints)
 	}
@@ -438,17 +403,6 @@ func renderVerdictRefreshProse(
 				rendering.capture(renderVerdictSection(summary, blockWithdrawn)),
 			),
 		),
-	}
-	if len(summary.Omissions) > 0 && !summary.OmissionsAccepted {
-		parts = append(
-			parts,
-			rendering.capture(
-				renderOutputTemplate(
-					"output.omissions",
-					reflect.ValueOf(rendering.capture(renderOmissions(summary.Omissions))),
-				),
-			),
-		)
 	}
 
 	parts = append(

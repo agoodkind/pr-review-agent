@@ -11,7 +11,6 @@ import (
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
 	"goodkind.io/pr-review-agent/internal/marker"
-	"goodkind.io/pr-review-agent/internal/review"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
@@ -102,7 +101,18 @@ func ReviewBodySummaryPrefix(
 		}
 	}
 
-	prefix, err := review.NativeReviewSummaryLink(policy, repository, number, summaryID, "")
+	summaryURL := fmt.Sprintf(
+		"https://github.com/%s/%s/pull/%d#issuecomment-%d",
+		repository.Owner,
+		repository.Name,
+		number,
+		summaryID,
+	)
+
+	var promptData reviewrules.PromptData
+	promptData.SummaryURL = summaryURL
+
+	prefix, err := policy.Render("native.summary_link", promptData)
 	if err != nil {
 		slog.Warn("Diagnostic runtime operation failed", "err", err)
 

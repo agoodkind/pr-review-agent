@@ -35,12 +35,4 @@ func TestAMixedFailurePassesOnlyWhenEveryClassDoes(t *testing.T) {
 	); got != "success" {
 		t.Fatalf("usage conclusion = %q, want success", got)
 	}
-
-	unread := []chunkFailure{{chunk: 1, err: usageFailure{}}, {chunk: 2, err: unavailableFailure{}}}
-	if got := service.presentedConclusion(
-		chunkFailureClasses(unread),
-		"action_required",
-	); got != "action_required" {
-		t.Fatalf("unread conclusion = %q, want action_required", got)
-	}
 }

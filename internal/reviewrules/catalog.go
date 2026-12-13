@@ -640,30 +640,6 @@ func (catalog Catalog) IDs() []ID {
 	return ids
 }
 
-// TechnicalIDs returns all rule IDs in configuration order.
-//
-// This compatibility wrapper delegates to IDs until legacy callers are removed.
-//
-// For example:
-//
-//	ids := catalog.TechnicalIDs()
-//	fmt.Println(len(ids))
-func (catalog Catalog) TechnicalIDs() []ID {
-	return catalog.IDs()
-}
-
-// ProseIDs returns all rule IDs in configuration order.
-//
-// This compatibility wrapper delegates to IDs until legacy callers are removed.
-//
-// For example:
-//
-//	ids := catalog.ProseIDs()
-//	fmt.Println(len(ids))
-func (catalog Catalog) ProseIDs() []ID {
-	return catalog.IDs()
-}
-
 // ValidateImportance checks rule importance overrides.
 //
 // The method rejects unknown rule IDs and scores outside the allowed range.
@@ -756,36 +732,6 @@ func (catalog Catalog) Prompt(overrides Importance) (string, error) {
 	data.Rules = rules
 
 	return render(catalog.templates, "catalog.review", data, catalog.limits)
-}
-
-// TechnicalPrompt renders the unified review instructions.
-//
-// This compatibility wrapper delegates to Prompt until legacy callers are removed.
-//
-// For example:
-//
-//	prompt, err := catalog.TechnicalPrompt(overrides)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(prompt)
-func (catalog Catalog) TechnicalPrompt(importance Importance) (string, error) {
-	return catalog.Prompt(importance)
-}
-
-// ProsePrompt renders the unified review instructions.
-//
-// This compatibility wrapper delegates to Prompt until legacy callers are removed.
-//
-// For example:
-//
-//	prompt, err := catalog.ProsePrompt(overrides)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(prompt)
-func (catalog Catalog) ProsePrompt(importance Importance) (string, error) {
-	return catalog.Prompt(importance)
 }
 
 // OutputPolicy renders rules for generated text.

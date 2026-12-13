@@ -48,16 +48,6 @@ func addAttemptedModels(summary *Summary, statuses []ProviderStatus) {
 	}
 }
 
-func providerStatuses(failures []chunkFailure) []ProviderStatus {
-	statuses := make([]ProviderStatus, 0)
-
-	for _, failure := range failures {
-		collectProviderStatuses(failure.err, &statuses)
-	}
-
-	return statuses
-}
-
 func collectProviderStatuses(err error, statuses *[]ProviderStatus) {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, cause := range joined.Unwrap() {

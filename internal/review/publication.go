@@ -190,7 +190,7 @@ type headVerdict struct {
 
 // noHeadVerdict is the answer for a head this service has never ruled on.
 func noHeadVerdict() headVerdict {
-	return headVerdict{review: emptyReview(), withdrawn: false, found: false}
+	return headVerdict{review: githubapp.Review{}, withdrawn: false, found: false}
 }
 
 // latestBotVerdictAtHead returns what this service's verdict at this head

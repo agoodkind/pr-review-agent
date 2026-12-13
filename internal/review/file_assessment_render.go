@@ -31,9 +31,12 @@ func renderFileAssessments(assessments []domain.FileAssessment, maximumBytes int
 
 	listed := 0
 
-	const noticeAllowance = 256
+	const (
+		noticeAllowance              = 256
+		maximumListedFileAssessments = 40
+	)
 
-	for _, assessment := range ordered[:min(len(ordered), maximumListedUnreadHunks)] {
+	for _, assessment := range ordered[:min(len(ordered), maximumListedFileAssessments)] {
 		row := state.capture(
 			renderOutputTemplate(
 				"output.file-assessment-row",

@@ -393,7 +393,6 @@ func newBugbotTestService(
 		gh,
 		nil,
 		model,
-		nil,
 		queue.NewKeyedLocker(),
 		gh.botLogin,
 		minimumImportance,

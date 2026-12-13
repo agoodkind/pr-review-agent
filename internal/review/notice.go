@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 
 	"goodkind.io/gklog"
@@ -177,68 +176,6 @@ func failureTitle(stage string, cause error) string {
 	}
 
 	return stage
-}
-
-// chunkFailureReason names why chunks went unread, in wording this service
-// wrote, or an empty string when nothing classifies.
-//
-// It classifies rather than quotes for the same reason failureTitle does.
-// Exhausted usage is the largest single cause in production, and a reader who
-// sees only a chunk count cannot tell it apart from a provider outage.
-func chunkFailureReason(failures []chunkFailure) string {
-	classes := chunkFailureClasses(failures)
-	if slices.Contains(classes, config.FailureDailyBudget) &&
-		slices.Contains(classes, config.FailureRateLimited) {
-		return checkFailureMixedRateLimit
-	}
-
-	if slices.Contains(classes, config.FailureDailyBudget) &&
-		slices.Contains(classes, config.FailureUsageExceeded) {
-		return checkFailureMixedUsage
-	}
-
-	switch chunkFailureClass(failures) {
-	case config.FailureDailyBudget:
-		return checkFailureDailyBudget
-	case config.FailureUsageExceeded:
-		return checkFailureUsage
-	case config.FailureRateLimited:
-		return checkFailureRateLimited
-	case config.FailureDeadline:
-		return checkFailureDeadline
-	case config.FailureUnavailable:
-		return checkFailureUnavailable
-	case config.FailurePanic, config.FailureOther:
-		return ""
-	}
-
-	return ""
-}
-
-func chunkFailureClass(failures []chunkFailure) config.FailureClass {
-	classes := chunkFailureClasses(failures)
-	for _, class := range classes {
-		switch class {
-		case config.FailureDailyBudget,
-			config.FailureUsageExceeded,
-			config.FailureRateLimited,
-			config.FailureDeadline,
-			config.FailureUnavailable:
-			return class
-		case config.FailurePanic, config.FailureOther:
-		}
-	}
-
-	return config.FailureOther
-}
-
-func chunkFailureClasses(failures []chunkFailure) []config.FailureClass {
-	classes := make([]config.FailureClass, 0, len(failures))
-	for _, failure := range failures {
-		classes = append(classes, failureClassesOf(failure.err)...)
-	}
-
-	return uniqueFailureClasses(classes)
 }
 
 // failureClassOf checks the daily budget first because its error also reports exhausted usage.
@@ -415,8 +352,7 @@ func (service *Service) writeFailureSummary(
 			completedHead, markedComplete := marker.FindReview(existingBody)
 
 			completedPublication := completedHeadState(existing, job.Head) && markedComplete &&
-				completedHead == job.Head &&
-				MetadataMatches(existingBody, job.Head, progress.MetadataRevision)
+				completedHead == job.Head
 			if preserveCheckpointSummary(existing, existingBody) &&
 				(completedPublication || progress.FilesReviewed == 0 && progress.Chunks == 0 && len(
 					progress.Models,

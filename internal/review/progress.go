@@ -118,7 +118,6 @@ func (progress *reviewProgress) summary(now time.Time) Summary {
 		metadataCheckpoint:         progress.metadataCheckpoint,
 		MetadataRevision:           progress.metadataRevision,
 		MetadataFindingsDisplay:    progress.metadataFindingsDisplay,
-		Omissions:                  nil,
 		PriorReviews:               progress.priorReviews,
 		Threads:                    progress.threads,
 		Reached:                    progress.stage,

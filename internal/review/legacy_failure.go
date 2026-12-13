@@ -14,8 +14,11 @@ var legacyIncompleteLead = regexp.MustCompile(
 		"` label to retry this head\\.)?$",
 )
 
-const legacyFailureClass = "(?:the app token limit|a request timeout|an unexpected error|" +
-	"an internal error|a provider service error|a provider rate limit|the provider usage limit)"
+const (
+	legacyUnreviewedHeadReason = "This head was not fully reviewed"
+	legacyFailureClass         = "(?:the app token limit|a request timeout|an unexpected error|" +
+		"an internal error|a provider service error|a provider rate limit|the provider usage limit)"
+)
 
 var legacyFailureDetail = regexp.MustCompile(
 	"^(?:The review service encountered " + legacyFailureClass +

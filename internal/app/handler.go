@@ -15,7 +15,6 @@ import (
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/githubapp"
-	"goodkind.io/pr-review-agent/internal/marker"
 	"goodkind.io/pr-review-agent/internal/queue"
 	"goodkind.io/pr-review-agent/internal/reassessment"
 	"goodkind.io/pr-review-agent/internal/version"
@@ -384,24 +383,6 @@ func (handler *handler) admitWebhookReview(
 		return
 	}
 
-	scheduled, scheduleErr := handler.scheduleMetadataEdit(ctx, &job)
-	if scheduleErr != nil {
-		handler.cache.Release(deliveryID)
-		handler.wakeUnqueuedReview(ctx, job)
-		logger.ErrorContext(ctx, "persist metadata edit", slog.String("err", scheduleErr.Error()))
-		http.Error(writer, "metadata edit scheduling failed", http.StatusServiceUnavailable)
-
-		return
-	}
-
-	if scheduled {
-		handler.cache.Release(deliveryID)
-		writer.Header().Set(deliveryStateHeader, deliveryStateSettled)
-		writer.WriteHeader(http.StatusAccepted)
-
-		return
-	}
-
 	if !handler.dispatcher.Enqueue(job) {
 		handler.cache.Release(deliveryID)
 
@@ -413,7 +394,6 @@ func (handler *handler) admitWebhookReview(
 			)
 		}
 
-		handler.wakeUnqueuedReview(ctx, job)
 		logger.ErrorContext(
 			ctx,
 			"webhook delivery rejected",
@@ -460,19 +440,8 @@ func (handler *handler) parseReviewEvent(
 		return event, supported, fmt.Errorf("parse issue comment: %w", err)
 	}
 
-	if !supported {
+	if !supported || !event.Forced {
 		return event, false, nil
-	}
-
-	if !event.Forced {
-		hasOpen, checkErr := handler.hasOpenPullRequestFindings(ctx, event)
-		if checkErr != nil {
-			return webhook.PullRequestEvent{}, false, checkErr
-		}
-
-		if !hasOpen {
-			return event, false, nil
-		}
 	}
 
 	pullRequest, err := handler.pullRequests.GetPullRequest(
@@ -499,61 +468,6 @@ func (handler *handler) parseReviewEvent(
 	event.Head = pullRequest.Head
 
 	return event, true, nil
-}
-
-func (handler *handler) hasOpenPullRequestFindings(
-	ctx context.Context,
-	event webhook.PullRequestEvent,
-) (bool, error) {
-	if handler.pullRequests == nil || handler.botLogin == "" {
-		return false, nil
-	}
-
-	comments, err := handler.pullRequests.ListIssueComments(
-		ctx,
-		event.InstallationID,
-		event.Repository,
-		event.Number,
-	)
-	if err != nil {
-		handler.logger.ErrorContext(
-			ctx,
-			"load issue comments for pull request findings",
-			slog.String("err", err.Error()),
-		)
-
-		return false, errTaggedPullRequestUnavailable
-	}
-
-	for _, comment := range comments {
-		if comment.Author != handler.botLogin {
-			continue
-		}
-
-		if !marker.HasState(comment.Body) && !marker.HasSummary(comment.Body) &&
-			!marker.HasCheckpointV2(comment.Body) {
-			continue
-		}
-
-		if !marker.HasCheckpointV2(comment.Body) {
-			return false, nil
-		}
-
-		checkpoint, found, decodeErr := marker.DecodeCheckpointV2(comment.Body)
-		if decodeErr != nil {
-			handler.logger.WarnContext(
-				ctx,
-				"decode checkpoint v2 for pull request findings",
-				slog.String("err", decodeErr.Error()),
-			)
-
-			return false, nil
-		}
-
-		return found && len(checkpoint.PRFindings) > 0, nil
-	}
-
-	return false, nil
 }
 
 func writeReviewEventError(writer http.ResponseWriter, err error) {

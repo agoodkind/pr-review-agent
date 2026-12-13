@@ -151,16 +151,7 @@ func (handler *handler) planReassessment(
 	request *http.Request,
 	record reassessment.Record,
 ) {
-	if err := handler.completeSupersededMetadataChecks(request.Context(), record); err != nil {
-		http.Error(writer, "superseded metadata checks unavailable", http.StatusBadGateway)
-		return
-	}
-
 	planned := handler.reassessment.Plan(request.Context(), record)
-	if err := handler.completeTerminatedMetadataCheck(request.Context(), planned); err != nil {
-		http.Error(writer, "metadata check completion failed", http.StatusBadGateway)
-		return
-	}
 
 	writer.Header().Set("Content-Type", "application/json")
 

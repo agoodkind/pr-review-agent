@@ -31,23 +31,6 @@ func TestFailureReplacesSavedReviewProgress(t *testing.T) {
 	}
 }
 
-func TestSavedIncompleteCoverageWithholdsApproval(t *testing.T) {
-	current, err := renderOutputText(unreviewedHeadReason)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for _, reason := range []string{legacyUnreviewedHeadReason, current} {
-		snapshot := parseAssessmentSnapshot("## Review\n\n" + reason)
-		if snapshot.legacyWholeHead {
-			t.Fatalf(
-				"The incomplete coverage notice must keep the commit marked incomplete: %q",
-				reason,
-			)
-		}
-	}
-}
-
 func TestStripLegacyFailureProsePreservesSavedSections(t *testing.T) {
 	body := "## Review\n\nReview failed while loading the pull request.\n\n" +
 		"The review service encountered an unexpected error (HTTP 500) and could not complete the review.\n\n" +

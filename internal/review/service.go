@@ -77,11 +77,6 @@ type Collector interface {
 	) (diff.ReviewInput, error)
 }
 
-// Reconciler silently resolves earlier bot findings on the current head.
-type Reconciler interface {
-	Reconcile(context.Context, domain.ReviewJob) ([]githubapp.ReviewThread, error)
-}
-
 // Service reviews pull requests and publishes findings and decisions.
 type Service struct {
 	approveEachCommit  bool
@@ -89,7 +84,6 @@ type Service struct {
 	github             GitHub
 	collector          Collector
 	model              Model
-	reconciler         Reconciler
 	locker             *queue.KeyedLocker
 	botLogin           string
 	checkName          string
@@ -122,7 +116,6 @@ func NewService(
 	github GitHub,
 	collector Collector,
 	model Model,
-	reconciler Reconciler,
 	locker *queue.KeyedLocker,
 	botLogin string,
 	minimumImportance int,
@@ -165,7 +158,6 @@ func NewService(
 		github:                 github,
 		collector:              collector,
 		model:                  model,
-		reconciler:             reconciler,
 		locker:                 locker,
 		botLogin:               botLogin,
 		checkName:              config.ReviewCheckName,
@@ -763,36 +755,6 @@ func (service *Service) loadReviewHistory(
 	}
 
 	return reviews, false, nil
-}
-
-// reconcileThreads silently resolves earlier bot findings on the current head
-// and reports what survives, returning the check failure directly so the
-// caller does not repeat the two-step report-and-return pattern.
-func (service *Service) reconcileThreads(
-	ctx context.Context,
-	job domain.ReviewJob,
-	checkRunID int64,
-	progress *reviewProgress,
-) ([]githubapp.ReviewThread, error) {
-	logger := gklog.L(ctx)
-
-	threads, err := service.reconciler.Reconcile(ctx, job)
-	if err != nil {
-		return nil, service.failCheck(
-			ctx,
-			job,
-			checkRunID,
-			progress.summary(service.now()),
-			checkFailureReconcile,
-			err,
-		)
-	}
-
-	progress.threads = traceThreads(threads, service.botLogin)
-	progress.reached("thread reconciliation")
-	logger.InfoContext(ctx, "review threads reconciled", slog.Any("bot_threads", progress.threads))
-
-	return threads, nil
 }
 
 func (service *Service) newProgress(

@@ -1,25 +1,16 @@
 package review
 
 import (
-	"reflect"
 	"strings"
 
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/marker"
-	"goodkind.io/pr-review-agent/internal/reviewrules"
 )
 
 func renderSummaryFindings(summary Summary) (string, error) {
 	var state renderState
 
 	var parts []string
-	if len(summary.metadataForSummary) > 0 {
-		summary.Metadata = summary.metadataForSummary
-		if metadata := state.capture(renderReviewMetadata(summary)); metadata != "" {
-			parts = append(parts, metadata)
-		}
-	}
-
 	if prFindings := state.capture(renderPRFindings(summary.PRFindings)); prFindings != "" {
 		parts = append(parts, prFindings)
 	}
@@ -34,16 +25,11 @@ func renderSummaryFindings(summary Summary) (string, error) {
 }
 
 func renderFindingCheckpoints(summary Summary) string {
-	var parts []string
-	if summary.MetadataRevision != "" {
-		parts = append(parts, encodeMetadataRecord(metadataRecordFromSummary(summary)))
-	}
-
 	if fallback := encodeFallbackRecord(summary); fallback != "" {
-		parts = append(parts, fallback)
+		return fallback
 	}
 
-	return strings.Join(parts, "\n")
+	return ""
 }
 
 func unpublishedSummaryFindings(summary Summary, findings []domain.Finding) []domain.Finding {
@@ -73,36 +59,4 @@ func unpublishedSummaryFindings(summary Summary, findings []domain.Finding) []do
 	}
 
 	return remaining
-}
-
-func renderReviewMetadata(summary Summary) (string, error) {
-	var state renderState
-
-	if summary.MetadataFindingsDisplay == reviewrules.FindingsHidden {
-		return state.finish("")
-	}
-
-	body := state.capture(
-		renderMetadataFindings(unpublishedSummaryFindings(summary, summary.Metadata)),
-	)
-	if body == "" {
-		return state.finish("")
-	}
-
-	return state.finish(
-		state.capture(
-			renderOutputTemplate(
-				"output.metadata-findings",
-				reflect.ValueOf(
-					struct {
-						Collapsed bool
-						Body      string
-					}{
-						summary.MetadataFindingsDisplay == reviewrules.FindingsCollapsed,
-						body,
-					},
-				),
-			),
-		),
-	)
 }

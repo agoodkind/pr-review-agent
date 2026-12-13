@@ -403,64 +403,6 @@ func inspectionRequests(
 	return requests, nil
 }
 
-// Reconcile requests structured thread decisions.
-//
-// The client applies the reconciliation policy before decoding thread
-// resolutions.
-//
-// For example:
-//
-//	resolutions, err := client.Reconcile(ctx, prompt)
-//	if err != nil {
-//		return err
-//	}
-//	fmt.Println(len(resolutions))
-func (client *Client) Reconcile(
-	ctx context.Context,
-	prompt string,
-) ([]domain.ThreadResolution, error) {
-	policy, err := review.ReconciliationPolicy(client.reviewPolicy)
-	if err != nil {
-		logger := gklog.L(ctx)
-		logger.WarnContext(ctx, "Reconciliation policy rendering failed")
-
-		return nil, fmt.Errorf("render reconciliation policy: %w", err)
-	}
-
-	var resolutions []domain.ThreadResolution
-
-	_, err = client.complete(
-		ctx,
-		prompt,
-		policy,
-		reconcileSchemaName,
-		reconcileSchemaJSON,
-		func(content string) error {
-			var response struct {
-				Resolutions []domain.ThreadResolution `json:"resolutions"`
-			}
-			if decodeErr := json.Unmarshal([]byte(content), &response); decodeErr != nil {
-				return errors.New("decode structured output: " + decodeErr.Error())
-			}
-
-			if validateErr := domain.ValidateThreadResolutions(
-				response.Resolutions,
-			); validateErr != nil {
-				return errors.New("validate thread resolutions: " + validateErr.Error())
-			}
-
-			resolutions = response.Resolutions
-
-			return nil
-		},
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return resolutions, nil
-}
-
 // complete validates each provider response before selecting its result.
 func (client *Client) complete(
 	ctx context.Context,

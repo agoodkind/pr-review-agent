@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-enry/go-enry/v2"
 
+	"goodkind.io/gklog"
 	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/reviewrules"
@@ -115,8 +116,8 @@ func reviewDiffBatches(
 
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					panicErr := fmt.Errorf("diff batch review panic: %v", recovered)
-					slog.ErrorContext(
+					panicErr := fmt.Errorf("%w: %v", errDiffBatchWorkerPanic, recovered)
+					gklog.L(ctx).ErrorContext(
 						ctx,
 						"diff batch worker panicked",
 						slog.Int("batch_index", currentBatchIdx),

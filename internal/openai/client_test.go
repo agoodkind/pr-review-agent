@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"goodkind.io/pr-review-agent/internal/config"
-	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/openai"
 	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/review"
@@ -721,42 +720,6 @@ func TestReviewRejectsProviderStreamError(t *testing.T) {
 	}
 }
 
-func TestReconcileAcceptsOnlyKnownResolutionValues(t *testing.T) {
-	client, server, state := newTestClient(t)
-	defer server.Close()
-
-	state.completionContent = `{"resolutions":[{"thread_node_id":"thread-1","resolution":"resolved","reason":"fixed"},{"thread_node_id":"thread-2","resolution":"open","reason":"still bad"},{"thread_node_id":"thread-3","resolution":"uncertain","reason":"unclear"}]}`
-
-	resolutions, err := client.Reconcile(context.Background(), "reconcile input")
-	if err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-
-	if len(resolutions) != 3 {
-		t.Fatalf("resolution count = %d, want 3", len(resolutions))
-	}
-
-	if resolutions[0].Resolution != domain.ResolutionResolved {
-		t.Fatalf("first resolution = %q, want resolved", resolutions[0].Resolution)
-	}
-}
-
-func TestReconcileRejectsDuplicateThreadIDs(t *testing.T) {
-	client, server, state := newTestClient(t)
-	defer server.Close()
-
-	state.completionContent = `{"resolutions":[{"thread_node_id":"thread-1","resolution":"resolved","reason":"one"},{"thread_node_id":"thread-1","resolution":"open","reason":"two"}]}`
-
-	_, err := client.Reconcile(context.Background(), "reconcile input")
-	if err == nil {
-		t.Fatal("Reconcile duplicate thread ids: want error")
-	}
-
-	if state.requestCount != 1 {
-		t.Fatalf("request count = %d, want 1 without retry", state.requestCount)
-	}
-}
-
 func TestFallbackStaysUnusedWhenThePrimaryAnswers(t *testing.T) {
 	fixture := newFallbackTestClient(t, false)
 
@@ -1282,21 +1245,6 @@ func TestFallbackSendsAccessHeadersOnlyWhenConfigured(t *testing.T) {
 		"Cf-Access-Client-Secret",
 	) != testCFClientSecretValue() {
 		t.Fatal("fallback Cf-Access-Client-Secret mismatch")
-	}
-}
-
-func TestReconcileUsesTheFallbackToo(t *testing.T) {
-	fixture := newFallbackTestClient(t, false)
-	fixture.primary.statusSequence = []int{http.StatusBadRequest}
-	fixture.primary.errorPayload = gatewayUsageExceededPayload()
-	fixture.fallback.completionContent = `{"resolutions":[]}`
-
-	if _, err := fixture.client.Reconcile(context.Background(), "prompt"); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-
-	if fixture.fallback.requestCount != 1 {
-		t.Fatalf("fallback request count = %d, want 1", fixture.fallback.requestCount)
 	}
 }
 

@@ -27,18 +27,3 @@ func (checkpoint *findingCheckpoint) validate(findings []domain.Finding) error {
 
 	return nil
 }
-
-func (progress *reviewProgress) restoreFindings(
-	metadata metadataReviewRecord,
-	fallback fallbackReviewRecord,
-) {
-	progress.metadata = metadata.Findings
-	progress.metadataCheckpoint = metadata.Checkpoint
-	progress.metadataRevision = metadata.Revision
-	progress.fallback = fallback.Findings
-
-	progress.fallbackCheckpoint = fallback.Checkpoint
-	if progress.metadataRevision == "" {
-		progress.metadataRevision = fallback.Revision
-	}
-}

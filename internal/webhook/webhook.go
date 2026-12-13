@@ -120,7 +120,6 @@ const (
 	actionReopened       pullRequestAction = "reopened"
 	actionReadyForReview pullRequestAction = "ready_for_review"
 	actionSynchronize    pullRequestAction = "synchronize"
-	actionEdited         pullRequestAction = "edited"
 	// actionLabeled is supported only for the labels this service owns. Every
 	// other label a person adds is answered and ignored, which is decided in
 	// ParsePullRequest because the action alone cannot tell them apart.
@@ -133,25 +132,7 @@ func (action pullRequestAction) supported() bool {
 		actionReopened,
 		actionReadyForReview,
 		actionSynchronize,
-		actionLabeled,
-		actionEdited:
-		return true
-	default:
-		return false
-	}
-}
-
-// reviewThreadAction is a pull_request_review_thread webhook action.
-type reviewThreadAction string
-
-const (
-	actionThreadResolved   reviewThreadAction = "resolved"
-	actionThreadUnresolved reviewThreadAction = "unresolved"
-)
-
-func (action reviewThreadAction) supported() bool {
-	switch action {
-	case actionThreadResolved, actionThreadUnresolved:
+		actionLabeled:
 		return true
 	default:
 		return false
@@ -197,7 +178,6 @@ type githubEventType string
 const (
 	eventPullRequest   githubEventType = "pull_request"
 	eventReviewComment githubEventType = "pull_request_review_comment"
-	eventReviewThread  githubEventType = "pull_request_review_thread"
 )
 
 // ParseEvent parses any supported webhook delivery into a pull request event.
@@ -205,8 +185,6 @@ func ParseEvent(eventType string, deliveryID string, body []byte) (PullRequestEv
 	switch githubEventType(eventType) {
 	case eventPullRequest:
 		return ParsePullRequest(eventType, deliveryID, body)
-	case eventReviewThread:
-		return ParseReviewThread(eventType, deliveryID, body)
 	case eventReviewComment:
 		return ParseReviewComment(eventType, deliveryID, body)
 	default:
@@ -385,9 +363,7 @@ func ParsePullRequest(
 	// A label is only a trigger when it is one of this service's own. Any other
 	// label on any pull request would otherwise start a review, which is the
 	// opposite of what a person adding a label expects.
-	metadataOnly := action == actionEdited && metadataChangesOnly(payload.Changes)
-
-	forced := action == actionEdited && !metadataOnly
+	forced := false
 	if action == actionLabeled {
 		if !domain.ForcesReview(payload.Label.Name) {
 			return emptyEvent(), false, nil
@@ -402,63 +378,7 @@ func ParsePullRequest(
 		return emptyEvent(), false, nil
 	}
 
-	event, supported, err := eventFromPayload(deliveryID, payload, forced)
-	if supported && err == nil && metadataOnly {
-		event.MetadataOnly = true
-		event.RefreshVerdict = true
-	}
-
-	return event, supported, err
-}
-
-func metadataChangesOnly(changes map[string]json.RawMessage) bool {
-	if len(changes) == 0 {
-		return false
-	}
-
-	for field := range changes {
-		if field != "title" && field != "body" {
-			return false
-		}
-	}
-
-	return true
-}
-
-// ParseReviewThread parses a resolved or unresolved review thread delivery.
-//
-// A thread flipping at an already reviewed head is the one signal that the
-// verdict may no longer match thread state, so it carries the same job shape
-// as a pull request event and rides the same admit-and-enqueue path.
-func ParseReviewThread(
-	eventType string,
-	deliveryID string,
-	body []byte,
-) (PullRequestEvent, bool, error) {
-	if githubEventType(eventType) != eventReviewThread {
-		return emptyEvent(), false, nil
-	}
-
-	payload, ok, err := decodePayload(deliveryID, body)
-	if !ok {
-		return emptyEvent(), false, err
-	}
-
-	if !reviewThreadAction(payload.Action).supported() {
-		return emptyEvent(), false, nil
-	}
-
-	// A draft is never reviewed, so no verdict exists for a resolution to move.
-	if payload.PullRequest.Draft {
-		return emptyEvent(), false, nil
-	}
-
-	event, supported, err := eventFromPayload(deliveryID, payload, false)
-	if supported && err == nil {
-		event.RefreshVerdict = true
-	}
-
-	return event, supported, err
+	return eventFromPayload(deliveryID, payload, forced)
 }
 
 func decodePayload(deliveryID string, body []byte) (pullRequestPayload, bool, error) {
