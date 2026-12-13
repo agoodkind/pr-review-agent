@@ -37,8 +37,8 @@ func Timeout(ctx context.Context, fallback time.Duration) time.Duration {
 }
 
 // EffectiveAttemptTimeout caps configured to the remaining deadline on ctx.
-// When ctx has no deadline, it returns configured. When ctx is already expired,
-// it returns a non-positive duration.
+// When ctx does not have a deadline, it returns configured. When ctx is already
+// expired, it returns a non-positive duration.
 func EffectiveAttemptTimeout(ctx context.Context, configured time.Duration) time.Duration {
 	deadline, hasDeadline := ctx.Deadline()
 	if !hasDeadline {

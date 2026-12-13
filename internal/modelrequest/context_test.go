@@ -44,7 +44,7 @@ func TestEffectiveAttemptTimeoutCapsToRemainingDeadline(t *testing.T) {
 		}
 	})
 
-	t.Run("returns configured timeout when context has no deadline", func(t *testing.T) {
+	t.Run("returns configured timeout when context does not have a deadline", func(t *testing.T) {
 		t.Parallel()
 
 		got := modelrequest.EffectiveAttemptTimeout(context.Background(), configured)
