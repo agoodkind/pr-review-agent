@@ -161,7 +161,7 @@ func stripFailureDiagnostics(body string) string {
 	return body[:first] + body[first+last+len(end):]
 }
 
-// MetadataMatches checks whether body carries a metadata marker for head and
+// MetadataMatches reports whether body contains a metadata marker for head and
 // revision.
 //
 // The check decodes the legacy metadata record embedded in historical summary

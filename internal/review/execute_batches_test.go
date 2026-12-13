@@ -402,7 +402,7 @@ func TestOversizedDiffPrioritizesCodeAndCapsBatchesWithoutDeclining(t *testing.T
 		t.Fatalf("leading included files = %v, want prefix %v", orderedIncluded, wantLeading)
 	}
 
-	// Verify oversized single file patch was truncated cleanly instead of failing.
+	// Verify the planner truncates an oversized single-file patch instead of failing.
 	var alphaFile diff.ManifestFile
 	foundAlpha := false
 

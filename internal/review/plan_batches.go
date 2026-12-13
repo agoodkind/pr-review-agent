@@ -189,7 +189,7 @@ func fitManifestFileToBudget(file diff.ManifestFile, payloadBudget int) diff.Man
 	headerOnly := file
 	headerOnly.Patch = ""
 	headerBytes := len(formatDiffBatchFile(headerOnly))
-	// Reserve 1 byte for the trailing newline appended by formatDiffBatchFile.
+	// Reserve 1 byte for the trailing newline that formatDiffBatchFile appends.
 	patchBudget := max(0, payloadBudget-headerBytes-1)
 
 	file.Patch = truncateUTF8Patch(file.Patch, patchBudget)

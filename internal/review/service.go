@@ -173,8 +173,8 @@ func NewService(
 // capture is published in the check run body. A reader who opens a failed check
 // therefore sees what the review did, not only the stage that failed.
 //
-// Each run is bounded by config.DefaultReviewTimeout and may be preempted by a
-// newer commit on the same pull request.
+// config.DefaultReviewTimeout caps each run, and a newer commit on the same
+// pull request can preempt an active run.
 func (service *Service) run(parent context.Context, job domain.ReviewJob) error {
 	recorder := runlog.NewRecorder()
 	logger := slog.New(runlog.Tee(service.logger.Handler(), recorder)).With(
@@ -676,25 +676,25 @@ func stateClearedByThisDelivery(state marker.State, hasState bool, job domain.Re
 	return hasState && state.ForcedBy == job.DeliveryID
 }
 
-// publicationContext gives publication its own budget, freed from the review
-// deadline while still cancelling on process shutdown or run preemption.
+// publicationContext creates a publication deadline independent of the review
+// timeout while still canceling on process shutdown or run preemption.
 func (service *Service) publicationContext(
 	ctx context.Context,
 ) (context.Context, context.CancelFunc) {
 	return detachFromReviewDeadline(ctx, service.publicationTimeout)
 }
 
-// shutdownOnlyContext gives check cancellation its own budget, freed from both
-// the review deadline and run preemption while still cancelling on shutdown.
+// shutdownOnlyContext creates a check cancellation deadline independent of the
+// review timeout and run preemption while still canceling on shutdown.
 func (service *Service) shutdownOnlyContext(
 	ctx context.Context,
 ) (context.Context, context.CancelFunc) {
 	return detachContext(ctx, service.checkCompletionTimeout, false)
 }
 
-// detachFromReviewDeadline gives one stage of GitHub writes its own budget,
-// freed from the caller's review deadline while still cancelling on shutdown
-// or preemption by a newer commit.
+// detachFromReviewDeadline creates a GitHub write deadline independent of the
+// caller's review timeout while still canceling on shutdown or preemption by a
+// newer commit.
 func detachFromReviewDeadline(
 	ctx context.Context,
 	budget time.Duration,
@@ -774,7 +774,7 @@ func detachContext(
 // shutdownKey names the service lifetime context carried alongside the review.
 type shutdownKey struct{}
 
-// preemptionKey names the per-PR preemptive context carried with the review.
+// preemptionKey identifies the per-PR preemptive context stored on the review context.
 type preemptionKey struct{}
 
 // withShutdown carries the service lifetime context, so a later stage can free
@@ -793,8 +793,8 @@ func shutdownFrom(ctx context.Context) context.Context {
 	return shutdown
 }
 
-// withPreemption carries the per-PR preemptive context so detached publication
-// stops immediately when a newer commit supersedes the run.
+// withPreemption stores the per-PR preemptive context on ctx. Detached
+// publication checks that context and stops when a newer commit supersedes the run.
 func withPreemption(ctx context.Context, preemption context.Context) context.Context {
 	return context.WithValue(ctx, preemptionKey{}, preemption)
 }
