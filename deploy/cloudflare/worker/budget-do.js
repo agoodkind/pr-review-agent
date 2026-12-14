@@ -113,10 +113,18 @@ export class ProviderBudget extends DurableObject {
     this.ctx.blockConcurrencyWhile(() => this.ensureMaintenance());
   }
 
-  async ensureMaintenance() {
+  async ensureMaintenance(candidateExpiryMs = null) {
     const migrated = await this.ctx.storage.get("usage_sdk_digest_migration_version");
     if (migrated === 1) {
       if (this.retention.maximumAge === 0) {
+        return;
+      }
+      if (candidateExpiryMs !== null) {
+        const desiredWakeAt = Math.max(Date.now() + this.retention.interval, candidateExpiryMs);
+        const currentAlarm = await this.ctx.storage.getAlarm();
+        if (currentAlarm === null || desiredWakeAt < currentAlarm) {
+          await this.ctx.storage.setAlarm(desiredWakeAt);
+        }
         return;
       }
       if (!await hasRetainedUsage(this.ctx.storage)) {
@@ -296,7 +304,14 @@ export class ProviderBudget extends DurableObject {
         report_id: reportId, provider_id: providerId, model, error: String(error) }));
       throw error;
     }
-    await this.ensureMaintenance();
+    let candidateExpiryMs = admittedAt + this.retention.effectiveAge;
+    if (hasLegacyDay) {
+      candidateExpiryMs = Math.min(
+        candidateExpiryMs,
+        Date.parse(legacyDay + "T00:00:00Z") + dayMilliseconds + this.retention.effectiveAge,
+      );
+    }
+    await this.ensureMaintenance(candidateExpiryMs);
     return Response.json({ reported: true, sdk_usage_stored: sdkUsage !== undefined && sdkUsage !== null });
   }
 
@@ -305,10 +320,6 @@ export class ProviderBudget extends DurableObject {
       return new Response("not found", { status: 404 });
     }
     const pathname = new URL(request.url).pathname;
-    if (pathname === "/ensure_maintenance") {
-      await this.ensureMaintenance();
-      return Response.json({ scheduled: true });
-    }
     if (pathname === "/storage_stats") {
       return this.storageStats();
     }
@@ -348,6 +359,11 @@ export class ProviderBudget extends DurableObject {
         await transaction.put(key, reserved + tokens);
         return true;
       });
+      if (allowed) {
+        await this.ensureMaintenance(
+          Date.parse(day + "T00:00:00Z") + dayMilliseconds + this.retention.effectiveAge,
+        );
+      }
       return Response.json({ allowed });
     }
     if (pathname === "/check") {
@@ -378,7 +394,9 @@ export class ProviderBudget extends DurableObject {
     if (!accepted) {
       return new Response("usage report predates retained history; do not replay expired usage", { status: 410 });
     }
-    await this.ensureMaintenance();
+    await this.ensureMaintenance(
+      Date.parse(reportedDay + "T00:00:00Z") + dayMilliseconds + this.retention.effectiveAge,
+    );
     return Response.json({ reported: true });
   }
 }

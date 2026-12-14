@@ -168,7 +168,7 @@ func TestOperatorCLIReadsRealQuotaCounters(t *testing.T) {
 	}
 	if storage.DatabaseBytes <= 0 || storage.Events != 1 || storage.Details != 1 ||
 		storage.SDKRecords != 0 ||
-		storage.Retention.Enabled ||
+		!storage.Retention.Enabled ||
 		storage.Retention.CutoffMS != 0 {
 		t.Fatalf("storage CLI returned incorrect persisted state: %+v", storage)
 	}

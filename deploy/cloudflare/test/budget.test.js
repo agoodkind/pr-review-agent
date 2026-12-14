@@ -751,3 +751,59 @@ test("retention stops rescheduling alarms when storage is empty and schedules ne
     await rm(persistPath, { recursive: true, force: true });
   }
 });
+
+test("reserve arms maintenance on empty storage and backdated report_usage pulls forward a 30-day alarm", async function () {
+  const persistPath = await mkdtemp(path.join(os.tmpdir(), "pr-agent-reserve-pullforward-"));
+  const port = await unusedPort();
+  const retention = { max_age: "720h", cleanup_interval: "100ms", batch_size: 10 };
+  const stats = () => operatorRequest(port, JSON.stringify({ action: "storage_stats" }));
+  async function until(predicate) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const snapshot = await stats();
+      if (predicate(snapshot)) {
+        return snapshot;
+      }
+      await new Promise(function (resolve) { setTimeout(resolve, 25); });
+    }
+    assert.fail("The expected retention alarm state was not reached.");
+  }
+  let runtime;
+  try {
+    runtime = await startRuntime(port, persistPath, retention);
+    await until(function (snapshot) {
+      return snapshot.retention.sdk_migration_complete && snapshot.retention.next_maintenance_ms === null;
+    });
+
+    const denied = await budgetRequest(port, {
+      provider_id: providerId,
+      model: modelId,
+      tokens: 2000,
+      limit: 1000,
+    });
+    assert.equal(denied.allowed, false);
+    const afterDenied = await stats();
+    assert.equal(afterDenied.retention.next_maintenance_ms, null);
+
+    const reserved = await budgetRequest(port, {
+      provider_id: providerId,
+      model: modelId,
+      tokens: 100,
+      limit: 1000,
+    });
+    assert.equal(reserved.allowed, true);
+    const afterReserve = await stats();
+    assert.notEqual(afterReserve.retention.next_maintenance_ms, null);
+    assert.ok(afterReserve.retention.next_maintenance_ms >= Date.now() + 720 * 3600 * 1000);
+
+    const backdatedAt = Date.now() - 10 * 86_400_000;
+    await reportUsage(port, providerId, backdatedAt, { report_id: "backdated-report" });
+    const afterBackdated = await stats();
+    const expectedBackdatedWake = backdatedAt + afterBackdated.retention.effective_max_age_ms;
+    assert.equal(afterBackdated.retention.next_maintenance_ms, expectedBackdatedWake);
+    assert.ok(afterBackdated.retention.next_maintenance_ms < afterReserve.retention.next_maintenance_ms);
+  } finally {
+    await stopRuntime(runtime);
+    await rm(persistPath, { recursive: true, force: true });
+  }
+});

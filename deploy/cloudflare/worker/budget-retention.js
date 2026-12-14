@@ -105,10 +105,16 @@ async function nextRetentionWakeAt(storage, transaction, settings, now) {
     }
   }
   if (earliestExpiry === null) {
-    const entries = await transaction.list({ prefix: "usage_report:", limit: 1 });
-    for (const value of entries.values()) {
+    const reports = await transaction.list({ prefix: "usage_report:", limit: settings.batchSize });
+    for (const value of reports.values()) {
       const admittedAt = JSON.parse(value)[2];
-      earliestExpiry = admittedAt + settings.effectiveAge;
+      const expiry = admittedAt + settings.effectiveAge;
+      if (earliestExpiry === null || expiry < earliestExpiry) {
+        earliestExpiry = expiry;
+      }
+    }
+    if (earliestExpiry !== null && reports.size === settings.batchSize) {
+      earliestExpiry = Math.min(earliestExpiry, now + settings.interval);
     }
   }
   if (earliestExpiry === null) {
