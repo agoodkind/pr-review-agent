@@ -260,14 +260,13 @@ async function assertCandidateControlRetries(testName, origin, revision, name, d
   }, deploymentToken, evidence, testName, restore);
 }
 
-async function assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken) {
+async function assertHealthy(origin, expectedRevision, failureEvidence) {
   const deadline = Date.now() + 120000;
   let lastStatus;
   let lastBody = "";
   let lastRevision = "";
-  const headers = deploymentToken ? { Authorization: `Bearer ${deploymentToken}` } : undefined;
   while (Date.now() < deadline) {
-    const response = await fetch(origin + "/", { headers, signal: AbortSignal.timeout(120000) });
+    const response = await fetch(origin + "/", { signal: AbortSignal.timeout(120000) });
     lastStatus = response.status;
     lastRevision = response.headers.get("X-Pr-Agent-Revision") ?? "";
     if (response.status === 200) {
@@ -305,7 +304,6 @@ test("native service bindings use the production review container and restrict c
     account: "0".repeat(32), gatewayName: "pragent-gateway-routing-" + suffix, serviceName: "pragent-service-routing-" + suffix,
   });
   gateway.services = [{ binding: "REVIEW_SERVICE", service: service.name, entrypoint: "ReviewService" }];
-  gateway.vars.DEPLOYMENT_TOKEN_SHA256 = service.vars.DEPLOYMENT_TOKEN_SHA256;
   const port = await unusedPort();
   const origin = `http://127.0.0.1:${port}`;
   const proof = { gateway: gateway.name, service: service.name, phases: [] };
@@ -339,7 +337,7 @@ test("native service bindings use the production review container and restrict c
         assert.equal(stopped.status, 200);
         assert.deepEqual(await stopped.json(), { container_running: false });
       }
-      const revision = await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
+      const revision = await assertHealthy(origin, expectedRevision);
       if (mode === "idle") {
         const deadline = Date.now() + 20000;
         let stopped = false;
@@ -358,7 +356,7 @@ test("native service bindings use the production review container and restrict c
           await new Promise(function (resolve) { setTimeout(resolve, 250); });
         }
         assert.equal(stopped, true, "atomic idle admission did not stop the empty service");
-        await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
+        await assertHealthy(origin, expectedRevision);
         proof.phases.push({ mode, revision });
         continue;
       }
@@ -436,7 +434,7 @@ test("native service bindings use the production review container and restrict c
           headers: { "X-Hub-Signature-256": recoverySignature, "X-Github-Event": "pull_request", "X-Github-Delivery": randomUUID() } });
         assert.equal(interrupted.status, 200);
         assert.deepEqual(await interrupted.json(), { status: "interrupted for recovery test" });
-        await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
+        await assertHealthy(origin, expectedRevision);
       }
       const rpcAttempt = await fetch(origin + "/getConfiguration", { headers: { "X-RPC-Method": "getConfiguration" } });
       assert.equal(rpcAttempt.status, 404);
@@ -508,7 +506,7 @@ test("native service bindings use the production review container and restrict c
         body: JSON.stringify({ action: "status", expected_revision: expectedRevision }) });
       assert.equal(unauthorized.status, 401);
       await unauthorized.body?.cancel();
-      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
+      await assertHealthy(origin, expectedRevision, failureEvidence);
       const before = await stateWhen(expectedRevision, function (state) { return !state.handoff; });
       assert.equal(before.previous_container_running, true);
       assert.equal(before.complete, false);
@@ -518,7 +516,7 @@ test("native service bindings use the production review container and restrict c
       gateway.vars.REVIEW_HANDOFF = "true";
       await writeGatewayConfiguration(gatewayPath, gateway);
       await stateWhen("0".repeat(40), function (state) { return state.handoff; });
-      const wrongCandidate = await fetch(origin + "/", { headers: { Authorization: `Bearer ${deploymentToken}` } });
+      const wrongCandidate = await fetch(origin + "/");
       assert.equal(wrongCandidate.status, 503);
       await wrongCandidate.body?.cancel();
       const stillRunning = await stateWhen("0".repeat(40), function (state) { return state.handoff; });
@@ -544,7 +542,7 @@ test("native service bindings use the production review container and restrict c
           gateway.vars.REVIEW_HANDOFF_REVISION = expectedRevision;
           await writeGatewayConfiguration(gatewayPath, gateway);
         });
-      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
+      await assertHealthy(origin, expectedRevision, failureEvidence);
       const settledDeadline = Date.now() + 120000;
       while (!stop.readOutput().split("\n").some(function (line) {
         return line.includes("webhook review settled") && line.includes(deliveryId);
@@ -560,14 +558,14 @@ test("native service bindings use the production review container and restrict c
       gateway.vars.REVIEW_HANDOFF = "false";
       await writeGatewayConfiguration(gatewayPath, gateway);
       await stateWhen(expectedRevision, function (state) { return !state.handoff; });
-      const delayed = await fetch(origin + "/", { headers: { Authorization: `Bearer ${deploymentToken}` } });
+      const delayed = await fetch(origin + "/");
       assert.equal(delayed.status, 503, "delayed source fetch bypassed the persisted handoff fence");
       await delayed.body?.cancel();
       const fenced = await stateWhen(expectedRevision, function (state) { return !state.handoff; });
       assert.equal(fenced.previous_container_running, false, "delayed source fetch restarted the stopped source");
       gateway.vars.REVIEW_HANDOFF = "true";
       await writeGatewayConfiguration(gatewayPath, gateway);
-      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
+      await assertHealthy(origin, expectedRevision, failureEvidence);
       await stateWhen(expectedRevision, function (state) { return state.complete; });
       proof.phases.push({ mode: source + "-handoff", revision: expectedRevision, readinessRetried: true,
         replaySettled: true, sourceFenced: true });

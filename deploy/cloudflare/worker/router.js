@@ -6,7 +6,6 @@ import {
   signReviewSettings,
 } from "./configuration.js";
 import { BUDGET_PATH, handleProviderBudget } from "./budget.js";
-import { authenticateOperator } from "./operator.js";
 import { deliverySettled, entryFromDelivery, forwardFailed } from "./replaylogic.js";
 import { isRecoveryTestEvent } from "./recovery-test.js";
 import { SERVICE_LOG_PATH, handleServiceLogs, verifyServiceLogSignature } from "./servicelogs.js";
@@ -23,7 +22,10 @@ export async function routeRequest(request, env) {
   if (url.pathname === DEPLOYMENT_CONTROL_PATH) {
     return handleDeploymentControl(request, env);
   }
-  if (request.method === "GET" && url.pathname === "/health") {
+  if (url.pathname === "/health") {
+    if (request.method !== "GET") {
+      return new Response("method not allowed", { status: 405 });
+    }
     return Response.json({ status: "ok" });
   }
   if (url.pathname === SERVICE_LOG_PATH) {
@@ -50,10 +52,6 @@ export async function routeRequest(request, env) {
   }
 
   if (url.pathname === "/") {
-    const tokenDigest = env.DEPLOYMENT_TOKEN_SHA256 || env.OPERATOR_TOKEN_SHA256;
-    if (!(await authenticateOperator(request, tokenDigest))) {
-      return new Response("unauthorized", { status: 401 });
-    }
     try {
       return await fetchActiveReviewService(request, env);
     } catch (error) {
@@ -68,9 +66,15 @@ export async function routeRequest(request, env) {
     return new Response("invalid signature", { status: 401 });
   }
 
-  const { metadata, payload } = parseWebhookDelivery(request, body);
-  if (metadata.deliveryId === "") {
+  const { metadata, payload, malformed } = parseWebhookDelivery(request, body);
+  if (metadata.deliveryId.trim() === "") {
     return new Response("missing delivery id", { status: 400 });
+  }
+  if (metadata.eventType.trim() === "") {
+    return new Response("missing event type", { status: 400 });
+  }
+  if (malformed) {
+    return new Response("malformed payload", { status: 400 });
   }
 
   if (isRecoveryTestEvent(metadata.eventType, body)) {
@@ -265,31 +269,45 @@ function shouldForwardWebhook(eventType, payload, botLogin) {
 }
 
 function parseWebhookDelivery(request, body) {
-  const deliveryId = request.headers.get("x-github-delivery") ?? "";
-  const eventType = request.headers.get("x-github-event") ?? "";
-  if (eventType !== "pull_request" && eventType !== "issue_comment") {
+  const deliveryId = (request.headers.get("x-github-delivery") ?? "").trim();
+  const eventType = (request.headers.get("x-github-event") ?? "").trim();
+  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  const expectsJson = eventType === "pull_request" ||
+    eventType === "issue_comment" ||
+    contentType.includes("application/json");
+  if (!expectsJson) {
     return {
       metadata: { deliveryId, eventType, action: "", head: "", label: "" },
       payload: null,
+      malformed: false,
     };
   }
 
   try {
     const payload = JSON.parse(body);
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+      return {
+        metadata: { deliveryId, eventType, action: "invalid_json", head: "", label: "" },
+        payload: null,
+        malformed: true,
+      };
+    }
     return {
       metadata: {
         deliveryId,
         eventType,
-        action: stringField(payload?.action),
-        head: eventType === "pull_request" ? stringField(payload?.pull_request?.head?.sha) : "",
-        label: eventType === "pull_request" ? stringField(payload?.label?.name) : "",
+        action: stringField(payload.action),
+        head: eventType === "pull_request" ? stringField(payload.pull_request?.head?.sha) : "",
+        label: eventType === "pull_request" ? stringField(payload.label?.name) : "",
       },
       payload,
+      malformed: false,
     };
   } catch {
     return {
       metadata: { deliveryId, eventType, action: "invalid_json", head: "", label: "" },
       payload: null,
+      malformed: true,
     };
   }
 }

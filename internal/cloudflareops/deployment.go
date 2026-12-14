@@ -518,10 +518,6 @@ func (operation *deployment) probe(ctx context.Context, origin, revision string)
 		return "", errors.New("health request could not be created")
 	}
 
-	if operation.client != nil && operation.client.token != "" {
-		request.Header.Set("Authorization", "Bearer "+operation.client.token)
-	}
-
 	response, err := operation.healthClient.Do(request)
 	if err != nil {
 		slog.WarnContext(ctx, "Deployment health transport failed", "origin", origin)

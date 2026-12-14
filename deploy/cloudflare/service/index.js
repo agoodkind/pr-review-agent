@@ -65,15 +65,18 @@ export default {
         return new Response("review service drain state is unavailable", { status: 503 });
       }
     }
-    if (request.method === "GET" && path === "/health") {
+    if (path === "/health") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405 });
+      }
       return Response.json({ status: "ok" });
     }
-    if (request.method !== "GET" || path !== "/") {
-      return new Response("not found", { status: 404 });
+    if (path === "/") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      return forwardToContainer(request, env);
     }
-    if (!await authenticateOperator(request, env.DEPLOYMENT_TOKEN_SHA256)) {
-      return new Response("invalid deployment credential", { status: 401 });
-    }
-    return forwardToContainer(request, env);
+    return new Response("not found", { status: 404 });
   },
 };

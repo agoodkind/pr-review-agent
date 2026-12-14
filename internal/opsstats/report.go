@@ -22,6 +22,7 @@ type Proof struct {
 // QueueSnapshot distinguishes an unavailable endpoint from an empty queue.
 type QueueSnapshot struct {
 	CapturedAt        time.Time             `json:"captured_at"`
+	Disabled          bool                  `json:"-"`
 	Known             bool                  `json:"known"`
 	HTTPStatus        int                   `json:"http_status,omitempty"`
 	UnavailableReason string                `json:"unavailable_reason,omitempty"`

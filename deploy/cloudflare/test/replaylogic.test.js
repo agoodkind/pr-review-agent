@@ -3,6 +3,7 @@ import module from "node:module";
 import test from "node:test";
 
 import {
+  circuitCooldownMs,
   overdueAfterMs,
   deliverySettled,
   dueEntries,
@@ -17,17 +18,19 @@ import {
   maxDelayMs,
   maxQueuedDeliveries,
   maxReplaysPerAlarm,
+  minFailureWindowMs,
   nextWakeAt,
   replayDelayMs,
 } from "../worker/replaylogic.js";
 
-test("a thrown forward and a 500 both count as the container never seeing it", function () {
+test("a thrown forward, 500, and 502 count as failed forwards requiring replay", function () {
   assert.equal(forwardFailed(null), true);
   assert.equal(forwardFailed(new Response("", { status: 500 })), true);
+  assert.equal(forwardFailed(new Response("", { status: 502 })), true);
 });
 
 test("an answer about the delivery counts as delivered", function () {
-  for (const status of [202, 200, 400, 401, 404, 413, 502]) {
+  for (const status of [202, 200, 400, 401, 404, 413]) {
     assert.equal(forwardFailed(new Response("", { status })), false, `status ${status}`);
   }
 });
@@ -58,7 +61,7 @@ test("admission remains pending until the service returns a terminal response", 
   assert.equal(deliverySettled(new Response("", { status: 202, headers: { "X-Pr-Agent-Delivery-State": "pending" } })), false);
   assert.equal(deliverySettled(new Response("", { status: 202, headers: { "X-Pr-Agent-Delivery-State": "settled" } })), true);
   assert.equal(deliverySettled(new Response("", { status: 503 })), false);
-  assert.equal(deliverySettled(new Response("", { status: 502 })), true);
+  assert.equal(deliverySettled(new Response("", { status: 502 })), false);
   assert.equal(deliverySettled(new Response("", { status: 401 })), true);
 });
 
@@ -265,11 +268,13 @@ test("circuit breaker trips on forwardFailed, purges expired entries, and skips 
   assert.equal(fetchCalls, 1);
   assert.equal(canceledCount, 1);
   assert.equal(await storage.get("consecutive_alarm_failures"), maxConsecutiveAlarmFailures);
+  const openUntil = await storage.get("circuit_open_until_ms");
+  assert.equal(typeof openUntil, "number");
   assert.equal(await storage.get("delivery:expired-old"), undefined);
   assert.notEqual(await storage.get("delivery:active-1"), undefined);
-  assert.equal(storage.alarmAt, (now - 5_000) + maxAgeMs);
+  assert.equal(storage.alarmAt, openUntil);
 
-  // Next alarm while circuit breaker is tripped must NOT forward to container.
+  // Next alarm while circuit breaker cooldown is active must NOT forward to container.
   const active = await storage.get("delivery:active-1");
   active.firstSeen = Date.now() - maxAgeMs - 1000;
   await storage.put("delivery:active-1", active);
@@ -278,6 +283,195 @@ test("circuit breaker trips on forwardFailed, purges expired entries, and skips 
 
   assert.equal(fetchCalls, 1);
   assert.equal(await storage.get("delivery:active-1"), undefined);
+  assert.equal(await storage.get("circuit_open_until_ms"), undefined);
+  assert.equal(storage.alarmAt, null);
+});
+
+test("202 pending advances polls without burning maxAttempts and only expires at maxAgeMs", async function () {
+  const storage = createMemoryStorage();
+  await storage.put("legacy-drift-purged", true);
+  await storage.put("legacy-reassessment-purged", true);
+
+  const firstSeen = Date.now() - 60_000;
+  await storage.put("delivery:pending-long", {
+    id: "pending-long",
+    path: "/api/v1/github_webhooks",
+    headers: {},
+    body: "{}",
+    attempts: 1,
+    polls: 0,
+    notBefore: Date.now() - 1000,
+    firstSeen,
+  });
+
+  const queue = createReplayQueue(storage, async function () {
+    return new Response("pending", {
+      status: 202,
+      headers: { "X-Pr-Agent-Delivery-State": "pending" },
+    });
+  });
+
+  for (let poll = 1; poll <= maxAttempts + 3; poll += 1) {
+    const entry = await storage.get("delivery:pending-long");
+    entry.notBefore = Date.now() - 1000;
+    await storage.put("delivery:pending-long", entry);
+    await queue.alarm();
+
+    const updated = await storage.get("delivery:pending-long");
+    assert.notEqual(updated, undefined, `poll ${poll} should not drop pending delivery`);
+    assert.equal(updated.attempts, 1);
+    assert.equal(updated.polls, poll);
+  }
+
+  const agedOut = await storage.get("delivery:pending-long");
+  agedOut.firstSeen = Date.now() - maxAgeMs;
+  agedOut.notBefore = Date.now() - 1000;
+  await storage.put("delivery:pending-long", agedOut);
+  await queue.alarm();
+  assert.equal(await storage.get("delivery:pending-long"), undefined);
+});
+
+test("concurrent /enqueue during alarm preserves new delivery alarm and prevents failure increment", async function () {
+  const storage = createMemoryStorage();
+  await storage.put("legacy-drift-purged", true);
+  await storage.put("legacy-reassessment-purged", true);
+
+  const now = Date.now();
+  await storage.put("delivery:in-flight", {
+    id: "in-flight",
+    path: "/api/v1/github_webhooks",
+    headers: {},
+    body: "{}",
+    attempts: 0,
+    polls: 0,
+    notBefore: now - 1000,
+    firstSeen: now - 5000,
+  });
+
+  let queue;
+  queue = createReplayQueue(storage, async function () {
+    const concurrentEntry = entryFromDelivery(
+      "concurrent-new",
+      "/api/v1/github_webhooks",
+      {},
+      "{}",
+      Date.now(),
+    );
+    const enqueueResp = await queue.fetch(new Request("https://replay/enqueue", {
+      method: "POST",
+      body: JSON.stringify(concurrentEntry),
+    }));
+    assert.equal(enqueueResp.status, 200);
+    return new Response("settled", {
+      status: 202,
+      headers: { "X-Pr-Agent-Delivery-State": "settled" },
+    });
+  });
+
+  await queue.alarm();
+
+  assert.equal(await storage.get("delivery:in-flight"), undefined);
+  const concurrentStored = await storage.get("delivery:concurrent-new");
+  assert.notEqual(concurrentStored, undefined);
+  assert.notEqual(storage.alarmAt, null, "alarm must remain armed for concurrently enqueued delivery");
+
+  // Concurrent enqueue during a failing alarm must also prevent consecutive_alarm_failures increment.
+  await storage.put("delivery:failing-1", {
+    id: "failing-1",
+    path: "/api/v1/github_webhooks",
+    headers: {},
+    body: "{}",
+    attempts: 0,
+    polls: 0,
+    notBefore: Date.now() - 1000,
+    firstSeen: Date.now() - 5000,
+  });
+
+  let failingQueue;
+  failingQueue = createReplayQueue(storage, async function () {
+    const concurrentEntry = entryFromDelivery(
+      "concurrent-2",
+      "/api/v1/github_webhooks",
+      {},
+      "{}",
+      Date.now(),
+    );
+    await failingQueue.fetch(new Request("https://replay/enqueue", {
+      method: "POST",
+      body: JSON.stringify(concurrentEntry),
+    }));
+    return new Response("unavailable", { status: 503 });
+  });
+
+  await failingQueue.alarm();
+  assert.equal(await storage.get("consecutive_alarm_failures"), 0);
+});
+
+test("alarm rate-limits consecutive failure increments to minFailureWindowMs and probes again after circuitCooldownMs", async function () {
+  const storage = createMemoryStorage();
+  await storage.put("legacy-drift-purged", true);
+  await storage.put("legacy-reassessment-purged", true);
+
+  const now = Date.now();
+  await storage.put("delivery:retry-1", {
+    id: "retry-1",
+    path: "/api/v1/github_webhooks",
+    headers: {},
+    body: "{}",
+    attempts: 0,
+    polls: 0,
+    notBefore: now - 1000,
+    firstSeen: now - 5000,
+  });
+
+  let healthy = false;
+  let fetchCalls = 0;
+  const queue = createReplayQueue(storage, async function () {
+    fetchCalls += 1;
+    if (healthy) {
+      return new Response("settled", {
+        status: 202,
+        headers: { "X-Pr-Agent-Delivery-State": "settled" },
+      });
+    }
+    return new Response("bad gateway", { status: 502 });
+  });
+
+  await queue.alarm();
+  assert.equal(await storage.get("consecutive_alarm_failures"), 1);
+
+  // Rapid second alarm within minFailureWindowMs must not increment consecutive_alarm_failures.
+  const afterFirst = await storage.get("delivery:retry-1");
+  afterFirst.notBefore = Date.now() - 1000;
+  await storage.put("delivery:retry-1", afterFirst);
+  await queue.alarm();
+  assert.equal(await storage.get("consecutive_alarm_failures"), 1);
+  assert.equal(fetchCalls, 2);
+
+  // Trip circuit breaker after minFailureWindowMs elapses from 4 -> 5 failures.
+  await storage.put("consecutive_alarm_failures", maxConsecutiveAlarmFailures - 1);
+  await storage.put("last_alarm_failure_at_ms", Date.now() - minFailureWindowMs - 1000);
+  const beforeTrip = await storage.get("delivery:retry-1");
+  beforeTrip.notBefore = Date.now() - 1000;
+  beforeTrip.attempts = 2;
+  await storage.put("delivery:retry-1", beforeTrip);
+
+  await queue.alarm();
+  assert.equal(await storage.get("consecutive_alarm_failures"), maxConsecutiveAlarmFailures);
+  const openUntil = await storage.get("circuit_open_until_ms");
+  assert.ok(openUntil >= now + circuitCooldownMs - 1000);
+
+  // Advance cooldown past circuit_open_until_ms: half-open probe forwards and settles!
+  await storage.put("circuit_open_until_ms", Date.now() - 1);
+  const dueForProbe = await storage.get("delivery:retry-1");
+  dueForProbe.notBefore = Date.now() - 1000;
+  await storage.put("delivery:retry-1", dueForProbe);
+  healthy = true;
+
+  await queue.alarm();
+  assert.equal(await storage.get("delivery:retry-1"), undefined);
+  assert.equal(await storage.get("consecutive_alarm_failures"), 0);
+  assert.equal(await storage.get("circuit_open_until_ms"), undefined);
   assert.equal(storage.alarmAt, null);
 });
 

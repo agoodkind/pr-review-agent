@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import http from "node:http";
 import test from "node:test";
@@ -117,6 +117,12 @@ test("unknown paths return 404 and wrong methods return 405 without waking the c
   );
   assert.equal(wrongRootMethod.status, 405);
 
+  const wrongHealthMethod = await routeRequest(
+    new Request("https://reviewer.example/health", { method: "POST" }),
+    environment,
+  );
+  assert.equal(wrongHealthMethod.status, 405);
+
   assert.deepEqual(events, []);
   assert.equal(queued.length, 0);
 });
@@ -157,6 +163,91 @@ test("signed webhook without delivery id returns 400 without forwarding or enque
   assert.equal(response.status, 400);
   assert.deepEqual(events, []);
   assert.equal(queued.length, 0);
+});
+
+test("signed webhook with whitespace headers or malformed JSON returns 400 without waking container", async function () {
+  const invalidCases = [
+    {
+      name: "whitespace delivery id",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "pull_request",
+        "x-github-delivery": "   ",
+      },
+      expectedText: "missing delivery id",
+    },
+    {
+      name: "missing event header",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-delivery": "delivery-missing-event",
+      },
+      expectedText: "missing event type",
+    },
+    {
+      name: "whitespace event header",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "  \t ",
+        "x-github-delivery": "delivery-blank-event",
+      },
+      expectedText: "missing event type",
+    },
+    {
+      name: "malformed JSON on pull_request",
+      body: "{invalid-json",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "pull_request",
+        "x-github-delivery": "delivery-bad-pr-json",
+      },
+      expectedText: "malformed payload",
+    },
+    {
+      name: "malformed JSON on issue_comment",
+      body: "not json",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "issue_comment",
+        "x-github-delivery": "delivery-bad-comment-json",
+      },
+      expectedText: "malformed payload",
+    },
+    {
+      name: "malformed JSON on application/json ping",
+      body: "{broken",
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "x-github-event": "ping",
+        "x-github-delivery": "delivery-bad-ping-json",
+      },
+      expectedText: "malformed payload",
+    },
+  ];
+
+  for (const testCase of invalidCases) {
+    const events = [];
+    const queued = [];
+    const response = await routeRequest(
+      new Request("https://reviewer.example/api/v1/github_webhooks", {
+        method: "POST",
+        body: testCase.body,
+        headers: {
+          ...testCase.headers,
+          "x-hub-signature-256": signBody(testCase.body),
+        },
+      }),
+      createForwardingEnvironment(events, queued),
+    );
+
+    assert.equal(response.status, 400, testCase.name);
+    assert.equal(await response.text(), testCase.expectedText, testCase.name);
+    assert.deepEqual(events, [], testCase.name);
+    assert.equal(queued.length, 0, testCase.name);
+  }
 });
 
 // GitHub delivers a webhook once and never redelivers a failure on its own.
@@ -241,12 +332,40 @@ test("a forged delivery is refused during an outage and queues nothing", async f
   assert.equal(queued.length, 0);
 });
 
-test("a delivery answered 500 is queued, because the Go service never returns 500", async function () {
-  const queued = [];
-  const response = await routeRequest(signedWebhookRequest(), createFailingEnvironment("status500", queued));
+test("a delivery answered 500 or 502 is queued for replay without settling", async function () {
+  for (const status of [500, 502]) {
+    const replayActions = [];
+    const environment = createFailingEnvironment("status500", []);
+    environment.PR_AGENT = {
+      getByName() {
+        return {
+          async fetch() {
+            return new Response("upstream failure", { status });
+          },
+        };
+      },
+    };
+    environment.REPLAY_QUEUE = {
+      getByName(name) {
+        assert.equal(name, "webhook-replays");
+        return {
+          async fetch(request) {
+            replayActions.push(new URL(request.url).pathname);
+            return Response.json({ queued: true });
+          },
+        };
+      },
+    };
 
-  assert.equal(response.status, 202);
-  assert.equal(queued.length, 1);
+    const response = await routeRequest(signedWebhookRequest(), environment);
+
+    assert.equal(response.status, 202, `status ${status}`);
+    assert.deepEqual(await response.json(), {
+      status: "queued for replay",
+      deliveryId: "delivery-lost-1",
+    });
+    assert.deepEqual(replayActions, ["/enqueue"], `status ${status} must not settle`);
+  }
 });
 
 test("a durable queue failure prevents review admission", async function () {
@@ -405,44 +524,12 @@ test("a forcing label is forwarded like any other delivery", async function () {
   }
 });
 
-test("GET / requires valid deployment or operator bearer token before waking container", async function () {
-  const token = "probe-secret-token"; // gitleaks:allow
-  const digest = createHash("sha256").update(token).digest("hex");
-
-  const unauthEvents = [];
-  const unauthEnv = createForwardingEnvironment(unauthEvents, []);
-  unauthEnv.DEPLOYMENT_TOKEN_SHA256 = digest;
-  const unauthResponse = await routeRequest(new Request("https://reviewer.example/"), unauthEnv);
-  assert.equal(unauthResponse.status, 401);
-  assert.deepEqual(unauthEvents, []);
-
-  const wrongTokenEvents = [];
-  const wrongTokenResponse = await routeRequest(
-    new Request("https://reviewer.example/", { headers: { Authorization: "Bearer wrong-token" } }),
-    unauthEnv,
-  );
-  assert.equal(wrongTokenResponse.status, 401);
-  assert.deepEqual(wrongTokenEvents, []);
-
-  const validDeploymentEvents = [];
-  const validDeploymentEnv = createForwardingEnvironment(validDeploymentEvents, []);
-  validDeploymentEnv.DEPLOYMENT_TOKEN_SHA256 = digest;
-  const validDeploymentResponse = await routeRequest(
-    new Request("https://reviewer.example/", { headers: { Authorization: `Bearer ${token}` } }),
-    validDeploymentEnv,
-  );
-  assert.equal(validDeploymentResponse.status, 202);
-  assert.deepEqual(validDeploymentEvents, ["forward"]);
-
-  const operatorFallbackEvents = [];
-  const operatorFallbackEnv = createForwardingEnvironment(operatorFallbackEvents, []);
-  operatorFallbackEnv.OPERATOR_TOKEN_SHA256 = digest;
-  const operatorFallbackResponse = await routeRequest(
-    new Request("https://reviewer.example/", { headers: { Authorization: `Bearer ${token}` } }),
-    operatorFallbackEnv,
-  );
-  assert.equal(operatorFallbackResponse.status, 202);
-  assert.deepEqual(operatorFallbackEvents, ["forward"]);
+test("GET / forwards readiness to the review container without authentication", async function () {
+  const events = [];
+  const environment = createForwardingEnvironment(events, []);
+  const response = await routeRequest(new Request("https://reviewer.example/"), environment);
+  assert.equal(response.status, 202);
+  assert.deepEqual(events, ["forward"]);
 });
 
 test("ignored webhook events return 202 without enqueuing or waking the container", async function () {
@@ -737,49 +824,6 @@ test("health probe exits when the endpoint returns HTTP 200", async function (co
       RETRY_DELAY_SECONDS: "0",
     },
   });
-});
-
-test("health probe targets /health without token and sends bearer auth to / with token", async function (context) {
-  const requests = [];
-  const server = http.createServer(function handleRequest(request, response) {
-    requests.push({ url: request.url, authorization: request.headers.authorization ?? "" });
-    response.writeHead(200);
-    response.end();
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  context.after(function closeServer() {
-    server.close();
-  });
-
-  const address = server.address();
-  assert.notEqual(address, null);
-  assert.notEqual(typeof address, "string");
-  const origin = `http://127.0.0.1:${address.port}`;
-
-  await execFileAsync("scripts/probe-health.sh", [], {
-    env: {
-      PATH: process.env.PATH ?? "",
-      HEALTH_ORIGIN: origin,
-      MAX_ATTEMPTS: "1",
-      RETRY_DELAY_SECONDS: "0",
-    },
-  });
-
-  await execFileAsync("scripts/probe-health.sh", [], {
-    env: {
-      PATH: process.env.PATH ?? "",
-      HEALTH_ORIGIN: origin,
-      DEPLOYMENT_TOKEN: "probe-token-value",
-      MAX_ATTEMPTS: "1",
-      RETRY_DELAY_SECONDS: "0",
-    },
-  });
-
-  assert.deepEqual(requests, [
-    { url: "/health", authorization: "" },
-    { url: "/", authorization: "Bearer probe-token-value" },
-  ]);
 });
 
 test("an unlisted binding never reaches the Go service", function () {

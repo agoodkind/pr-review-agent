@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 import {
+  circuitCooldownMs,
   deliverySettled,
   dueEntries,
   forwardFailed,
@@ -10,6 +11,7 @@ import {
   maxConsecutiveAlarmFailures,
   maxQueuedDeliveries,
   maxReplaysPerAlarm,
+  minFailureWindowMs,
   nextWakeAt,
   purgeLegacyDriftStorage,
   replayDelayMs,
@@ -18,12 +20,16 @@ import { fetchActiveReviewService, reviewServiceModeEnabled } from "./active-ser
 
 const KEY_PREFIX = "delivery:";
 const CONSECUTIVE_FAILURES_KEY = "consecutive_alarm_failures";
+const LAST_FAILURE_AT_KEY = "last_alarm_failure_at_ms";
+const CIRCUIT_OPEN_UNTIL_KEY = "circuit_open_until_ms";
 
 function entryKey(id) {
   return KEY_PREFIX + id;
 }
 
 export class WebhookReplayQueue extends DurableObject {
+  enqueueGeneration = 0;
+
   async fetch(request) {
     const path = new URL(request.url).pathname;
     if (request.method !== "POST") {
@@ -58,11 +64,13 @@ export class WebhookReplayQueue extends DurableObject {
           await transaction.put(key, entry);
         }
         await transaction.put(CONSECUTIVE_FAILURES_KEY, 0);
+        await transaction.delete(CIRCUIT_OPEN_UNTIL_KEY);
         return true;
       });
       if (!queued) {
         return new Response("replay queue full", { status: 503 });
       }
+      this.enqueueGeneration += 1;
       await this.armAlarm();
       return Response.json({ queued: entry.id });
     }
@@ -88,14 +96,18 @@ export class WebhookReplayQueue extends DurableObject {
     }
 
     const now = Date.now();
+    const generationAtStart = this.enqueueGeneration;
     const moreLegacyDrift = await purgeLegacyDriftStorage(this.ctx.storage);
-    const entryMap = await this.ctx.storage.list({ prefix: KEY_PREFIX });
-    const previousFailures = (await this.ctx.storage.get(CONSECUTIVE_FAILURES_KEY)) ?? 0;
-    if (previousFailures >= maxConsecutiveAlarmFailures) {
-      await this.purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift);
-      return;
+    const circuitOpenUntil = await this.ctx.storage.get(CIRCUIT_OPEN_UNTIL_KEY);
+    if (typeof circuitOpenUntil === "number") {
+      if (now < circuitOpenUntil) {
+        await this.purgeExpiredAndArmCleanup(now, moreLegacyDrift, circuitOpenUntil);
+        return;
+      }
+      await this.ctx.storage.delete(CIRCUIT_OPEN_UNTIL_KEY);
     }
 
+    const entryMap = await this.ctx.storage.list({ prefix: KEY_PREFIX });
     const due = dueEntries([...entryMap.values()], now).slice(0, maxReplaysPerAlarm);
 
     let failedCount = 0;
@@ -103,7 +115,6 @@ export class WebhookReplayQueue extends DurableObject {
     for (const entry of due) {
       if (isExpired(entry, now)) {
         await this.ctx.storage.delete(entryKey(entry.id));
-        entryMap.delete(entryKey(entry.id));
         console.log(JSON.stringify({
           message: "webhook replay dropped",
           deliveryId: entry.id,
@@ -119,31 +130,37 @@ export class WebhookReplayQueue extends DurableObject {
       } else {
         healthyCount += 1;
       }
-      if (outcome.status === "settled") {
-        entryMap.delete(entryKey(entry.id));
-      } else if (outcome.status === "requeued" && outcome.entry) {
-        entryMap.set(entryKey(entry.id), outcome.entry);
-      } else {
-        entryMap.delete(entryKey(entry.id));
-      }
     }
 
     if (healthyCount > 0) {
       await this.ctx.storage.put(CONSECUTIVE_FAILURES_KEY, 0);
-    } else if (failedCount > 0) {
-      const consecutiveFailures = previousFailures + 1;
-      await this.ctx.storage.put(CONSECUTIVE_FAILURES_KEY, consecutiveFailures);
-      if (consecutiveFailures >= maxConsecutiveAlarmFailures) {
-        console.error(JSON.stringify({ message: "webhook replay circuit breaker tripped", consecutiveFailures }));
-        await this.purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift);
-        return;
+      await this.ctx.storage.delete([CIRCUIT_OPEN_UNTIL_KEY, LAST_FAILURE_AT_KEY]);
+    } else if (failedCount > 0 && this.enqueueGeneration === generationAtStart) {
+      const lastFailureAt = await this.ctx.storage.get(LAST_FAILURE_AT_KEY);
+      if (lastFailureAt === undefined || now - lastFailureAt >= minFailureWindowMs) {
+        const previousFailures = (await this.ctx.storage.get(CONSECUTIVE_FAILURES_KEY)) ?? 0;
+        const consecutiveFailures = previousFailures + 1;
+        await this.ctx.storage.put(CONSECUTIVE_FAILURES_KEY, consecutiveFailures);
+        await this.ctx.storage.put(LAST_FAILURE_AT_KEY, now);
+        if (consecutiveFailures >= maxConsecutiveAlarmFailures) {
+          const openUntil = now + circuitCooldownMs;
+          await this.ctx.storage.put(CIRCUIT_OPEN_UNTIL_KEY, openUntil);
+          console.error(JSON.stringify({
+            message: "webhook replay circuit breaker tripped",
+            consecutiveFailures,
+            circuitOpenUntil: openUntil,
+          }));
+          await this.purgeExpiredAndArmCleanup(now, moreLegacyDrift, openUntil);
+          return;
+        }
       }
     }
 
-    await this.armAlarm(moreLegacyDrift, [...entryMap.values()]);
+    await this.armAlarm(moreLegacyDrift);
   }
 
-  async purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift = false) {
+  async purgeExpiredAndArmCleanup(now, moreLegacyDrift = false, circuitOpenUntil = null) {
+    const entryMap = await this.ctx.storage.list({ prefix: KEY_PREFIX });
     for (const [key, entry] of entryMap) {
       if (isExpired(entry, now)) {
         await this.ctx.storage.delete(key);
@@ -163,6 +180,11 @@ export class WebhookReplayQueue extends DurableObject {
       if (wakeAt === null || expiresAt < wakeAt) {
         wakeAt = expiresAt;
       }
+    }
+    if (wakeAt !== null && circuitOpenUntil !== null) {
+      wakeAt = Math.min(circuitOpenUntil, wakeAt);
+    } else if (wakeAt === null) {
+      await this.ctx.storage.delete(CIRCUIT_OPEN_UNTIL_KEY);
     }
     if (moreLegacyDrift) {
       const nextPurgeAt = Date.now() + 1000;
@@ -208,12 +230,19 @@ export class WebhookReplayQueue extends DurableObject {
       if (current === undefined) {
         return { status: "missing" };
       }
-      current.attempts += 1;
+      let backoffStep;
+      if (failed) {
+        current.attempts += 1;
+        backoffStep = current.attempts;
+      } else {
+        current.polls = (current.polls ?? 0) + 1;
+        backoffStep = current.polls;
+      }
       if (isExpired(current, now)) {
         await transaction.delete(key);
         return { status: "dropped", entry: current };
       }
-      current.notBefore = now + replayDelayMs(current.attempts);
+      current.notBefore = now + replayDelayMs(backoffStep);
       current.overdueLogged = entry.overdueLogged;
       await transaction.put(key, current);
       return { status: "requeued", entry: current };
@@ -230,10 +259,8 @@ export class WebhookReplayQueue extends DurableObject {
     return { ...result, failed };
   }
 
-  async armAlarm(moreLegacyDrift = false, entries = null) {
-    const activeEntries = entries === null
-      ? [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()]
-      : entries;
+  async armAlarm(moreLegacyDrift = false) {
+    const activeEntries = [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()];
     let wakeAt = nextWakeAt(activeEntries);
     if (moreLegacyDrift) {
       const nextPurgeAt = Date.now() + 1000;

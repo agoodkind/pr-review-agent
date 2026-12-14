@@ -6,12 +6,15 @@
 // there.
 const CONTAINER_ABSENT_STATUS = 500;
 
+// BAD_GATEWAY_STATUS is returned when upstream GitHub check-run admission fails
+// transiently (for example, GitHub API 502) and must be replayed rather than dropped.
+const BAD_GATEWAY_STATUS = 502;
+
 // QUEUE_FULL_STATUS is the service saying it accepted nothing because its own
 // review queue was full. It is the one status the service returns that must be
 // replayed rather than passed through: the delivery was admitted on GitHub and
 // then dropped, so a check exists that nothing will ever finish, and GitHub
-// does not redeliver on its own. Every other status the service returns is an
-// answer about the delivery rather than a refusal to take it.
+// does not redeliver on its own.
 const QUEUE_FULL_STATUS = 503;
 
 // Log after one day without imposing an expiry on accepted deliveries.
@@ -23,6 +26,8 @@ export const maxAgeMs = 30 * 60 * 1000;
 export const maxReplaysPerAlarm = 10;
 export const maxQueuedDeliveries = 50;
 export const maxConsecutiveAlarmFailures = 5;
+export const minFailureWindowMs = 60_000;
+export const circuitCooldownMs = 5 * 60 * 1000;
 
 // firstDelayMs is the first retry delay. A crash looping container needs
 // minutes, not milliseconds, but the common cold start recovers in seconds.
@@ -37,7 +42,9 @@ export function forwardFailed(response) {
   if (response === null) {
     return true;
   }
-  return response.status === CONTAINER_ABSENT_STATUS || response.status === QUEUE_FULL_STATUS;
+  return response.status === CONTAINER_ABSENT_STATUS ||
+    response.status === BAD_GATEWAY_STATUS ||
+    response.status === QUEUE_FULL_STATUS;
 }
 
 export const DELIVERY_STATE_HEADER = "X-Pr-Agent-Delivery-State";
@@ -48,7 +55,7 @@ export function deliverySettled(response) {
   if (response === null || forwardFailed(response)) {
     return false;
   }
-  if ((response.status >= 400 && response.status < 500) || response.status === 502) {
+  if (response.status >= 400 && response.status < 500) {
     return true;
   }
   return response.headers.get(DELIVERY_STATE_HEADER) === "settled";
@@ -99,6 +106,7 @@ export function entryFromDelivery(deliveryId, path, headers, body, now) {
     headers,
     body,
     attempts: 0,
+    polls: 0,
     notBefore: now + firstDelayMs,
     firstSeen: now,
   };
