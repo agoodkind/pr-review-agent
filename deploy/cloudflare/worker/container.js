@@ -3,9 +3,9 @@ import { containerLifecycleEvent, containerStoppedEvent } from "./lifecycle.js";
 import { signServiceBody } from "./signature.js";
 
 const HANDOFF_PAUSED = "review_handoff_paused";
-const CONTAINER_STARTED_AT = "container_started_at_ms";
+const CONTAINER_LAST_ACTIVITY_AT = "container_last_activity_at_ms";
 const MAX_IDLE_CHECK_FAILURES = 2;
-const MAX_CONTAINER_UPTIME_MS = 30 * 60 * 1000;
+const MAX_STUCK_DRAIN_MS = 15 * 60 * 1000;
 const RUNTIME_CONFIG_CACHE_TTL_MS = 60 * 1000;
 
 export class ReviewContainer extends Container {
@@ -13,19 +13,13 @@ export class ReviewContainer extends Container {
   idleCheckFailures = 0;
   runtimeConfigCachedAtMs = 0;
 
-  async syncContainerStartedAt() {
-    let startedAt = await this.ctx.storage.get(CONTAINER_STARTED_AT);
-    if (!this.ctx.container?.running) {
-      if (startedAt !== undefined) {
-        await this.ctx.storage.delete(CONTAINER_STARTED_AT);
-      }
-      return undefined;
+  async syncLastActivityAt() {
+    let lastActivityAt = await this.ctx.storage.get(CONTAINER_LAST_ACTIVITY_AT);
+    if (lastActivityAt === undefined) {
+      lastActivityAt = Date.now();
+      await this.ctx.storage.put(CONTAINER_LAST_ACTIVITY_AT, lastActivityAt);
     }
-    if (startedAt === undefined) {
-      startedAt = Date.now();
-      await this.ctx.storage.put(CONTAINER_STARTED_AT, startedAt);
-    }
-    return startedAt;
+    return lastActivityAt;
   }
 
   async refreshRuntimeConfiguration(force = false) {
@@ -47,7 +41,7 @@ export class ReviewContainer extends Container {
       if (await this.ctx.storage.get(HANDOFF_PAUSED) === true) {
         return new Response("review work is paused for deployment", { status: 503 });
       }
-      await this.syncContainerStartedAt();
+      await this.ctx.storage.put(CONTAINER_LAST_ACTIVITY_AT, Date.now());
       await this.refreshRuntimeConfiguration();
       return await super.fetch(request);
     } finally {
@@ -192,38 +186,19 @@ export class ReviewContainer extends Container {
   }
 
   async onStart() {
-    await this.ctx.storage.put(CONTAINER_STARTED_AT, Date.now());
+    await this.ctx.storage.put(CONTAINER_LAST_ACTIVITY_AT, Date.now());
     this.idleCheckFailures = 0;
     console.log(containerLifecycleEvent("container started"));
   }
 
   async onStop(params) {
-    await this.ctx.storage.delete(CONTAINER_STARTED_AT);
+    await this.ctx.storage.delete(CONTAINER_LAST_ACTIVITY_AT);
     this.idleCheckFailures = 0;
     console.log(containerStoppedEvent(params));
   }
 
   async onActivityExpired() {
     await this.ctx.blockConcurrencyWhile(async () => {
-      const startedAt = await this.syncContainerStartedAt();
-      if (this.ctx.container.running && this.forwardingRequests === 0 &&
-          startedAt !== undefined &&
-          Date.now() - startedAt >= MAX_CONTAINER_UPTIME_MS) {
-        console.error(containerLifecycleEvent("container max uptime exceeded; destroying container", {
-          uptimeMs: Date.now() - startedAt,
-          maxUptimeMs: MAX_CONTAINER_UPTIME_MS,
-        }));
-        try {
-          await this.destroy();
-          await super.onActivityExpired();
-        } catch (error) {
-          console.error(containerLifecycleEvent("container max uptime termination failed; backing off", {
-            error: String(error),
-          }));
-          this.renewActivityTimeout();
-        }
-        return;
-      }
       let state;
       try {
         state = await this.readDrainState("idle");
@@ -253,13 +228,33 @@ export class ReviewContainer extends Container {
         return;
       }
       if (!state.container_running) {
+        await this.ctx.storage.delete(CONTAINER_LAST_ACTIVITY_AT);
         return;
       }
       if (!state.admission_closed || state.outstanding > 0) {
+        const lastActivityAt = await this.syncLastActivityAt();
+        const idleMs = Date.now() - lastActivityAt;
+        if (this.forwardingRequests === 0 && idleMs >= MAX_STUCK_DRAIN_MS) {
+          console.error(containerLifecycleEvent("container drain stuck past max idle duration; destroying container", {
+            idleMs,
+            maxStuckDrainMs: MAX_STUCK_DRAIN_MS,
+          }));
+          try {
+            await this.destroy();
+            await super.onActivityExpired();
+          } catch (error) {
+            console.error(containerLifecycleEvent("stuck container termination failed; backing off", {
+              error: String(error),
+            }));
+            this.renewActivityTimeout();
+          }
+          return;
+        }
         this.renewActivityTimeout();
         return;
       }
       console.log(containerLifecycleEvent("container idle timer expired", { sleepAfter: this.sleepAfter }));
+      await this.ctx.storage.delete(CONTAINER_LAST_ACTIVITY_AT);
       try {
         await super.onActivityExpired();
       } catch (error) {
