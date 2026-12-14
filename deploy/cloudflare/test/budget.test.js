@@ -705,3 +705,49 @@ test("pruning invalidates saved totals and rejects paging drift at an unchanged 
     await rm(persistPath, { recursive: true, force: true });
   }
 });
+
+test("retention stops rescheduling alarms when storage is empty and schedules next wake at earliest expiry", async function () {
+  const persistPath = await mkdtemp(path.join(os.tmpdir(), "pr-agent-empty-retention-"));
+  const port = await unusedPort();
+  const retention = { max_age: "1h", cleanup_interval: "100ms", batch_size: 10 };
+  const stats = () => operatorRequest(port, JSON.stringify({ action: "storage_stats" }));
+  async function until(predicate) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const snapshot = await stats();
+      if (predicate(snapshot)) {
+        return snapshot;
+      }
+      await new Promise(function (resolve) { setTimeout(resolve, 25); });
+    }
+    assert.fail("The expected retention alarm state was not reached.");
+  }
+  let runtime;
+  try {
+    runtime = await startRuntime(port, persistPath, retention);
+    const empty = await until(function (snapshot) {
+      return snapshot.retention.sdk_migration_complete && snapshot.retention.next_maintenance_ms === null;
+    });
+    assert.equal(empty.events, 0);
+    assert.equal(empty.retention.enabled, true);
+
+    await stopRuntime(runtime);
+    runtime = await startRuntime(port, persistPath, retention);
+    const restartedEmpty = await stats();
+    assert.equal(restartedEmpty.retention.sdk_migration_complete, true);
+    assert.equal(restartedEmpty.retention.next_maintenance_ms, null);
+
+    const admittedAt = Date.now() - 1000;
+    await reportUsage(port, providerId, admittedAt, { report_id: "resumed-usage" });
+    const expectedWake = admittedAt + restartedEmpty.retention.effective_max_age_ms;
+    const scheduled = await until(function (snapshot) {
+      return snapshot.retention.next_maintenance_ms !== null &&
+        snapshot.retention.next_maintenance_ms >= expectedWake;
+    });
+    assert.equal(scheduled.events, 1);
+    assert.equal(scheduled.retention.next_maintenance_ms, expectedWake);
+  } finally {
+    await stopRuntime(runtime);
+    await rm(persistPath, { recursive: true, force: true });
+  }
+});

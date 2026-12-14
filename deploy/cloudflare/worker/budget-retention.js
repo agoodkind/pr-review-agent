@@ -2,6 +2,7 @@ import retentionSelect from "./budget-retention-select.sql";
 import retentionSDK from "./budget-retention-sdk.sql";
 import retentionDetails from "./budget-retention-details.sql";
 import retentionEvent from "./budget-retention-event.sql";
+import retentionNext from "./budget-retention-next.sql";
 import { invalidatePrunedUsageTotals } from "./budget-totals-cache.js";
 
 export const dayMilliseconds = 86400000;
@@ -23,14 +24,31 @@ export async function normalizeSDKFingerprint(value) {
   return sdkFingerprint(value);
 }
 
+export async function hasRetainedUsage(storage) {
+  if (storage.sql.exec(retentionNext).one().earliest !== null) {
+    return true;
+  }
+  for (const prefix of ["usage_report:", "reported_tokens:", "tokens:"]) {
+    if ((await storage.list({ prefix, limit: 1 })).size > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function maintainUsageStorage(storage, settings, now) {
   return storage.transaction(async function (transaction) {
     const previous = (await transaction.get("usage_retention_cutoff_ms")) ?? 0;
+    const migrated = await transaction.get("usage_sdk_digest_migration_version") === 1;
     let cutoff = previous;
+    let moreRows = false;
     if (settings.maximumAge > 0) {
       cutoff = Math.max(previous, now - settings.effectiveAge, 0);
-      await transaction.put("usage_retention_cutoff_ms", cutoff);
+      if (cutoff !== previous) {
+        await transaction.put("usage_retention_cutoff_ms", cutoff);
+      }
       const rows = storage.sql.exec(retentionSelect, cutoff, settings.batchSize).toArray();
+      moreRows = rows.length === settings.batchSize;
       if (rows.length > 0) {
         const generation = (await transaction.get("usage_totals_retention_generation")) ?? 0;
         if (!Number.isSafeInteger(generation + 1)) {
@@ -45,17 +63,58 @@ export async function maintainUsageStorage(storage, settings, now) {
         storage.sql.exec(retentionEvent, row.sequence);
       }
     }
-    const moreIdentities = await maintainIdentities(transaction, settings, cutoff);
-    if (!moreIdentities) {
+    let moreIdentities = false;
+    if (settings.maximumAge > 0 || !migrated) {
+      moreIdentities = await maintainIdentities(transaction, settings, cutoff, migrated);
+    }
+    if (!moreIdentities && !migrated) {
       await transaction.put("usage_sdk_digest_migration_version", 1);
     }
+    let moreCounters = false;
     if (settings.maximumAge > 0) {
       for (const prefix of ["reported_tokens:", "tokens:"]) {
-        await maintainDailyCounters(transaction, settings, prefix, cutoff, now);
+        if (await maintainDailyCounters(transaction, settings, prefix, cutoff, now)) {
+          moreCounters = true;
+        }
       }
     }
-    return settings.maximumAge > 0 || moreIdentities;
+    if (moreRows || moreIdentities || moreCounters) {
+      return now + settings.interval;
+    }
+    if (settings.maximumAge === 0) {
+      return null;
+    }
+    return nextRetentionWakeAt(storage, transaction, settings, now);
   });
+}
+
+async function nextRetentionWakeAt(storage, transaction, settings, now) {
+  let earliestExpiry = null;
+  const earliestEvent = storage.sql.exec(retentionNext).one().earliest;
+  if (earliestEvent !== null) {
+    earliestExpiry = earliestEvent + settings.effectiveAge;
+  }
+  for (const prefix of ["reported_tokens:", "tokens:"]) {
+    const entries = await transaction.list({ prefix, limit: 1 });
+    for (const key of entries.keys()) {
+      const day = key.slice(prefix.length, prefix.length + 10);
+      const expiry = Date.parse(day + "T00:00:00Z") + dayMilliseconds + settings.effectiveAge;
+      if (earliestExpiry === null || expiry < earliestExpiry) {
+        earliestExpiry = expiry;
+      }
+    }
+  }
+  if (earliestExpiry === null) {
+    const entries = await transaction.list({ prefix: "usage_report:", limit: 1 });
+    for (const value of entries.values()) {
+      const admittedAt = JSON.parse(value)[2];
+      earliestExpiry = admittedAt + settings.effectiveAge;
+    }
+  }
+  if (earliestExpiry === null) {
+    return null;
+  }
+  return Math.max(now + settings.interval, earliestExpiry);
 }
 
 async function scanBatch(transaction, settings, prefix) {
@@ -74,7 +133,7 @@ async function scanBatch(transaction, settings, prefix) {
   return entries;
 }
 
-async function maintainIdentities(transaction, settings, cutoff) {
+async function maintainIdentities(transaction, settings, cutoff, migrated) {
   const entries = await scanBatch(transaction, settings, "usage_report:");
   for (const [key, value] of entries) {
     const admittedAt = JSON.parse(value)[2];
@@ -82,6 +141,9 @@ async function maintainIdentities(transaction, settings, cutoff) {
     const sdkKey = `usage_report_sdk:${identity}`;
     if (settings.maximumAge > 0 && admittedAt < cutoff) {
       await transaction.delete([key, `usage_report_details:${identity}`, sdkKey]);
+      continue;
+    }
+    if (migrated) {
       continue;
     }
     const previous = await transaction.get(sdkKey);
@@ -105,4 +167,5 @@ async function maintainDailyCounters(transaction, settings, prefix, cutoff, now)
       await transaction.delete(key);
     }
   }
+  return entries.size === settings.batchSize;
 }

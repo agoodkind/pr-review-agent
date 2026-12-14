@@ -9,7 +9,7 @@ import usageDetails from "./budget-details.sql";
 import usageSDK from "./budget-sdk.sql";
 import storageStats from "./budget-storage-stats.sql";
 import { MAXIMUM_USAGE_PAGE_BYTES } from "./budget.js";
-import { dayMilliseconds, maintainUsageStorage, normalizeSDKFingerprint, sdkFingerprint } from "./budget-retention.js";
+import { dayMilliseconds, hasRetainedUsage, maintainUsageStorage, normalizeSDKFingerprint, sdkFingerprint } from "./budget-retention.js";
 import { queryUsageTotals } from "./budget-totals.js";
 import { initializeUsageTotals, beginUsageTotalsUpdate, finishUsageTotalsUpdate } from "./budget-totals-cache.js";
 import { durationMilliseconds } from "./budget-duration.js";
@@ -115,14 +115,23 @@ export class ProviderBudget extends DurableObject {
 
   async ensureMaintenance() {
     const migrated = await this.ctx.storage.get("usage_sdk_digest_migration_version");
-    if ((this.retention.maximumAge > 0 || migrated !== 1) && await this.ctx.storage.getAlarm() === null) {
+    if (migrated === 1) {
+      if (this.retention.maximumAge === 0) {
+        return;
+      }
+      if (!await hasRetainedUsage(this.ctx.storage)) {
+        return;
+      }
+    }
+    if (await this.ctx.storage.getAlarm() === null) {
       await this.ctx.storage.setAlarm(Date.now() + this.retention.interval);
     }
   }
 
   async alarm() {
-    if (await maintainUsageStorage(this.ctx.storage, this.retention, Date.now())) {
-      await this.ctx.storage.setAlarm(Date.now() + this.retention.interval);
+    const nextWakeAt = await maintainUsageStorage(this.ctx.storage, this.retention, Date.now());
+    if (nextWakeAt !== null) {
+      await this.ctx.storage.setAlarm(nextWakeAt);
     }
   }
 
@@ -287,6 +296,7 @@ export class ProviderBudget extends DurableObject {
         report_id: reportId, provider_id: providerId, model, error: String(error) }));
       throw error;
     }
+    await this.ensureMaintenance();
     return Response.json({ reported: true, sdk_usage_stored: sdkUsage !== undefined && sdkUsage !== null });
   }
 
@@ -368,6 +378,7 @@ export class ProviderBudget extends DurableObject {
     if (!accepted) {
       return new Response("usage report predates retained history; do not replay expired usage", { status: 410 });
     }
+    await this.ensureMaintenance();
     return Response.json({ reported: true });
   }
 }
