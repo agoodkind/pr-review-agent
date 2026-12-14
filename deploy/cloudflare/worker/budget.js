@@ -86,10 +86,3 @@ export async function handleProviderBudget(request, env, verifySignature) {
     body,
   }));
 }
-
-export async function ensureUsageMaintenance(env) {
-  const response = await env.PROVIDER_BUDGET.getByName("provider-budgets").fetch(new Request("https://budget/ensure_maintenance", { method: "POST" }));
-  if (!response.ok) {
-    throw new Error("usage storage maintenance initialization failed");
-  }
-}

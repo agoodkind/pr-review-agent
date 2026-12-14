@@ -10,7 +10,7 @@
   },
   "workers_dev": true,
   "vars": { "REVIEW_SERVICE_MODE": "legacy", "REVIEW_HANDOFF": "false" },
-  "triggers": { "crons": ["0 * * * *"] },
+  "triggers": { "crons": [] },
   "containers": [
     {
       "class_name": "PrAgentContainer",

@@ -32,9 +32,9 @@ func TestLiveStorageCommandReadsSignedStatistics(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &statistics); err != nil {
 		t.Fatal("The storage command did not return structured statistics:", err)
 	}
-	if statistics.DatabaseBytes <= 0 || statistics.Events <= 0 || statistics.Retention.Enabled {
+	if statistics.DatabaseBytes <= 0 || statistics.Events <= 0 || !statistics.Retention.Enabled {
 		t.Fatal(
-			"The retained production history must contain measured records with cleanup disabled.",
+			"The retained production history must contain measured records with cleanup enabled.",
 		)
 	}
 	directory, err := os.MkdirTemp("", "pragent-signed-storage-live-")
