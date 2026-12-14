@@ -61,6 +61,7 @@ func TestRuntimeBudgetReportPolicy(t *testing.T) {
 	}
 	lookupEnv := func(key string) (string, bool) {
 		value, ok := env[key]
+
 		return value, ok
 	}
 
