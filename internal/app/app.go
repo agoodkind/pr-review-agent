@@ -81,19 +81,24 @@ func New(
 	reviewService.SetFailureVerdictPolicy(cfg.FailureVerdictPolicy)
 
 	cache := queue.NewDeliveryCache(config.DeliveryCacheCapacity, config.DeliveryCacheTTL, time.Now)
-	coordinator := &reassessment.Coordinator{
-		BotLogin: cfg.GitHubBotLogin,
-		Clock:    clock.System,
-		Settings: cfg.Reassessment,
-		Store: &reassessment.Client{
-			URL:        cfg.Reassessment.QueueURL,
-			SigningKey: cfg.GitHubWebhookSecret,
-			HTTP:       githubHTTP,
-		},
-		GitHub:    githubClient,
-		Providers: openaiClient,
-		Logger:    logger,
+
+	var coordinator *reassessment.Coordinator
+	if cfg.Reassessment.Enabled {
+		coordinator = &reassessment.Coordinator{
+			BotLogin: cfg.GitHubBotLogin,
+			Clock:    clock.System,
+			Settings: cfg.Reassessment,
+			Store: &reassessment.Client{
+				URL:        cfg.Reassessment.QueueURL,
+				SigningKey: cfg.GitHubWebhookSecret,
+				HTTP:       githubHTTP,
+			},
+			GitHub:    githubClient,
+			Providers: openaiClient,
+			Logger:    logger,
+		}
 	}
+
 	dispatcher := queue.NewDispatcher(
 		config.QueueCapacity,
 		cfg.ReviewWorkers,
@@ -182,9 +187,13 @@ func (application *App) Shutdown(ctx context.Context) error {
 	return shutdownErr
 }
 
+type reviewOutcomeRunner interface {
+	RunWithOutcome(ctx context.Context, job domain.ReviewJob) (domain.AssessmentOutcome, error)
+}
+
 type reviewRunner struct {
 	reassessment *reassessment.Coordinator
-	service      *review.Service
+	service      reviewOutcomeRunner
 	cache        *queue.DeliveryCache
 }
 
@@ -196,10 +205,11 @@ func (runner reviewRunner) Run(ctx context.Context, job domain.ReviewJob) error 
 
 	outcome, err := runner.service.RunWithOutcome(ctx, job)
 	if err != nil {
-		if outcome.ReassessmentID != "" {
-			runner.cache.Settle(job.DeliveryID)
-		} else {
+		if outcome.Disposition == domain.AssessmentInterrupted ||
+			(outcome.Disposition == "" && errors.Is(err, context.Canceled)) {
 			runner.cache.Release(job.DeliveryID)
+		} else {
+			runner.cache.Settle(job.DeliveryID)
 		}
 
 		logger.ErrorContext(ctx, "review job", slog.String("err", err.Error()))
