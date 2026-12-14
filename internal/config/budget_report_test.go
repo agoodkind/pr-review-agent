@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -50,17 +49,21 @@ func TestRuntimeBudgetReportPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv(
-		"GITHUB_PRIVATE_KEY",
-		string(
+	env := map[string]string{
+		"GITHUB_PRIVATE_KEY": string(
 			pem.EncodeToMemory(&pem.Block{
 				Type:  "RSA PRIVATE KEY",
 				Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
 			}),
 		),
-	)
-	t.Setenv("GITHUB_WEBHOOK_SECRET", "configuration-policy-test")
-	t.Setenv("CLYDE_API_KEY", "configuration-policy-test")
+		"GITHUB_WEBHOOK_SECRET": "configuration-policy-test",
+		"CLYDE_API_KEY":         "configuration-policy-test",
+	}
+	lookupEnv := func(key string) (string, bool) {
+		value, ok := env[key]
+
+		return value, ok
+	}
 
 	for _, example := range []struct {
 		name   string
@@ -98,7 +101,7 @@ func TestRuntimeBudgetReportPolicy(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				cfg, err := config.LoadRuntime(data, os.LookupEnv)
+				cfg, err := config.LoadRuntime(data, lookupEnv)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -135,7 +138,7 @@ func TestRuntimeBudgetReportPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := config.LoadRuntime(data, os.LookupEnv); err == nil ||
+		if _, err := config.LoadRuntime(data, lookupEnv); err == nil ||
 			!strings.Contains(err.Error(), "PROVIDER_BUDGET_REPORT") {
 			t.Fatalf("invalid report policy %s produced %v", invalid, err)
 		}

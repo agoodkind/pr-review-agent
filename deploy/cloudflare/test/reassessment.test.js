@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { purgeLegacyDriftStorage } from "../worker/replaylogic.js";
+import { isolatedWranglerEnv } from "./wrangler-env.js";
 
 const directory = fileURLToPath(new URL("..", import.meta.url));
 const signingMaterial = randomUUID();
@@ -27,7 +28,7 @@ async function startRuntime(port, persistence) {
     "dev", "--config", "test/reassessment.wrangler.jsonc", "--local", "--port", String(port), "--inspector-port", "0", "--test-scheduled", "--persist-to", persistence,
     "--var", `OPERATOR_TOKEN_SHA256:${digest}`,
     "--var", `GITHUB_WEBHOOK_SECRET:${signingMaterial}`,
-  ], { cwd: directory, stdio: ["ignore", "pipe", "pipe"] });
+  ], { cwd: directory, env: isolatedWranglerEnv(persistence), stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
   try {
     await new Promise(function ready(resolve, reject) {

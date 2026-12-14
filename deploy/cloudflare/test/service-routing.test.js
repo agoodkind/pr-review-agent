@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { prepareServiceTestbed } from "../scripts/service-testbed.mjs";
+import { isolatedWranglerEnv } from "./wrangler-env.js";
 
 const directory = fileURLToPath(new URL("..", import.meta.url));
 
@@ -35,7 +36,7 @@ async function startWorkers(configurations, port, evidence, credentials, phase) 
   const child = spawn(path.join(directory, "node_modules/.bin/wrangler"), arguments_, {
     cwd: directory, stdio: ["ignore", "pipe", "pipe"],
     // Poll the configuration files this fixture replaces during reloads.
-    env: { ...process.env, CHOKIDAR_USEPOLLING: "true" },
+    env: isolatedWranglerEnv(evidence, { CHOKIDAR_USEPOLLING: "true" }),
   });
   let output = "";
   const logPath = path.join(evidence, phase + ".log");
