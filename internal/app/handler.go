@@ -212,6 +212,7 @@ func (handler *handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		}
 
 		handler.handleReassessment(writer, request)
+
 		return
 	}
 

@@ -12,13 +12,18 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/config"
+	"goodkind.io/pr-review-agent/internal/diff"
 	"goodkind.io/pr-review-agent/internal/domain"
+	"goodkind.io/pr-review-agent/internal/githubapp"
+	"goodkind.io/pr-review-agent/internal/policytest"
 	"goodkind.io/pr-review-agent/internal/queue"
 	"goodkind.io/pr-review-agent/internal/reassessment"
+	"goodkind.io/pr-review-agent/internal/review"
 )
 
 func TestFullQueueReturns503AndReleasesClaim(t *testing.T) {
@@ -273,37 +278,43 @@ func TestReviewRunnerReleasesInterruptedFailureForReplay(t *testing.T) {
 	}
 
 	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			cache := queue.NewDeliveryCache(100, time.Hour, time.Now)
-			if !cache.Claim(testCase.deliveryID) {
-				t.Fatalf("Claim(%q) = false, want true", testCase.deliveryID)
-			}
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				cache := queue.NewDeliveryCache(100, time.Hour, time.Now)
+				if !cache.Claim(testCase.deliveryID) {
+					t.Fatalf("Claim(%q) = false, want true", testCase.deliveryID)
+				}
 
-			runner := reviewRunner{
-				reassessment: nil,
-				service: stubOutcomeRunner{
-					outcome: testCase.outcome,
-					err:     testCase.err,
-				},
-				cache: cache,
-			}
+				runner := reviewRunner{
+					reassessment: nil,
+					service: stubOutcomeRunner{
+						outcome: testCase.outcome,
+						err:     testCase.err,
+					},
+					cache: cache,
+				}
 
-			err := runner.Run(
-				context.Background(),
-				domain.ReviewJob{DeliveryID: testCase.deliveryID},
-			)
-			if err == nil {
-				t.Fatal("Run() = nil, want error")
-			}
+				err := runner.Run(
+					context.Background(),
+					domain.ReviewJob{DeliveryID: testCase.deliveryID},
+				)
+				if err == nil {
+					t.Fatal("Run() = nil, want error")
+				}
 
-			if cache.Settled(testCase.deliveryID) {
-				t.Fatalf("cache.Settled(%q) = true, want false", testCase.deliveryID)
-			}
+				if cache.Settled(testCase.deliveryID) {
+					t.Fatalf("cache.Settled(%q) = true, want false", testCase.deliveryID)
+				}
 
-			if !cache.Claim(testCase.deliveryID) {
-				t.Fatalf("cache.Claim(%q) = false, want true so replay can re-admit", testCase.deliveryID)
-			}
-		})
+				if !cache.Claim(testCase.deliveryID) {
+					t.Fatalf(
+						"cache.Claim(%q) = false, want true so replay can re-admit",
+						testCase.deliveryID,
+					)
+				}
+			},
+		)
 	}
 }
 
@@ -335,7 +346,147 @@ func TestNewWithoutReassessmentDisablesCoordinatorAndReturns404(t *testing.T) {
 		httpHandler.ServeHTTP(recorder, request)
 
 		if recorder.Code != http.StatusNotFound {
-			t.Fatalf("%s %s status = %d, want 404", method, reassessment.CallbackPath, recorder.Code)
+			t.Fatalf(
+				"%s %s status = %d, want 404",
+				method,
+				reassessment.CallbackPath,
+				recorder.Code,
+			)
 		}
+	}
+}
+
+func TestReviewRunnerReleasesDeliveryWhenCheckCompletionFails(t *testing.T) {
+	var checkCompletionAttempts atomic.Int32
+	githubServer := httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			writer.Header().Set("Content-Type", "application/json")
+
+			if request.Method == http.MethodPost &&
+				strings.HasSuffix(request.URL.Path, "/access_tokens") {
+				writer.WriteHeader(http.StatusCreated)
+				_, _ = writer.Write(
+					[]byte(`{"token":"ghs_test","expires_at":"2099-01-01T00:00:00Z"}`),
+				)
+
+				return
+			}
+
+			if request.Method == http.MethodGet &&
+				strings.HasSuffix(request.URL.Path, "/reviews") {
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write([]byte(`[]`))
+
+				return
+			}
+
+			if request.Method == http.MethodPatch &&
+				strings.Contains(request.URL.Path, "/check-runs/") {
+				checkCompletionAttempts.Add(1)
+				writer.WriteHeader(http.StatusBadGateway)
+				_, _ = writer.Write([]byte(`{"message":"bad gateway"}`))
+
+				return
+			}
+
+			writer.WriteHeader(http.StatusBadGateway)
+			_, _ = writer.Write([]byte(`{"message":"bad gateway"}`))
+		}),
+	)
+	defer githubServer.Close()
+
+	apiURL, err := url.Parse(githubServer.URL)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", githubServer.URL, err)
+	}
+
+	graphqlURL, err := url.Parse(githubServer.URL + "/graphql")
+	if err != nil {
+		t.Fatalf("url.Parse graphql: %v", err)
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	githubClient := githubapp.NewClient(
+		config.Config{
+			GitHubAppID:      12345,
+			GitHubPrivateKey: testPrivateKey(t), // gitleaks:allow
+			GitHubBotLogin:   testBotLogin,
+			GitHubAPIBaseURL: apiURL,
+			GitHubGraphQLURL: graphqlURL,
+		},
+		githubServer.Client(),
+		time.Now,
+		logger,
+	)
+	defer func() { _ = githubClient.Close() }()
+
+	reviewService := review.NewService(
+		githubClient,
+		diff.NewCollector(githubClient),
+		nil,
+		queue.NewKeyedLocker(),
+		testBotLogin,
+		testMinimumImportance,
+		config.DefaultReviewMaxFiles,
+		config.DefaultReviewMaxChunks,
+		config.DefaultProviderAttemptTimeout,
+		config.FailureAppearances{},
+		time.Now,
+		logger,
+		4,
+		120*1024,
+		policytest.Load(t),
+	)
+
+	job := domain.ReviewJob{
+		DeliveryID: "delivery-uncompleted-check",
+		PullRequestRef: domain.PullRequestRef{
+			InstallationID: 1,
+			Repository:     domain.Repository{Owner: "owner", Name: "repo"},
+			Number:         1,
+			Head:           "a3c4f1cac7f595bc824704b9d2a1f1191630dc32",
+		},
+		CheckRunID:     77,
+		CheckRunStatus: "in_progress",
+	}
+
+	outcome, err := reviewService.RunWithOutcome(context.Background(), job)
+	if err == nil {
+		t.Fatal("RunWithOutcome() = nil, want error")
+	}
+
+	if outcome.Disposition != domain.AssessmentInterrupted {
+		t.Fatalf(
+			"outcome.Disposition = %q, want %q",
+			outcome.Disposition,
+			domain.AssessmentInterrupted,
+		)
+	}
+
+	if attempts := checkCompletionAttempts.Load(); attempts < 2 {
+		t.Fatalf("checkCompletionAttempts = %d, want >= 2", attempts)
+	}
+
+	cache := queue.NewDeliveryCache(100, time.Hour, time.Now)
+	if !cache.Claim(job.DeliveryID) {
+		t.Fatalf("Claim(%q) = false, want true", job.DeliveryID)
+	}
+
+	runner := reviewRunner{
+		reassessment: nil,
+		service:      reviewService,
+		cache:        cache,
+	}
+
+	if err := runner.Run(context.Background(), job); err == nil {
+		t.Fatal("runner.Run() = nil, want error")
+	}
+
+	if cache.Settled(job.DeliveryID) {
+		t.Fatalf("cache.Settled(%q) = true, want false when check completion fails", job.DeliveryID)
+	}
+
+	if !cache.Claim(job.DeliveryID) {
+		t.Fatalf("cache.Claim(%q) = false, want true so delivery can replay", job.DeliveryID)
 	}
 }

@@ -69,9 +69,15 @@ func (service *Service) reportFailedCheck(
 		renderOutputParts(detail, rendered.capture(RenderDetails(progress))),
 	)
 	if rendered.err != nil {
-		return errors.Join(cause, persistErr, rendered.err)
+		return errors.Join(
+			cause,
+			persistErr,
+			rendered.err,
+			interruptUncompletedCheck(ctx, checkRunID, false, &progress, cause),
+		)
 	}
 
+	checkCompleted := checkRunID == 0
 	var completeErr error
 	if checkRunID != 0 {
 		completeErr = service.completeCheckRun(
@@ -83,7 +89,9 @@ func (service *Service) reportFailedCheck(
 			title,
 			checkSummary,
 		)
-		if completeErr != nil {
+		if completeErr == nil {
+			checkCompleted = true
+		} else {
 			logger.ErrorContext(
 				ctx,
 				"complete failed check run",
@@ -120,12 +128,35 @@ func (service *Service) reportFailedCheck(
 		); retryErr != nil {
 			retryErr = fmt.Errorf("%s: %w", checkCompletionRetryFailure, retryErr)
 			result = errors.Join(result, retryErr)
+		} else {
+			checkCompleted = true
 		}
 	}
+
+	result = errors.Join(
+		result,
+		interruptUncompletedCheck(ctx, checkRunID, checkCompleted, &progress, cause),
+	)
 
 	logger.ErrorContext(ctx, "review job failed", slog.String("err", result.Error()))
 
 	return &reportedFailureError{cause: result}
+}
+
+func interruptUncompletedCheck(
+	ctx context.Context,
+	checkRunID int64,
+	checkCompleted bool,
+	progress *Summary,
+	cause error,
+) error {
+	if checkRunID == 0 || checkCompleted {
+		return nil
+	}
+
+	_, err := persistInterruptedOutcome(ctx, checkRunID, progress, cause)
+
+	return err
 }
 
 // failureTitle names why a review stopped, in the one line a reader sees in the

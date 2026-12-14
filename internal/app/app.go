@@ -188,7 +188,7 @@ func (application *App) Shutdown(ctx context.Context) error {
 }
 
 type reviewOutcomeRunner interface {
-	RunWithOutcome(context.Context, domain.ReviewJob) (domain.AssessmentOutcome, error)
+	RunWithOutcome(ctx context.Context, job domain.ReviewJob) (domain.AssessmentOutcome, error)
 }
 
 type reviewRunner struct {

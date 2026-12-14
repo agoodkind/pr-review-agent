@@ -97,6 +97,22 @@ func persistFailedOutcome(
 	)
 }
 
+func persistInterruptedOutcome(
+	ctx context.Context,
+	checkID int64,
+	summary *Summary,
+	cause error,
+) (domain.AssessmentOutcome, error) {
+	return persistRecordedOutcome(
+		ctx,
+		checkID,
+		domain.AssessmentInterrupted,
+		summary,
+		failureNames(cause),
+		0,
+	)
+}
+
 func persistRecordedOutcome(
 	ctx context.Context,
 	checkID int64,

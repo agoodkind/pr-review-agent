@@ -29,21 +29,23 @@ type bugbotCheckCompletion struct {
 }
 
 type bugbotTestGitHub struct {
-	mu                sync.Mutex
-	botLogin          string
-	pullRequest       githubapp.PullRequest
-	threads           []githubapp.ReviewThread
-	reviews           []githubapp.Review
-	issueComments     []githubapp.IssueComment
-	comparisons       map[compareCall]githubapp.Comparison
-	files             map[string]githubapp.FileContent
-	submittedReviews  []githubapp.SubmitReviewRequest
-	inlineComments    []githubapp.InlineComment
-	completions       []bugbotCheckCompletion
-	nextCommentID     int64
-	nextReviewID      int64
-	submitReviewErr   error
-	createCommentErrs map[string]error
+	mu                   sync.Mutex
+	botLogin             string
+	pullRequest          githubapp.PullRequest
+	threads              []githubapp.ReviewThread
+	reviews              []githubapp.Review
+	issueComments        []githubapp.IssueComment
+	comparisons          map[compareCall]githubapp.Comparison
+	files                map[string]githubapp.FileContent
+	submittedReviews     []githubapp.SubmitReviewRequest
+	inlineComments       []githubapp.InlineComment
+	completions          []bugbotCheckCompletion
+	nextCommentID        int64
+	nextReviewID         int64
+	getPullRequestErr    error
+	submitReviewErr      error
+	completeCheckRunErrs []error
+	createCommentErrs    map[string]error
 }
 
 func newBugbotTestGitHub(pr githubapp.PullRequest, botLogin string) *bugbotTestGitHub {
@@ -75,6 +77,10 @@ func (gh *bugbotTestGitHub) GetPullRequest(
 ) (githubapp.PullRequest, error) {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
+
+	if gh.getPullRequestErr != nil {
+		return githubapp.PullRequest{}, gh.getPullRequestErr
+	}
 
 	return gh.pullRequest, nil
 }
@@ -143,6 +149,14 @@ func (gh *bugbotTestGitHub) CompleteCheckRun(
 
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
+
+	if len(gh.completeCheckRunErrs) > 0 {
+		err := gh.completeCheckRunErrs[0]
+		gh.completeCheckRunErrs = gh.completeCheckRunErrs[1:]
+		if err != nil {
+			return err
+		}
+	}
 
 	gh.completions = append(
 		gh.completions,
@@ -1190,5 +1204,162 @@ func TestPublicationContextCancelsOnPreemptionWhileShutdownOnlyStaysActive(t *te
 
 	if cancelCtx.Err() != nil {
 		t.Fatalf("shutdownOnlyContext err = %v, want nil after preemption", cancelCtx.Err())
+	}
+}
+
+func TestRunWithOutcomeMarksInterruptedWhenFailedCheckCompletionFails(t *testing.T) {
+	t.Parallel()
+
+	baseSHA := domain.HeadSHA("0000000000000000000000000000000000000001")
+	headSHA := domain.HeadSHA("1111111111111111111111111111111111111111")
+	botLogin := "pr-review-agent[bot]"
+
+	testCases := []struct {
+		name            string
+		completeErrs    []error
+		wantDisposition domain.AssessmentDisposition
+		wantCompletions int
+	}{
+		{
+			name: "both check completion attempts fail",
+			completeErrs: []error{
+				errors.New("check completion 502"),
+				errors.New("check completion retry 502"),
+			},
+			wantDisposition: domain.AssessmentInterrupted,
+			wantCompletions: 0,
+		},
+		{
+			name: "retry check completion succeeds",
+			completeErrs: []error{
+				errors.New("check completion 502"),
+				nil,
+			},
+			wantDisposition: domain.AssessmentFailed,
+			wantCompletions: 1,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(
+			testCase.name,
+			func(t *testing.T) {
+				t.Parallel()
+
+				pr := githubapp.PullRequest{
+					Number: 42,
+					Title:  "Fix auth checks",
+					State:  "open",
+					Base:   baseSHA,
+					Head:   headSHA,
+				}
+				gh := newBugbotTestGitHub(pr, botLogin)
+				gh.comparisons[compareCall{base: baseSHA, head: headSHA}] = githubapp.Comparison{
+					MergeBase: baseSHA,
+					Files: []githubapp.ChangedFile{
+						{
+							Path:   "internal/auth/check.go",
+							Status: "modified",
+							Patch:  "@@ -1,2 +1,3 @@\n package auth\n+func check() {}\n",
+						},
+					},
+				}
+				gh.files["internal/auth/check.go"] = githubapp.FileContent{
+					Data: []byte("package auth\nfunc check() {}\n"),
+				}
+				gh.getPullRequestErr = errors.New("get pull request failed")
+				gh.completeCheckRunErrs = slices.Clone(testCase.completeErrs)
+
+				model := fakeBatchModel{
+					reviewFn: func(_ context.Context, _ string) (Completion, error) {
+						return Completion{
+							Model: "test-model",
+							Result: domain.ReviewResult{
+								Findings: []domain.Finding{
+									{
+										Surface:    domain.FindingFile,
+										Path:       "internal/auth/check.go",
+										StartLine:  2,
+										EndLine:    2,
+										Title:      "Valid finding",
+										Body:       "Valid finding body.",
+										Evidence:   "func check() {}",
+										Claim:      "valid claim",
+										Importance: 8,
+									},
+								},
+							},
+						}, nil
+					},
+				}
+
+				service := newBugbotTestService(t, gh, model, 7)
+				var observed []domain.AssessmentOutcome
+				ctx := WithOutcomeSink(
+					context.Background(),
+					func(
+						_ context.Context,
+						_ domain.ReviewJob,
+						outcome domain.AssessmentOutcome,
+					) (domain.AssessmentOutcome, error) {
+						observed = append(observed, outcome)
+
+						return outcome, nil
+					},
+				)
+
+				job := domain.ReviewJob{
+					DeliveryID: "delivery-check-fail",
+					PullRequestRef: domain.PullRequestRef{
+						InstallationID: 99,
+						Repository: domain.Repository{
+							Owner: "goodkind",
+							Name:  "pr-review-agent",
+						},
+						Number: 42,
+						Head:   headSHA,
+					},
+					CheckRunID:     11,
+					CheckRunStatus: checkRunInProgress,
+				}
+
+				outcome, err := service.RunWithOutcome(ctx, job)
+				if err == nil {
+					t.Fatal("RunWithOutcome() err = nil, want error")
+				}
+
+				if outcome.Disposition != testCase.wantDisposition {
+					t.Fatalf(
+						"outcome.Disposition = %q, want %q",
+						outcome.Disposition,
+						testCase.wantDisposition,
+					)
+				}
+
+				if len(observed) == 0 {
+					t.Fatal("observed outcomes = 0, want >= 1")
+				}
+
+				lastObserved := observed[len(observed)-1]
+				if lastObserved.Disposition != testCase.wantDisposition {
+					t.Fatalf(
+						"last observed Disposition = %q, want %q",
+						lastObserved.Disposition,
+						testCase.wantDisposition,
+					)
+				}
+
+				gh.mu.Lock()
+				defer gh.mu.Unlock()
+
+				if len(gh.completions) != testCase.wantCompletions {
+					t.Fatalf(
+						"len(completions) = %d, want %d",
+						len(gh.completions),
+						testCase.wantCompletions,
+					)
+				}
+			},
+		)
 	}
 }
