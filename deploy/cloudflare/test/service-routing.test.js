@@ -260,13 +260,14 @@ async function assertCandidateControlRetries(testName, origin, revision, name, d
   }, deploymentToken, evidence, testName, restore);
 }
 
-async function assertHealthy(origin, expectedRevision, failureEvidence) {
+async function assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken) {
   const deadline = Date.now() + 120000;
   let lastStatus;
   let lastBody = "";
   let lastRevision = "";
+  const headers = deploymentToken ? { Authorization: `Bearer ${deploymentToken}` } : undefined;
   while (Date.now() < deadline) {
-    const response = await fetch(origin + "/", { signal: AbortSignal.timeout(120000) });
+    const response = await fetch(origin + "/", { headers, signal: AbortSignal.timeout(120000) });
     lastStatus = response.status;
     lastRevision = response.headers.get("X-Pr-Agent-Revision") ?? "";
     if (response.status === 200) {
@@ -304,6 +305,7 @@ test("native service bindings use the production review container and restrict c
     account: "0".repeat(32), gatewayName: "pragent-gateway-routing-" + suffix, serviceName: "pragent-service-routing-" + suffix,
   });
   gateway.services = [{ binding: "REVIEW_SERVICE", service: service.name, entrypoint: "ReviewService" }];
+  gateway.vars.DEPLOYMENT_TOKEN_SHA256 = service.vars.DEPLOYMENT_TOKEN_SHA256;
   const port = await unusedPort();
   const origin = `http://127.0.0.1:${port}`;
   const proof = { gateway: gateway.name, service: service.name, phases: [] };
@@ -337,7 +339,7 @@ test("native service bindings use the production review container and restrict c
         assert.equal(stopped.status, 200);
         assert.deepEqual(await stopped.json(), { container_running: false });
       }
-      const revision = await assertHealthy(origin, expectedRevision);
+      const revision = await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
       if (mode === "idle") {
         const deadline = Date.now() + 20000;
         let stopped = false;
@@ -356,7 +358,7 @@ test("native service bindings use the production review container and restrict c
           await new Promise(function (resolve) { setTimeout(resolve, 250); });
         }
         assert.equal(stopped, true, "atomic idle admission did not stop the empty service");
-        await assertHealthy(origin, expectedRevision);
+        await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
         proof.phases.push({ mode, revision });
         continue;
       }
@@ -424,7 +426,7 @@ test("native service bindings use the production review container and restrict c
         headers: { "X-Hub-Signature-256": signature, "X-Github-Event": "ping", "X-Github-Delivery": randomUUID() } });
       assert.equal(response.status, mode === "candidate" ? 404 : 202);
       if (mode !== "candidate") {
-        assert.equal(response.headers.get("X-Pr-Agent-Delivery-State"), "settled");
+        assert.deepEqual(await response.json(), { status: "ignored", event: "ping" });
         const recoveryBody = JSON.stringify({ action: "labeled",
           repository: { full_name: recovery.repository },
           pull_request: { number: recovery.pullRequest, labels: [{ name: recovery.forceLabel }] },
@@ -434,7 +436,7 @@ test("native service bindings use the production review container and restrict c
           headers: { "X-Hub-Signature-256": recoverySignature, "X-Github-Event": "pull_request", "X-Github-Delivery": randomUUID() } });
         assert.equal(interrupted.status, 200);
         assert.deepEqual(await interrupted.json(), { status: "interrupted for recovery test" });
-        await assertHealthy(origin, expectedRevision);
+        await assertHealthy(origin, expectedRevision, undefined, deploymentToken);
       }
       const rpcAttempt = await fetch(origin + "/getConfiguration", { headers: { "X-RPC-Method": "getConfiguration" } });
       assert.equal(rpcAttempt.status, 404);
@@ -506,7 +508,7 @@ test("native service bindings use the production review container and restrict c
         body: JSON.stringify({ action: "status", expected_revision: expectedRevision }) });
       assert.equal(unauthorized.status, 401);
       await unauthorized.body?.cancel();
-      await assertHealthy(origin, expectedRevision, failureEvidence);
+      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
       const before = await stateWhen(expectedRevision, function (state) { return !state.handoff; });
       assert.equal(before.previous_container_running, true);
       assert.equal(before.complete, false);
@@ -516,17 +518,17 @@ test("native service bindings use the production review container and restrict c
       gateway.vars.REVIEW_HANDOFF = "true";
       await writeGatewayConfiguration(gatewayPath, gateway);
       await stateWhen("0".repeat(40), function (state) { return state.handoff; });
-      const wrongCandidate = await fetch(origin + "/");
+      const wrongCandidate = await fetch(origin + "/", { headers: { Authorization: `Bearer ${deploymentToken}` } });
       assert.equal(wrongCandidate.status, 503);
       await wrongCandidate.body?.cancel();
       const stillRunning = await stateWhen("0".repeat(40), function (state) { return state.handoff; });
       assert.equal(stillRunning.previous_container_running, true);
       assert.equal(stillRunning.candidate_ready, false);
-      const body = "{}";
+      const body = JSON.stringify({ action: "opened" });
       const deliveryId = randomUUID();
       const queued = await fetch(origin + "/api/v1/github_webhooks", { method: "POST", body,
         headers: { "X-Hub-Signature-256": "sha256=" + createHmac("sha256", signingMaterial).update(body).digest("hex"),
-          "X-Github-Event": "ping", "X-Github-Delivery": deliveryId } });
+          "X-Github-Event": "pull_request", "X-Github-Delivery": deliveryId } });
       assert.equal(queued.status, 202);
       assert.deepEqual(await queued.json(), { status: "queued for replay", deliveryId });
       const recoveryBody = JSON.stringify({ action: "labeled", repository: { full_name: recovery.repository },
@@ -542,7 +544,7 @@ test("native service bindings use the production review container and restrict c
           gateway.vars.REVIEW_HANDOFF_REVISION = expectedRevision;
           await writeGatewayConfiguration(gatewayPath, gateway);
         });
-      await assertHealthy(origin, expectedRevision, failureEvidence);
+      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
       const settledDeadline = Date.now() + 120000;
       while (!stop.readOutput().split("\n").some(function (line) {
         return line.includes("webhook review settled") && line.includes(deliveryId);
@@ -558,14 +560,14 @@ test("native service bindings use the production review container and restrict c
       gateway.vars.REVIEW_HANDOFF = "false";
       await writeGatewayConfiguration(gatewayPath, gateway);
       await stateWhen(expectedRevision, function (state) { return !state.handoff; });
-      const delayed = await fetch(origin + "/");
+      const delayed = await fetch(origin + "/", { headers: { Authorization: `Bearer ${deploymentToken}` } });
       assert.equal(delayed.status, 503, "delayed source fetch bypassed the persisted handoff fence");
       await delayed.body?.cancel();
       const fenced = await stateWhen(expectedRevision, function (state) { return !state.handoff; });
       assert.equal(fenced.previous_container_running, false, "delayed source fetch restarted the stopped source");
       gateway.vars.REVIEW_HANDOFF = "true";
       await writeGatewayConfiguration(gatewayPath, gateway);
-      await assertHealthy(origin, expectedRevision, failureEvidence);
+      await assertHealthy(origin, expectedRevision, failureEvidence, deploymentToken);
       await stateWhen(expectedRevision, function (state) { return state.complete; });
       proof.phases.push({ mode: source + "-handoff", revision: expectedRevision, readinessRetried: true,
         replaySettled: true, sourceFenced: true });

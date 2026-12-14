@@ -1,12 +1,23 @@
 import { DurableObject } from "cloudflare:workers";
-import runtime from "../../../runtime.json" with { type: "json" };
 
-import { deliverySettled, dueEntries, isOverdue, nextWakeAt, purgeLegacyDriftStorage, replayDelayMs } from "./replaylogic.js";
-import { reassessmentCallback } from "./reassessment.js";
-import { fetchActiveReviewService } from "./active-service.js";
+import {
+  deliverySettled,
+  dueEntries,
+  forwardFailed,
+  isExpired,
+  isOverdue,
+  maxAgeMs,
+  maxConsecutiveAlarmFailures,
+  maxQueuedDeliveries,
+  maxReplaysPerAlarm,
+  nextWakeAt,
+  purgeLegacyDriftStorage,
+  replayDelayMs,
+} from "./replaylogic.js";
+import { fetchActiveReviewService, reviewServiceModeEnabled } from "./active-service.js";
 
 const KEY_PREFIX = "delivery:";
-const REASSESSMENT_PREFIX = "reassessment:";
+const CONSECUTIVE_FAILURES_KEY = "consecutive_alarm_failures";
 
 function entryKey(id) {
   return KEY_PREFIX + id;
@@ -18,21 +29,40 @@ export class WebhookReplayQueue extends DurableObject {
     if (request.method !== "POST") {
       return new Response("not found", { status: 404 });
     }
-    if (path === "/reassessments") {
-      return this.reassessmentMutation(await request.json());
-    }
 
     if (path === "/enqueue") {
       const entry = await request.json();
       if (typeof entry.id !== "string" || entry.id === "") {
         return new Response("invalid delivery", { status: 400 });
       }
-      await this.ctx.storage.transaction(async (transaction) => {
+      const now = Date.now();
+      const queued = await this.ctx.storage.transaction(async (transaction) => {
         const key = entryKey(entry.id);
         if ((await transaction.get(key)) === undefined) {
+          const currentEntries = await transaction.list({ prefix: KEY_PREFIX });
+          let activeCount = 0;
+          const expiredKeys = [];
+          for (const [existingKey, existingEntry] of currentEntries) {
+            if (isExpired(existingEntry, now)) {
+              expiredKeys.push(existingKey);
+            } else {
+              activeCount += 1;
+            }
+          }
+          if (expiredKeys.length > 0) {
+            await transaction.delete(expiredKeys);
+          }
+          if (activeCount >= maxQueuedDeliveries) {
+            return false;
+          }
           await transaction.put(key, entry);
         }
+        await transaction.put(CONSECUTIVE_FAILURES_KEY, 0);
+        return true;
       });
+      if (!queued) {
+        return new Response("replay queue full", { status: 503 });
+      }
       await this.armAlarm();
       return Response.json({ queued: entry.id });
     }
@@ -43,6 +73,7 @@ export class WebhookReplayQueue extends DurableObject {
         return new Response("invalid delivery", { status: 400 });
       }
       await this.ctx.storage.delete(entryKey(id));
+      await this.armAlarm();
       return Response.json({ settled: id });
     }
 
@@ -50,31 +81,98 @@ export class WebhookReplayQueue extends DurableObject {
   }
 
   async alarm() {
+    if (!reviewServiceModeEnabled(this.env)) {
+      await this.ctx.storage.deleteAlarm();
+      console.log(JSON.stringify({ message: "webhook replay skipped: review service disabled" }));
+      return;
+    }
+
     const now = Date.now();
     const moreLegacyDrift = await purgeLegacyDriftStorage(this.ctx.storage);
-    const entries = [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()];
-    for (const entry of dueEntries(entries, now)) {
-      await this.replayOne(entry, now);
+    const entryMap = await this.ctx.storage.list({ prefix: KEY_PREFIX });
+    const previousFailures = (await this.ctx.storage.get(CONSECUTIVE_FAILURES_KEY)) ?? 0;
+    if (previousFailures >= maxConsecutiveAlarmFailures) {
+      await this.purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift);
+      return;
     }
-    const records = await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX });
-    const reassessmentEnabled = Boolean(runtime.REASSESSMENT?.enabled);
-    let dispatched = 0;
-    for (const [key, record] of records) {
-      if (record.phase === "terminal") {
-        if (record.retain_until_ms <= now) {
-          await this.ctx.storage.transaction(async function expire(transaction) {
-            const current = await transaction.get(key);
-            if (current?.version === record.version && current.phase === "terminal") {
-              await transaction.delete(key);
-            }
-          });
-        }
-      } else if (reassessmentEnabled && record.not_before_ms <= now && dispatched < Number(runtime.REVIEW_WORKERS)) {
-        dispatched += 1;
-        await this.reassessOne(record);
+
+    const due = dueEntries([...entryMap.values()], now).slice(0, maxReplaysPerAlarm);
+
+    let failedCount = 0;
+    let healthyCount = 0;
+    for (const entry of due) {
+      if (isExpired(entry, now)) {
+        await this.ctx.storage.delete(entryKey(entry.id));
+        entryMap.delete(entryKey(entry.id));
+        console.log(JSON.stringify({
+          message: "webhook replay dropped",
+          deliveryId: entry.id,
+          attempts: entry.attempts,
+          firstSeen: entry.firstSeen,
+        }));
+        continue;
+      }
+
+      const outcome = await this.replayOne(entry, now);
+      if (outcome.failed) {
+        failedCount += 1;
+      } else {
+        healthyCount += 1;
+      }
+      if (outcome.status === "settled") {
+        entryMap.delete(entryKey(entry.id));
+      } else if (outcome.status === "requeued" && outcome.entry) {
+        entryMap.set(entryKey(entry.id), outcome.entry);
+      } else {
+        entryMap.delete(entryKey(entry.id));
       }
     }
-    await this.armAlarm(moreLegacyDrift);
+
+    if (healthyCount > 0) {
+      await this.ctx.storage.put(CONSECUTIVE_FAILURES_KEY, 0);
+    } else if (failedCount > 0) {
+      const consecutiveFailures = previousFailures + 1;
+      await this.ctx.storage.put(CONSECUTIVE_FAILURES_KEY, consecutiveFailures);
+      if (consecutiveFailures >= maxConsecutiveAlarmFailures) {
+        console.error(JSON.stringify({ message: "webhook replay circuit breaker tripped", consecutiveFailures }));
+        await this.purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift);
+        return;
+      }
+    }
+
+    await this.armAlarm(moreLegacyDrift, [...entryMap.values()]);
+  }
+
+  async purgeExpiredAndArmCleanup(entryMap, now, moreLegacyDrift = false) {
+    for (const [key, entry] of entryMap) {
+      if (isExpired(entry, now)) {
+        await this.ctx.storage.delete(key);
+        entryMap.delete(key);
+        console.log(JSON.stringify({
+          message: "webhook replay dropped",
+          deliveryId: entry.id,
+          attempts: entry.attempts,
+          firstSeen: entry.firstSeen,
+        }));
+      }
+    }
+
+    let wakeAt = null;
+    for (const entry of entryMap.values()) {
+      const expiresAt = entry.firstSeen + maxAgeMs;
+      if (wakeAt === null || expiresAt < wakeAt) {
+        wakeAt = expiresAt;
+      }
+    }
+    if (moreLegacyDrift) {
+      const nextPurgeAt = Date.now() + 1000;
+      wakeAt = wakeAt === null ? nextPurgeAt : Math.min(wakeAt, nextPurgeAt);
+    }
+    if (wakeAt === null) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    await this.ctx.storage.setAlarm(Math.max(wakeAt, Date.now() + 1000));
   }
 
   async replayOne(entry, now) {
@@ -94,39 +192,49 @@ export class WebhookReplayQueue extends DurableObject {
       console.error(JSON.stringify({ message: "webhook replay failed", deliveryId: entry.id, error: String(error) }));
     }
 
-    if (deliverySettled(response)) {
+    const settled = deliverySettled(response);
+    const failed = forwardFailed(response);
+    await response?.body?.cancel();
+
+    if (settled) {
       await this.ctx.storage.delete(entryKey(entry.id));
       console.log(JSON.stringify({ message: "webhook review settled", deliveryId: entry.id, status: response.status }));
-      return;
+      return { status: "settled", failed: false };
     }
 
-    await this.ctx.storage.transaction(async (transaction) => {
+    const result = await this.ctx.storage.transaction(async (transaction) => {
       const key = entryKey(entry.id);
       const current = await transaction.get(key);
       if (current === undefined) {
-        return;
+        return { status: "missing" };
       }
       current.attempts += 1;
+      if (isExpired(current, now)) {
+        await transaction.delete(key);
+        return { status: "dropped", entry: current };
+      }
       current.notBefore = now + replayDelayMs(current.attempts);
       current.overdueLogged = entry.overdueLogged;
       await transaction.put(key, current);
+      return { status: "requeued", entry: current };
     });
+
+    if (result.status === "dropped") {
+      console.log(JSON.stringify({
+        message: "webhook replay dropped",
+        deliveryId: entry.id,
+        attempts: result.entry.attempts,
+        firstSeen: result.entry.firstSeen,
+      }));
+    }
+    return { ...result, failed };
   }
 
-  async armAlarm(moreLegacyDrift = false) {
-    const entries = [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()];
-    let wakeAt = nextWakeAt(entries);
-    const records = [...(await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX })).values()];
-    const reassessmentEnabled = Boolean(runtime.REASSESSMENT?.enabled);
-    for (const record of records) {
-      if (record.phase !== "terminal" && !reassessmentEnabled) {
-        continue;
-      }
-      const due = record.phase === "terminal" ? record.retain_until_ms : record.not_before_ms;
-      if (wakeAt === null || due < wakeAt) {
-        wakeAt = due;
-      }
-    }
+  async armAlarm(moreLegacyDrift = false, entries = null) {
+    const activeEntries = entries === null
+      ? [...(await this.ctx.storage.list({ prefix: KEY_PREFIX })).values()]
+      : entries;
+    let wakeAt = nextWakeAt(activeEntries);
     if (moreLegacyDrift) {
       const nextPurgeAt = Date.now() + 1000;
       wakeAt = wakeAt === null ? nextPurgeAt : Math.min(wakeAt, nextPurgeAt);
@@ -136,70 +244,5 @@ export class WebhookReplayQueue extends DurableObject {
       return;
     }
     await this.ctx.storage.setAlarm(Math.max(wakeAt, Date.now() + 1000));
-  }
-
-  async reassessmentMutation(payload) {
-    if (payload.action === "query") {
-      if (payload.key === "") {
-        const records = [...(await this.ctx.storage.list({ prefix: REASSESSMENT_PREFIX })).values()];
-        return Response.json({ applied: false, record: null, records, next_alarm_ms: await this.ctx.storage.getAlarm() });
-      }
-      const record = await this.ctx.storage.get(REASSESSMENT_PREFIX + payload.key);
-      return Response.json({ applied: false, record: record ?? null });
-    }
-    if (payload.action !== "transition" || typeof payload.key !== "string" || payload.key === "" || !payload.record || payload.record.key !== payload.key || !Number.isSafeInteger(payload.expected_version)) {
-      return new Response("invalid transition", { status: 400 });
-    }
-    const result = await this.ctx.storage.transaction(async function transition(transaction) {
-      const key = REASSESSMENT_PREFIX + payload.key;
-      const current = await transaction.get(key);
-      if ((current?.version ?? 0) !== payload.expected_version) {
-        return { applied: false, record: current ?? null };
-      }
-      const record = { ...payload.record, version: payload.expected_version + 1 };
-      await transaction.put(key, record);
-      return { applied: true, record };
-    });
-    await this.armAlarm();
-    return Response.json(result);
-  }
-
-  async callback(action, record) {
-    return reassessmentCallback(this.env, { action, record });
-  }
-
-  async reassessOne(record) {
-    try {
-      const response = await this.callback("plan", record);
-      if (!response.ok) {
-        throw new Error(`callback HTTP ${response.status}`);
-      }
-      const planned = await response.json();
-      const persisted = await this.reassessmentMutation({ action: "transition", key: record.key, expected_version: record.version, record: planned });
-      const result = await persisted.json();
-      if (!result.applied) {
-        return;
-      }
-      if (result.record.phase === "terminal") {
-        const reason = result.record.reason;
-        const message = reason === "completed" ? "reassessment completed" : (reason === "expired" || reason === "attempts_exhausted" ? "reassessment exhausted" : "reassessment cancelled");
-        console.log(JSON.stringify({ message, reassessment_id: result.record.id, generation: result.record.generation, origin_delivery_id: result.record.origin_delivery_id, attempt_id: result.record.attempt_id, repository: `${result.record.job.Repository.Owner}/${result.record.job.Repository.Name}`, pull_request: result.record.job.Number, head: result.record.head, phase: result.record.phase, reason, attempts: result.record.attempts }));
-      } else if (!result.record.dispatch) {
-        console.log(JSON.stringify({ message: "reassessment deferred", reassessment_id: result.record.id, generation: result.record.generation, origin_delivery_id: result.record.origin_delivery_id, attempt_id: result.record.attempt_id, reason: result.record.reason, not_before_ms: result.record.not_before_ms, attempts: result.record.attempts }));
-      }
-      if (result.record.phase !== "running" || !result.record.dispatch) {
-        return;
-      }
-      const executed = await this.callback("execute", result.record);
-      console.log(JSON.stringify({ message: "reassessment callback", reassessment_id: record.id, attempt_id: result.record.attempt_id, status: executed.status }));
-    } catch {
-      console.error(JSON.stringify({ message: "reassessment callback failed", reassessment_id: record.id, attempt_id: record.attempt_id }));
-      const current = await this.ctx.storage.get(REASSESSMENT_PREFIX + record.key);
-      if (current?.version === record.version) {
-        current.not_before_ms = Date.now() + replayDelayMs(5);
-        current.version += 1;
-        await this.ctx.storage.put(REASSESSMENT_PREFIX + record.key, current);
-      }
-    }
   }
 }

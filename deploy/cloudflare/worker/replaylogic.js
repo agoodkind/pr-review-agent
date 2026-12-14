@@ -17,6 +17,13 @@ const QUEUE_FULL_STATUS = 503;
 // Log after one day without imposing an expiry on accepted deliveries.
 export const overdueAfterMs = 24 * 60 * 60 * 1000;
 
+// Hard bounds on webhook replay queue work and lifetime.
+export const maxAttempts = 6;
+export const maxAgeMs = 30 * 60 * 1000;
+export const maxReplaysPerAlarm = 10;
+export const maxQueuedDeliveries = 50;
+export const maxConsecutiveAlarmFailures = 5;
+
 // firstDelayMs is the first retry delay. A crash looping container needs
 // minutes, not milliseconds, but the common cold start recovers in seconds.
 export const firstDelayMs = 10_000;
@@ -41,7 +48,7 @@ export function deliverySettled(response) {
   if (response === null || forwardFailed(response)) {
     return false;
   }
-  if (response.status >= 400 && response.status < 500) {
+  if ((response.status >= 400 && response.status < 500) || response.status === 502) {
     return true;
   }
   return response.headers.get(DELIVERY_STATE_HEADER) === "settled";
@@ -56,6 +63,11 @@ export function replayDelayMs(attempts) {
 // isOverdue reports when an unsettled delivery needs an operator-visible log.
 export function isOverdue(entry, now) {
   return now - entry.firstSeen >= overdueAfterMs;
+}
+
+// isExpired reports when a queued delivery has exceeded its retry or age bound.
+export function isExpired(entry, now) {
+  return entry.attempts >= maxAttempts || now - entry.firstSeen >= maxAgeMs;
 }
 
 // dueEntries returns the entries whose backoff has elapsed.
@@ -95,30 +107,51 @@ export function entryFromDelivery(deliveryId, path, headers, body, now) {
 const LEGACY_DRIFT_PREFIXES = ["target:", "target-due:"];
 const LEGACY_DRIFT_KEYS = ["inventory-sweep", "drift-transition-counts"];
 const LEGACY_DRIFT_PURGED_KEY = "legacy-drift-purged";
+const LEGACY_REASSESSMENT_PREFIX = "reassessment:";
+const LEGACY_REASSESSMENT_PURGED_KEY = "legacy-reassessment-purged";
 const LEGACY_DRIFT_DELETE_BATCH = 128;
 const LEGACY_DRIFT_MAX_DELETES_PER_PASS = 1024;
 
-// Deletes stored drift registry and sweep keys in bounded batches per alarm.
-export async function purgeLegacyDriftStorage(storage) {
-  if (await storage.get(LEGACY_DRIFT_PURGED_KEY) === true) {
-    return false;
-  }
-  await storage.delete(LEGACY_DRIFT_KEYS);
+async function purgePrefix(storage, prefix, remaining) {
   let deleted = 0;
-  for (const prefix of LEGACY_DRIFT_PREFIXES) {
-    while (deleted < LEGACY_DRIFT_MAX_DELETES_PER_PASS) {
-      const limit = Math.min(LEGACY_DRIFT_DELETE_BATCH, LEGACY_DRIFT_MAX_DELETES_PER_PASS - deleted);
-      const batch = await storage.list({ prefix, limit });
-      if (batch.size === 0) {
-        break;
-      }
-      await storage.delete([...batch.keys()]);
-      deleted += batch.size;
+  while (deleted < remaining) {
+    const limit = Math.min(LEGACY_DRIFT_DELETE_BATCH, remaining - deleted);
+    const batch = await storage.list({ prefix, limit });
+    if (batch.size === 0) {
+      return { deleted, more: false };
     }
-    if (deleted >= LEGACY_DRIFT_MAX_DELETES_PER_PASS) {
+    await storage.delete([...batch.keys()]);
+    deleted += batch.size;
+  }
+  return { deleted, more: true };
+}
+
+// Deletes stored drift registry, sweep, and legacy reassessment keys in bounded batches per alarm.
+export async function purgeLegacyDriftStorage(storage) {
+  let remaining = LEGACY_DRIFT_MAX_DELETES_PER_PASS;
+
+  if ((await storage.get(LEGACY_DRIFT_PURGED_KEY)) !== true) {
+    await storage.delete(LEGACY_DRIFT_KEYS);
+    for (const prefix of LEGACY_DRIFT_PREFIXES) {
+      const result = await purgePrefix(storage, prefix, remaining);
+      remaining -= result.deleted;
+      if (result.more) {
+        return true;
+      }
+    }
+    await storage.put(LEGACY_DRIFT_PURGED_KEY, true);
+  }
+
+  if ((await storage.get(LEGACY_REASSESSMENT_PURGED_KEY)) !== true) {
+    if (remaining === 0) {
       return true;
     }
+    const result = await purgePrefix(storage, LEGACY_REASSESSMENT_PREFIX, remaining);
+    if (result.more) {
+      return true;
+    }
+    await storage.put(LEGACY_REASSESSMENT_PURGED_KEY, true);
   }
-  await storage.put(LEGACY_DRIFT_PURGED_KEY, true);
+
   return false;
 }

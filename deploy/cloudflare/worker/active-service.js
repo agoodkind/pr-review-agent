@@ -2,6 +2,10 @@ import { authenticateOperator } from "./operator.js";
 
 export const DEPLOYMENT_CONTROL_PATH = "/internal/v1/deployment";
 
+export function reviewServiceModeEnabled(env) {
+  return env.REVIEW_SERVICE_MODE === "legacy" || env.REVIEW_SERVICE_MODE === "service";
+}
+
 function handoffEnabled(env) {
   if (env.REVIEW_HANDOFF === undefined || env.REVIEW_HANDOFF === "false") {
     return false;
