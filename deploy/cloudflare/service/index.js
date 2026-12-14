@@ -1,8 +1,12 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
+import runtime from "../../../runtime.json" with { type: "json" };
 import { ReviewContainer } from "../worker/container.js";
 import { authenticateOperator } from "../worker/operator.js";
 
-export class ReviewServiceContainer extends ReviewContainer {}
+export class ReviewServiceContainer extends ReviewContainer {
+  defaultPort = Number(runtime.PORT);
+  sleepAfter = runtime.CONTAINER_SLEEP_AFTER;
+}
 
 async function forwardToContainer(request, env) {
   if (!env.RUNTIME_CONFIGURATION || !env.REVIEW_CONTAINER) {

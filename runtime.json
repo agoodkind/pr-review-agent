@@ -1,5 +1,5 @@
 {
-  "CONTAINER_SLEEP_AFTER": "11m",
+  "CONTAINER_SLEEP_AFTER": "5m",
   "REASSESSMENT": {
     "enabled": false,
     "metadata_settle_interval": "1m",

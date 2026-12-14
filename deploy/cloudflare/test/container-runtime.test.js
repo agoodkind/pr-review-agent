@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import runtimeConfig from "../../../runtime.json" with { type: "json" };
+
+const deployToken = "test-deploy-token";
+const deployTokenDigest = createHash("sha256").update(deployToken).digest("hex");
 
 const stubContainersUrl = "stub:cloudflare-containers";
 const stubWorkersUrl = "stub:cloudflare-workers";
@@ -46,6 +51,21 @@ const hook = registerHooks({
               }
               return new Response("ok", { status: 200 });
             }
+            async onActivityExpired() {
+              if (typeof this.onSuperActivityExpired === "function") {
+                return this.onSuperActivityExpired();
+              }
+            }
+            async destroy() {
+              if (typeof this.onDestroy === "function") {
+                return this.onDestroy();
+              }
+            }
+            renewActivityTimeout() {
+              if (typeof this.onRenewActivityTimeout === "function") {
+                return this.onRenewActivityTimeout();
+              }
+            }
           }
         `,
       };
@@ -55,7 +75,7 @@ const hook = registerHooks({
 });
 
 const { ReviewContainer } = await import("../worker/container.js");
-const { default: reviewServiceWorker, ReviewService } = await import("../service/index.js");
+const { default: reviewServiceWorker, ReviewService, ReviewServiceContainer } = await import("../service/index.js");
 hook.deregister();
 
 function createStorage(values = {}) {
@@ -78,6 +98,7 @@ test("service worker forwards requests through container fetch without DO RPC co
   const forwardedRequests = [];
   const expectedResponse = new Response("accepted", { status: 202 });
   const env = {
+    DEPLOYMENT_TOKEN_SHA256: deployTokenDigest,
     RUNTIME_CONFIGURATION: {
       async getConfiguration() {
         calls.push("getConfiguration");
@@ -112,8 +133,16 @@ test("service worker forwards requests through container fetch without DO RPC co
   assert.deepEqual(calls, ["getByName:review-service", "container.fetch"]);
   assert.deepEqual(forwardedRequests, [webhookRequest]);
 
-  const healthRequest = new Request("https://service.invalid/health", { method: "GET" });
-  const httpResponse = await reviewServiceWorker.fetch(healthRequest, env);
+  const unauthorizedRoot = new Request("https://service.invalid/", { method: "GET" });
+  const unauthorizedResponse = await reviewServiceWorker.fetch(unauthorizedRoot, env);
+  assert.equal(unauthorizedResponse.status, 401);
+  assert.equal(forwardedRequests.length, 1);
+
+  const rootRequest = new Request("https://service.invalid/", {
+    method: "GET",
+    headers: { Authorization: `Bearer ${deployToken}` },
+  });
+  const httpResponse = await reviewServiceWorker.fetch(rootRequest, env);
 
   assert.equal(httpResponse, expectedResponse);
   assert.deepEqual(calls, [
@@ -122,13 +151,23 @@ test("service worker forwards requests through container fetch without DO RPC co
     "getByName:review-service",
     "container.fetch",
   ]);
-  assert.deepEqual(forwardedRequests, [webhookRequest, healthRequest]);
+  assert.deepEqual(forwardedRequests, [webhookRequest, rootRequest]);
+
+  const healthRequest = new Request("https://service.invalid/health", { method: "GET" });
+  const healthResponse = await reviewServiceWorker.fetch(healthRequest, env);
+  assert.equal(healthResponse.status, 200);
+  assert.deepEqual(await healthResponse.json(), { status: "ok" });
+  assert.equal(forwardedRequests.length, 2);
 });
 
 test("service worker rejects forwarding when required bindings are missing", async function () {
-  const request = new Request("https://service.invalid/", { method: "GET" });
+  const request = new Request("https://service.invalid/", {
+    method: "GET",
+    headers: { Authorization: `Bearer ${deployToken}` },
+  });
 
   const missingConfigEnv = {
+    DEPLOYMENT_TOKEN_SHA256: deployTokenDigest,
     REVIEW_CONTAINER: {
       getByName() {
         assert.fail("REVIEW_CONTAINER.getByName must not run when RUNTIME_CONFIGURATION is missing");
@@ -145,6 +184,7 @@ test("service worker rejects forwarding when required bindings are missing", asy
   );
 
   const missingContainerEnv = {
+    DEPLOYMENT_TOKEN_SHA256: deployTokenDigest,
     RUNTIME_CONFIGURATION: {
       async getConfiguration() {
         assert.fail("getConfiguration must not run when REVIEW_CONTAINER is missing");
@@ -292,4 +332,191 @@ test("ReviewContainer fetch rejects invalid runtime configuration before calling
   );
   assert.equal(superFetchCalled, false);
   assert.equal(container.forwardingRequests, 0);
+});
+
+test("ReviewContainer onActivityExpired destroys unresponsive container after consecutive idle check failures", async function () {
+  const events = [];
+  const ctx = {
+    storage: createStorage(),
+    container: { running: true },
+    async blockConcurrencyWhile(fn) {
+      return fn();
+    },
+  };
+  const container = new ReviewContainer(ctx, {});
+  await container.onStart();
+  assert.equal(typeof await ctx.storage.get("container_started_at_ms"), "number");
+  container.readDrainState = async function (action) {
+    events.push(`readDrainState:${action}`);
+    throw new Error("review service drain state is unavailable");
+  };
+  container.onRenewActivityTimeout = function () {
+    events.push("renewActivityTimeout");
+  };
+  container.onDestroy = async function () {
+    events.push("destroy");
+    ctx.container.running = false;
+  };
+  container.onSuperActivityExpired = async function () {
+    events.push("super.onActivityExpired");
+  };
+
+  await container.onActivityExpired();
+  assert.deepEqual(events, ["readDrainState:idle", "renewActivityTimeout"]);
+  assert.equal(container.idleCheckFailures, 1);
+
+  await container.onActivityExpired();
+  assert.deepEqual(events, [
+    "readDrainState:idle",
+    "renewActivityTimeout",
+    "readDrainState:idle",
+    "destroy",
+    "super.onActivityExpired",
+  ]);
+  assert.equal(container.idleCheckFailures, 2);
+});
+
+test("ReviewContainer onActivityExpired destroys container exceeding max uptime persisted across DO restart", async function () {
+  const events = [];
+  const storage = createStorage({ container_started_at_ms: Date.now() - 31 * 60 * 1000 });
+  const ctx = {
+    storage,
+    container: { running: true },
+    async blockConcurrencyWhile(fn) {
+      return fn();
+    },
+  };
+  const container = new ReviewContainer(ctx, {});
+  container.readDrainState = async function () {
+    events.push("readDrainState");
+    return {
+      container_running: true,
+      admission_closed: false,
+      queued: 0,
+      running: 1,
+      outstanding: 1,
+    };
+  };
+  container.onRenewActivityTimeout = function () {
+    events.push("renewActivityTimeout");
+  };
+  container.onDestroy = async function () {
+    events.push("destroy");
+    ctx.container.running = false;
+  };
+  container.onSuperActivityExpired = async function () {
+    events.push("super.onActivityExpired");
+  };
+
+  await container.onActivityExpired();
+  assert.deepEqual(events, ["destroy", "super.onActivityExpired"]);
+});
+
+test("ReviewContainer persists and clears container_started_at_ms across lifecycle transitions", async function () {
+  const storage = createStorage({ container_started_at_ms: 12345 });
+  const ctx = {
+    storage,
+    container: { running: false },
+  };
+  const container = new ReviewContainer(ctx, {});
+  await container.fetch(new Request("https://container.invalid/"));
+  assert.equal(await storage.get("container_started_at_ms"), undefined);
+
+  ctx.container.running = true;
+  await container.fetch(new Request("https://container.invalid/"));
+  const seeded = await storage.get("container_started_at_ms");
+  assert.equal(typeof seeded, "number");
+
+  await container.onStop({ exitCode: 0, reason: "exit" });
+  assert.equal(await storage.get("container_started_at_ms"), undefined);
+});
+
+test("ReviewContainer onActivityExpired backs off via renewActivityTimeout when destroy or stop throws", async function () {
+  // Max uptime termination failure
+  {
+    const events = [];
+    const ctx = {
+      storage: createStorage({ container_started_at_ms: Date.now() - 31 * 60 * 1000 }),
+      container: { running: true },
+      async blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const container = new ReviewContainer(ctx, {});
+    container.onDestroy = async function () {
+      events.push("destroy");
+      throw new Error("destroy failed");
+    };
+    container.onRenewActivityTimeout = function () {
+      events.push("renewActivityTimeout");
+    };
+    await container.onActivityExpired();
+    assert.deepEqual(events, ["destroy", "renewActivityTimeout"]);
+  }
+
+  // Repeated idle check failure termination error
+  {
+    const events = [];
+    const ctx = {
+      storage: createStorage({ container_started_at_ms: Date.now() }),
+      container: { running: true },
+      async blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const container = new ReviewContainer(ctx, {});
+    container.readDrainState = async function () {
+      events.push("readDrainState");
+      throw new Error("unavailable");
+    };
+    container.onDestroy = async function () {
+      events.push("destroy");
+      throw new Error("destroy failed");
+    };
+    container.onRenewActivityTimeout = function () {
+      events.push("renewActivityTimeout");
+    };
+    await container.onActivityExpired();
+    await container.onActivityExpired();
+    assert.deepEqual(events, [
+      "readDrainState",
+      "renewActivityTimeout",
+      "readDrainState",
+      "destroy",
+      "renewActivityTimeout",
+    ]);
+  }
+
+  // Normal idle shutdown super.onActivityExpired error does not increment idleCheckFailures
+  {
+    const events = [];
+    const ctx = {
+      storage: createStorage({ container_started_at_ms: Date.now() }),
+      container: { running: true },
+      async blockConcurrencyWhile(fn) { return fn(); },
+    };
+    const container = new ReviewContainer(ctx, {});
+    container.readDrainState = async function () {
+      events.push("readDrainState");
+      return {
+        container_running: true,
+        admission_closed: true,
+        queued: 0,
+        running: 0,
+        outstanding: 0,
+      };
+    };
+    container.onSuperActivityExpired = async function () {
+      events.push("super.onActivityExpired");
+      throw new Error("stop failed");
+    };
+    container.onRenewActivityTimeout = function () {
+      events.push("renewActivityTimeout");
+    };
+    await container.onActivityExpired();
+    assert.deepEqual(events, ["readDrainState", "super.onActivityExpired", "renewActivityTimeout"]);
+    assert.equal(container.idleCheckFailures, 0);
+  }
+});
+
+test("ReviewServiceContainer initializes defaultPort and sleepAfter from runtime.json", function () {
+  const container = new ReviewServiceContainer({}, {});
+  assert.equal(container.defaultPort, Number(runtimeConfig.PORT));
+  assert.equal(container.sleepAfter, runtimeConfig.CONTAINER_SLEEP_AFTER);
 });
