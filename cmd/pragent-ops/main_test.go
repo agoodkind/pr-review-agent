@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"goodkind.io/pr-review-agent/internal/clock"
 	"goodkind.io/pr-review-agent/internal/cloudflareops"
+	"goodkind.io/pr-review-agent/internal/opsstats"
 )
 
 func TestCachedMetricsCountsDuplicateUnreadEventOnce(t *testing.T) {
@@ -129,5 +133,77 @@ func TestCachedMetricsCountsDuplicateUnreadEventOnce(t *testing.T) {
 
 	if len(results.Runs) != 2 || results.Runs[1].FailedChunks != 2 {
 		t.Fatal("CLI omitted the forwarded numeric chunk count")
+	}
+}
+
+func TestStatsSkipsReassessmentsEndpointWhenDisabled(t *testing.T) {
+	var reassessmentCalls atomic.Int32
+
+	server := httptest.NewServer(
+		http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			writer.Header().Set("Content-Type", "application/json")
+
+			if request.URL.Path == "/internal/v1/reassessments" {
+				reassessmentCalls.Add(1)
+				writer.WriteHeader(http.StatusNotFound)
+				_, _ = writer.Write([]byte(`{"error":"removed"}`))
+
+				return
+			}
+
+			http.NotFound(writer, request)
+		}),
+	)
+	defer server.Close()
+
+	directory := t.TempDir()
+	tokenFile := filepath.Join(directory, "operator.token")
+	if err := os.WriteFile(tokenFile, []byte("test-operator-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	encodeRuntime := func(reassessmentEnabled bool) []byte {
+		payload := map[string]any{
+			"GITHUB_BOT_LOGIN":      "goodkind-io-pr-agent[bot]",
+			"REVIEW_MIN_IMPORTANCE": "10",
+			"PROVIDER_BUDGET_URL":   server.URL + "/internal/v1/provider_budget",
+			"PROVIDERS":             []any{},
+			"REASSESSMENT": map[string]any{
+				"enabled": reassessmentEnabled,
+			},
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return encoded
+	}
+
+	var disabledReport opsstats.Report
+	disabledQueue := statsQueue(t.Context(), encodeRuntime(false), tokenFile)
+	opsstats.ApplyQueue(&disabledReport, disabledQueue)
+
+	if calls := reassessmentCalls.Load(); calls != 0 {
+		t.Fatalf("reassessment endpoint calls = %d when disabled, want 0", calls)
+	}
+
+	if disabledReport.CurrentQueue != nil {
+		t.Fatalf(
+			"disabledReport.CurrentQueue = %+v, want nil when reassessment is disabled",
+			disabledReport.CurrentQueue,
+		)
+	}
+
+	var enabledReport opsstats.Report
+	enabledQueue := statsQueue(t.Context(), encodeRuntime(true), tokenFile)
+	opsstats.ApplyQueue(&enabledReport, enabledQueue)
+
+	if calls := reassessmentCalls.Load(); calls != 1 {
+		t.Fatalf("reassessment endpoint calls = %d when enabled, want 1", calls)
+	}
+
+	if enabledReport.CurrentQueue == nil {
+		t.Fatal("enabledReport.CurrentQueue = nil, want snapshot when reassessment is enabled")
 	}
 }

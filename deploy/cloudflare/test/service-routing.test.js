@@ -424,7 +424,7 @@ test("native service bindings use the production review container and restrict c
         headers: { "X-Hub-Signature-256": signature, "X-Github-Event": "ping", "X-Github-Delivery": randomUUID() } });
       assert.equal(response.status, mode === "candidate" ? 404 : 202);
       if (mode !== "candidate") {
-        assert.equal(response.headers.get("X-Pr-Agent-Delivery-State"), "settled");
+        assert.deepEqual(await response.json(), { status: "ignored", event: "ping" });
         const recoveryBody = JSON.stringify({ action: "labeled",
           repository: { full_name: recovery.repository },
           pull_request: { number: recovery.pullRequest, labels: [{ name: recovery.forceLabel }] },
@@ -522,11 +522,11 @@ test("native service bindings use the production review container and restrict c
       const stillRunning = await stateWhen("0".repeat(40), function (state) { return state.handoff; });
       assert.equal(stillRunning.previous_container_running, true);
       assert.equal(stillRunning.candidate_ready, false);
-      const body = "{}";
+      const body = JSON.stringify({ action: "opened" });
       const deliveryId = randomUUID();
       const queued = await fetch(origin + "/api/v1/github_webhooks", { method: "POST", body,
         headers: { "X-Hub-Signature-256": "sha256=" + createHmac("sha256", signingMaterial).update(body).digest("hex"),
-          "X-Github-Event": "ping", "X-Github-Delivery": deliveryId } });
+          "X-Github-Event": "pull_request", "X-Github-Delivery": deliveryId } });
       assert.equal(queued.status, 202);
       assert.deepEqual(await queued.json(), { status: "queued for replay", deliveryId });
       const recoveryBody = JSON.stringify({ action: "labeled", repository: { full_name: recovery.repository },

@@ -86,7 +86,8 @@ test("other deliveries cannot interrupt the container", async function () {
     const payload = { ...interruptPayload(), ...changes };
     const response = await routeRequest(webhookRequest(payload), environment(events));
     assert.equal(response.status, 202);
-    assert.deepEqual(events, ["enqueue", "forward"]);
+    const expected = payload.action === "unlabeled" ? [] : ["enqueue", "forward"];
+    assert.deepEqual(events, expected);
   }
 
   const events = [];

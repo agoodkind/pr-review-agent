@@ -65,9 +65,18 @@ export default {
         return new Response("review service drain state is unavailable", { status: 503 });
       }
     }
-    if (request.method !== "GET" || (path !== "/" && path !== "/health")) {
-      return new Response("not found", { status: 404 });
+    if (path === "/health") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      return Response.json({ status: "ok" });
     }
-    return forwardToContainer(request, env);
+    if (path === "/") {
+      if (request.method !== "GET") {
+        return new Response("method not allowed", { status: 405 });
+      }
+      return forwardToContainer(request, env);
+    }
+    return new Response("not found", { status: 404 });
   },
 };

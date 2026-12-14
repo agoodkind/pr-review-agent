@@ -131,26 +131,38 @@ test("service worker forwards requests through container fetch without DO RPC co
   const rootRequest = new Request("https://service.invalid/", { method: "GET" });
   const rootResponse = await reviewServiceWorker.fetch(rootRequest, env);
   assert.equal(rootResponse, expectedResponse);
-
-  const healthRequest = new Request("https://service.invalid/health", { method: "GET" });
-  const healthResponse = await reviewServiceWorker.fetch(healthRequest, env);
-  assert.equal(healthResponse, expectedResponse);
   assert.deepEqual(calls, [
     "getByName:review-service",
     "container.fetch",
     "getByName:review-service",
     "container.fetch",
-    "getByName:review-service",
-    "container.fetch",
   ]);
-  assert.deepEqual(forwardedRequests, [webhookRequest, rootRequest, healthRequest]);
+  assert.deepEqual(forwardedRequests, [webhookRequest, rootRequest]);
 
-  const unknownResponse = await reviewServiceWorker.fetch(
-    new Request("https://service.invalid/favicon.ico", { method: "GET" }),
+  const healthRequest = new Request("https://service.invalid/health", { method: "GET" });
+  const healthResponse = await reviewServiceWorker.fetch(healthRequest, env);
+  assert.equal(healthResponse.status, 200);
+  assert.deepEqual(await healthResponse.json(), { status: "ok" });
+  assert.equal(forwardedRequests.length, 2);
+
+  for (const path of ["/favicon.ico", "/robots.txt"]) {
+    const unknownResponse = await reviewServiceWorker.fetch(
+      new Request(`https://service.invalid${path}`, { method: "GET" }),
+      env,
+    );
+    assert.equal(unknownResponse.status, 404, path);
+  }
+  const wrongRootMethod = await reviewServiceWorker.fetch(
+    new Request("https://service.invalid/", { method: "POST" }),
     env,
   );
-  assert.equal(unknownResponse.status, 404);
-  assert.equal(forwardedRequests.length, 3);
+  assert.equal(wrongRootMethod.status, 405);
+  const wrongHealthMethod = await reviewServiceWorker.fetch(
+    new Request("https://service.invalid/health", { method: "POST" }),
+    env,
+  );
+  assert.equal(wrongHealthMethod.status, 405);
+  assert.equal(forwardedRequests.length, 2);
 });
 
 test("service worker rejects forwarding when required bindings are missing", async function () {

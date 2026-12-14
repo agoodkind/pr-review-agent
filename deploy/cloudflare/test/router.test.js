@@ -54,15 +54,200 @@ test("webhooks reach the Go review container", async function () {
   assert.equal(typeof routeRequest, "function");
 
   const forwardedRequests = [];
-  const request = new Request("https://reviewer.example/api/v1/github_webhooks", {
-    body: "{}",
-    method: "POST",
-  });
+  const environment = createEnvironment(forwardedRequests);
+  environment.GITHUB_WEBHOOK_SECRET = testWebhookSecret; // gitleaks:allow
+  environment.REPLAY_QUEUE = {
+    getByName(name) {
+      assert.equal(name, "webhook-replays");
+      return {
+        async fetch() {
+          return Response.json({ queued: true });
+        },
+      };
+    },
+  };
 
-  const response = await routeRequest(request, createEnvironment(forwardedRequests));
+  const response = await routeRequest(signedWebhookRequest(), environment);
 
   assert.equal(response.status, 202);
   assert.equal(forwardedRequests.length, 1);
+});
+
+test("disabled or invalid REVIEW_SERVICE_MODE returns 503 without enqueuing or waking the container", async function () {
+  for (const mode of ["disabled", "", "unknown", undefined]) {
+    const events = [];
+    const queued = [];
+    const environment = createForwardingEnvironment(events, queued);
+    if (mode === undefined) {
+      delete environment.REVIEW_SERVICE_MODE;
+    } else {
+      environment.REVIEW_SERVICE_MODE = mode;
+    }
+
+    const webhookResponse = await routeRequest(signedWebhookRequest(), environment);
+    assert.equal(webhookResponse.status, 503, `webhook mode ${String(mode)}`);
+    assert.equal(await webhookResponse.text(), "review service is disabled");
+
+    const rootResponse = await routeRequest(new Request("https://reviewer.example/"), environment);
+    assert.equal(rootResponse.status, 503, `root mode ${String(mode)}`);
+    assert.deepEqual(events, []);
+    assert.equal(queued.length, 0);
+  }
+});
+
+test("unknown paths return 404 and wrong methods return 405 without waking the container", async function () {
+  const events = [];
+  const queued = [];
+  const environment = createForwardingEnvironment(events, queued);
+
+  for (const path of ["/favicon.ico", "/robots.txt", "/internal/v1/reassessments", "/getConfiguration"]) {
+    const response = await routeRequest(new Request(`https://reviewer.example${path}`), environment);
+    assert.equal(response.status, 404, path);
+  }
+
+  const wrongWebhookMethod = await routeRequest(
+    new Request("https://reviewer.example/api/v1/github_webhooks", { method: "GET" }),
+    environment,
+  );
+  assert.equal(wrongWebhookMethod.status, 405);
+
+  const wrongRootMethod = await routeRequest(
+    new Request("https://reviewer.example/", { method: "POST" }),
+    environment,
+  );
+  assert.equal(wrongRootMethod.status, 405);
+
+  const wrongHealthMethod = await routeRequest(
+    new Request("https://reviewer.example/health", { method: "POST" }),
+    environment,
+  );
+  assert.equal(wrongHealthMethod.status, 405);
+
+  assert.deepEqual(events, []);
+  assert.equal(queued.length, 0);
+});
+
+test("unsigned webhook without delivery id returns 401 before delivery check", async function () {
+  const events = [];
+  const queued = [];
+  const response = await routeRequest(
+    new Request("https://reviewer.example/api/v1/github_webhooks", {
+      method: "POST",
+      body: "{}",
+    }),
+    createForwardingEnvironment(events, queued),
+  );
+
+  assert.equal(response.status, 401);
+  assert.deepEqual(events, []);
+  assert.equal(queued.length, 0);
+});
+
+test("signed webhook without delivery id returns 400 without forwarding or enqueuing", async function () {
+  const events = [];
+  const queued = [];
+  const body = "{}";
+  const response = await routeRequest(
+    new Request("https://reviewer.example/api/v1/github_webhooks", {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "ping",
+        "x-hub-signature-256": signBody(body),
+      },
+    }),
+    createForwardingEnvironment(events, queued),
+  );
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(events, []);
+  assert.equal(queued.length, 0);
+});
+
+test("signed webhook with whitespace headers or malformed JSON returns 400 without waking container", async function () {
+  const invalidCases = [
+    {
+      name: "whitespace delivery id",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "pull_request",
+        "x-github-delivery": "   ",
+      },
+      expectedText: "missing delivery id",
+    },
+    {
+      name: "missing event header",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-delivery": "delivery-missing-event",
+      },
+      expectedText: "missing event type",
+    },
+    {
+      name: "whitespace event header",
+      body: "{}",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "  \t ",
+        "x-github-delivery": "delivery-blank-event",
+      },
+      expectedText: "missing event type",
+    },
+    {
+      name: "malformed JSON on pull_request",
+      body: "{invalid-json",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "pull_request",
+        "x-github-delivery": "delivery-bad-pr-json",
+      },
+      expectedText: "malformed payload",
+    },
+    {
+      name: "malformed JSON on issue_comment",
+      body: "not json",
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "issue_comment",
+        "x-github-delivery": "delivery-bad-comment-json",
+      },
+      expectedText: "malformed payload",
+    },
+    {
+      name: "malformed JSON on application/json ping",
+      body: "{broken",
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "x-github-event": "ping",
+        "x-github-delivery": "delivery-bad-ping-json",
+      },
+      expectedText: "malformed payload",
+    },
+  ];
+
+  for (const testCase of invalidCases) {
+    const events = [];
+    const queued = [];
+    const response = await routeRequest(
+      new Request("https://reviewer.example/api/v1/github_webhooks", {
+        method: "POST",
+        body: testCase.body,
+        headers: {
+          ...testCase.headers,
+          "x-hub-signature-256": signBody(testCase.body),
+        },
+      }),
+      createForwardingEnvironment(events, queued),
+    );
+
+    assert.equal(response.status, 400, testCase.name);
+    assert.equal(await response.text(), testCase.expectedText, testCase.name);
+    assert.deepEqual(events, [], testCase.name);
+    assert.equal(queued.length, 0, testCase.name);
+  }
 });
 
 // GitHub delivers a webhook once and never redelivers a failure on its own.
@@ -147,12 +332,40 @@ test("a forged delivery is refused during an outage and queues nothing", async f
   assert.equal(queued.length, 0);
 });
 
-test("a delivery answered 500 is queued, because the Go service never returns 500", async function () {
-  const queued = [];
-  const response = await routeRequest(signedWebhookRequest(), createFailingEnvironment("status500", queued));
+test("a delivery answered 500 or 502 is queued for replay without settling", async function () {
+  for (const status of [500, 502]) {
+    const replayActions = [];
+    const environment = createFailingEnvironment("status500", []);
+    environment.PR_AGENT = {
+      getByName() {
+        return {
+          async fetch() {
+            return new Response("upstream failure", { status });
+          },
+        };
+      },
+    };
+    environment.REPLAY_QUEUE = {
+      getByName(name) {
+        assert.equal(name, "webhook-replays");
+        return {
+          async fetch(request) {
+            replayActions.push(new URL(request.url).pathname);
+            return Response.json({ queued: true });
+          },
+        };
+      },
+    };
 
-  assert.equal(response.status, 202);
-  assert.equal(queued.length, 1);
+    const response = await routeRequest(signedWebhookRequest(), environment);
+
+    assert.equal(response.status, 202, `status ${status}`);
+    assert.deepEqual(await response.json(), {
+      status: "queued for replay",
+      deliveryId: "delivery-lost-1",
+    });
+    assert.deepEqual(replayActions, ["/enqueue"], `status ${status} must not settle`);
+  }
 });
 
 test("a durable queue failure prevents review admission", async function () {
@@ -290,9 +503,10 @@ test("a forcing label is forwarded like any other delivery", async function () {
   const cases = [
     ["labeled", "test-review-agent-rerun"],
     ["labeled", "needs-review"],
-    ["unlabeled", "test-review-agent-rerun"],
     ["synchronize", ""],
     ["opened", ""],
+    ["reopened", ""],
+    ["ready_for_review", ""],
   ];
 
   for (const [action, labelName] of cases) {
@@ -308,6 +522,140 @@ test("a forcing label is forwarded like any other delivery", async function () {
     assert.deepEqual(events, ["enqueue", "forward"]);
     assert.equal(queued.length, 1, `${action} ${labelName} was not stored before forwarding`);
   }
+});
+
+test("GET / forwards readiness to the review container without authentication", async function () {
+  const events = [];
+  const environment = createForwardingEnvironment(events, []);
+  const response = await routeRequest(new Request("https://reviewer.example/"), environment);
+  assert.equal(response.status, 202);
+  assert.deepEqual(events, ["forward"]);
+});
+
+test("ignored webhook events return 202 without enqueuing or waking the container", async function () {
+  const ignoredCases = [
+    ["ping", {}],
+    ["check_run", { action: "completed" }],
+    ["check_suite", { action: "completed" }],
+    ["push", { ref: "refs/heads/main" }],
+    ["pull_request", { action: "closed" }],
+    ["pull_request", { action: "edited" }],
+    ["pull_request", { action: "assigned" }],
+    ["pull_request", { action: "unlabeled", label: { name: "test-review-agent-rerun" } }],
+    [
+      "issue_comment",
+      {
+        action: "created",
+        issue: { number: 12 },
+        comment: { body: "@goodkind-io-pr-agent please review", user: { login: "alice", type: "User" } },
+      },
+    ],
+    [
+      "issue_comment",
+      {
+        action: "created",
+        issue: { number: 12, pull_request: { url: "https://api.github.com/repos/o/r/pulls/12" } },
+        comment: { body: "looks good to me", user: { login: "alice", type: "User" } },
+      },
+    ],
+    [
+      "issue_comment",
+      {
+        action: "created",
+        issue: { number: 12, pull_request: { url: "https://api.github.com/repos/o/r/pulls/12" } },
+        comment: { body: "@goodkind-io-pr-agent", user: { login: "goodkind-io-pr-agent[bot]", type: "Bot" } },
+      },
+    ],
+    [
+      "issue_comment",
+      {
+        action: "edited",
+        issue: { number: 12, pull_request: { url: "https://api.github.com/repos/o/r/pulls/12" } },
+        comment: { body: "@goodkind-io-pr-agent", user: { login: "alice", type: "User" } },
+      },
+    ],
+  ];
+
+  for (const [eventType, payload] of ignoredCases) {
+    const events = [];
+    const queued = [];
+    const body = JSON.stringify(payload);
+    const response = await routeRequest(
+      new Request("https://reviewer.example/api/v1/github_webhooks", {
+        method: "POST",
+        body,
+        headers: {
+          "content-type": "application/json",
+          "x-github-event": eventType,
+          "x-github-delivery": `ignored-${eventType}`,
+          "x-hub-signature-256": signBody(body),
+        },
+      }),
+      createForwardingEnvironment(events, queued),
+    );
+    assert.equal(response.status, 202, `${eventType} ${body}`);
+    assert.deepEqual(await response.json(), { status: "ignored", event: eventType });
+    assert.deepEqual(events, [], `${eventType} ${body}`);
+    assert.equal(queued.length, 0, `${eventType} ${body}`);
+  }
+});
+
+test("pull request issue_comment mentioning the bot from a human is forwarded", async function () {
+  const events = [];
+  const queued = [];
+  const body = JSON.stringify({
+    action: "created",
+    issue: { number: 42, pull_request: { url: "https://api.github.com/repos/o/r/pulls/42" } },
+    sender: { login: "alice", type: "User" },
+    comment: {
+      body: "Hey @goodkind-io-pr-agent, please re-review this.",
+      user: { login: "alice", type: "User" },
+    },
+  });
+  const response = await routeRequest(
+    new Request("https://reviewer.example/api/v1/github_webhooks", {
+      method: "POST",
+      body,
+      headers: {
+        "content-type": "application/json",
+        "x-github-event": "issue_comment",
+        "x-github-delivery": "comment-mention-1",
+        "x-hub-signature-256": signBody(body),
+      },
+    }),
+    createForwardingEnvironment(events, queued),
+  );
+  assert.equal(response.status, 202);
+  assert.deepEqual(events, ["enqueue", "forward"]);
+  assert.equal(queued.length, 1);
+});
+
+test("failed container response body is canceled before returning synthetic 202", async function () {
+  let bodyCanceled = false;
+  const queued = [];
+  const environment = createFailingEnvironment("status500", queued);
+  environment.PR_AGENT = {
+    getByName() {
+      return {
+        async fetch() {
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("container unavailable"));
+            },
+            cancel() {
+              bodyCanceled = true;
+            },
+          });
+          return new Response(stream, { status: 503 });
+        },
+      };
+    },
+  };
+
+  const response = await routeRequest(signedWebhookRequest(), environment);
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { status: "queued for replay", deliveryId: "delivery-lost-1" });
+  assert.equal(bodyCanceled, true);
 });
 
 // The container reads its configuration once, at start, so a value corrected
@@ -470,7 +818,7 @@ test("health probe exits when the endpoint returns HTTP 200", async function (co
 
   await execFileAsync("scripts/probe-health.sh", [], {
     env: {
-      ...process.env,
+      PATH: process.env.PATH ?? "",
       HEALTH_URL: `http://127.0.0.1:${address.port}/health`,
       MAX_ATTEMPTS: "1",
       RETRY_DELAY_SECONDS: "0",
