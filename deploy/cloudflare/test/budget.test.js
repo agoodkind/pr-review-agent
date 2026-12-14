@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { isolatedWranglerEnv } from "./wrangler-env.js";
 
 const signingKey = "test-review-budget-secret";
 const cloudflareDirectory = fileURLToPath(new URL("..", import.meta.url));
@@ -41,7 +42,11 @@ async function startRuntime(port, persistPath, retention, totalsWidth) {
   if (totalsWidth !== undefined) {
     arguments_.push("--var", `PROVIDER_USAGE_TOTAL_BUCKET_WIDTH:${totalsWidth}`);
   }
-  const child = spawn(wrangler, arguments_, { cwd: cloudflareDirectory, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(wrangler, arguments_, {
+    cwd: cloudflareDirectory,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: isolatedWranglerEnv(persistPath),
+  });
   let output = "";
   try {
     await new Promise(function (resolve, reject) {

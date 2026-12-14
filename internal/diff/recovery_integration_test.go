@@ -472,6 +472,12 @@ func recoveryPullRequest(source *repositorySource) githubapp.PullRequest {
 func (source *repositorySource) command(ctx context.Context, arguments ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, "git", arguments...)
 	command.Dir = source.directory
+	command.Env = append(
+		os.Environ(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+	)
 
 	return command.Output()
 }

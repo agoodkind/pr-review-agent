@@ -70,13 +70,13 @@ func TestHealthProbeChecksRunningServiceRevision(t *testing.T) {
 			maxAttempts = "2"
 		}
 
-		command.Env = append(
-			os.Environ(),
-			"HEALTH_URL="+origin+"/",
-			"EXPECTED_REVISION="+expected,
-			"MAX_ATTEMPTS="+maxAttempts,
+		command.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HEALTH_URL=" + origin + "/",
+			"EXPECTED_REVISION=" + expected,
+			"MAX_ATTEMPTS=" + maxAttempts,
 			"RETRY_DELAY_SECONDS=0.01",
-		)
+		}
 
 		output, err := command.CombinedOutput()
 		if expected != "" && expected != revision {

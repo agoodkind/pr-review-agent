@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { isolatedWranglerEnv } from "./wrangler-env.js";
 
 const cloudflareDirectory = fileURLToPath(new URL("..", import.meta.url));
 const hour = 3_600_000;
@@ -38,7 +39,11 @@ async function startRuntime(context, options = {}) {
     "--port", String(port), "--inspector-port", "0", "--persist-to", persistPath,
     "--var", "PROVIDER_USAGE_TOTAL_BUCKET_WIDTH:1h",
     "--var", 'PROVIDER_USAGE_RETENTION:{"max_age":"0s","cleanup_interval":"1h","batch_size":1}',
-  ], { cwd: cloudflareDirectory, stdio: ["ignore", "pipe", "pipe"] });
+  ], {
+    cwd: cloudflareDirectory,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: isolatedWranglerEnv(persistPath),
+  });
   context.after(async function () {
     await stopRuntime(child);
     if (options.persistPath === undefined) {

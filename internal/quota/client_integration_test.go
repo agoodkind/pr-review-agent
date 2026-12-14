@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -296,7 +297,34 @@ func startBudgetWorker(t *testing.T) string {
 		"--var",
 		"OPERATOR_TOKEN_SHA256:"+hex.EncodeToString(digest[:]),
 	)
+	workerHome := filepath.Join(t.TempDir(), "home")
+	xdgConfigHome := filepath.Join(workerHome, ".config")
+	if err := os.MkdirAll(xdgConfigHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wranglerLogDir := filepath.Join(t.TempDir(), "wrangler-logs")
+	if err := os.MkdirAll(wranglerLogDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "CLOUDFLARE_") ||
+			strings.HasPrefix(key, "WRANGLER_") ||
+			key == "HOME" ||
+			key == "XDG_CONFIG_HOME" {
+			continue
+		}
+		env = append(env, entry)
+	}
 	command.Dir = directory
+	command.Env = append(
+		env,
+		"HOME="+workerHome,
+		"XDG_CONFIG_HOME="+xdgConfigHome,
+		"WRANGLER_SEND_METRICS=false",
+		"WRANGLER_LOG_PATH="+wranglerLogDir,
+	)
 	command.Stdout, command.Stderr = logFile, logFile
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
