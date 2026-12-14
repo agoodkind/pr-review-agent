@@ -206,6 +206,11 @@ func newHandler(
 
 func (handler *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.URL.Path == reassessment.CallbackPath {
+		if handler.reassessment == nil {
+			http.NotFound(writer, request)
+			return
+		}
+
 		handler.handleReassessment(writer, request)
 		return
 	}

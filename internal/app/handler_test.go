@@ -5,10 +5,12 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"goodkind.io/pr-review-agent/internal/config"
 	"goodkind.io/pr-review-agent/internal/domain"
 	"goodkind.io/pr-review-agent/internal/queue"
+	"goodkind.io/pr-review-agent/internal/reassessment"
 )
 
 func TestFullQueueReturns503AndReleasesClaim(t *testing.T) {
@@ -149,4 +152,190 @@ func signTestBody(body []byte) string {
 	_, _ = mac.Write(body)
 
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+type stubOutcomeRunner struct {
+	outcome domain.AssessmentOutcome
+	err     error
+}
+
+func (runner stubOutcomeRunner) RunWithOutcome(
+	context.Context,
+	domain.ReviewJob,
+) (domain.AssessmentOutcome, error) {
+	return runner.outcome, runner.err
+}
+
+type countingAdmitter struct {
+	admitCalls int
+}
+
+func (admitter *countingAdmitter) Admit(
+	_ context.Context,
+	job domain.ReviewJob,
+) (domain.ReviewJob, bool, error) {
+	admitter.admitCalls++
+	return job, true, nil
+}
+
+func (*countingAdmitter) Reject(context.Context, domain.ReviewJob, error) error {
+	return nil
+}
+
+func TestReviewRunnerSettlesTerminalFailureWithoutReassessment(t *testing.T) {
+	cache := queue.NewDeliveryCache(100, time.Hour, time.Now)
+	deliveryID := "delivery-terminal-failure"
+	if !cache.Claim(deliveryID) {
+		t.Fatalf("Claim(%q) = false, want true", deliveryID)
+	}
+
+	runner := reviewRunner{
+		reassessment: nil,
+		service: stubOutcomeRunner{
+			outcome: domain.AssessmentOutcome{
+				Disposition: domain.AssessmentFailed,
+			},
+			err: errors.New("provider failure"),
+		},
+		cache: cache,
+	}
+
+	err := runner.Run(context.Background(), domain.ReviewJob{DeliveryID: deliveryID})
+	if err == nil {
+		t.Fatal("Run() = nil, want error")
+	}
+
+	if !cache.Settled(deliveryID) {
+		t.Fatalf("cache.Settled(%q) = false, want true", deliveryID)
+	}
+
+	if cache.Claim(deliveryID) {
+		t.Fatalf("cache.Claim(%q) = true, want false for settled delivery", deliveryID)
+	}
+
+	admitter := &countingAdmitter{}
+	httpHandler := newHandler(
+		config.Config{
+			GitHubWebhookSecret: []byte("test-webhook-secret"), // gitleaks:allow
+		},
+		cache,
+		queue.NewDispatcher(1, 1, runner, slog.New(slog.NewTextHandler(io.Discard, nil))),
+		admitter,
+		nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+
+	body := []byte(
+		`{"action":"opened","installation":{"id":1},"repository":{"name":"repo","owner":{"login":"owner"}},"pull_request":{"number":1,"draft":false,"head":{"sha":"a3c4f1cac7f595bc824704b9d2a1f1191630dc32"}}}`,
+	)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/github_webhooks", stringsReader(body))
+	request.Header.Set("X-Github-Event", "pull_request")
+	request.Header.Set("X-Github-Delivery", deliveryID)
+	request.Header.Set("X-Hub-Signature-256", signTestBody(body))
+
+	recorder := httptest.NewRecorder()
+	httpHandler.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("duplicate status = %d, want 202", recorder.Code)
+	}
+
+	if state := recorder.Header().Get(deliveryStateHeader); state != deliveryStateSettled {
+		t.Fatalf("duplicate delivery state = %q, want %q", state, deliveryStateSettled)
+	}
+
+	if admitter.admitCalls != 0 {
+		t.Fatalf("admitCalls = %d, want 0 for settled duplicate delivery", admitter.admitCalls)
+	}
+}
+
+func TestReviewRunnerReleasesInterruptedFailureForReplay(t *testing.T) {
+	testCases := []struct {
+		name       string
+		deliveryID string
+		outcome    domain.AssessmentOutcome
+		err        error
+	}{
+		{
+			name:       "explicit interrupted disposition",
+			deliveryID: "delivery-interrupted",
+			outcome: domain.AssessmentOutcome{
+				Disposition: domain.AssessmentInterrupted,
+			},
+			err: context.Canceled,
+		},
+		{
+			name:       "empty disposition on context cancellation",
+			deliveryID: "delivery-canceled-empty-disposition",
+			outcome:    domain.AssessmentOutcome{},
+			err:        context.Canceled,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			cache := queue.NewDeliveryCache(100, time.Hour, time.Now)
+			if !cache.Claim(testCase.deliveryID) {
+				t.Fatalf("Claim(%q) = false, want true", testCase.deliveryID)
+			}
+
+			runner := reviewRunner{
+				reassessment: nil,
+				service: stubOutcomeRunner{
+					outcome: testCase.outcome,
+					err:     testCase.err,
+				},
+				cache: cache,
+			}
+
+			err := runner.Run(
+				context.Background(),
+				domain.ReviewJob{DeliveryID: testCase.deliveryID},
+			)
+			if err == nil {
+				t.Fatal("Run() = nil, want error")
+			}
+
+			if cache.Settled(testCase.deliveryID) {
+				t.Fatalf("cache.Settled(%q) = true, want false", testCase.deliveryID)
+			}
+
+			if !cache.Claim(testCase.deliveryID) {
+				t.Fatalf("cache.Claim(%q) = false, want true so replay can re-admit", testCase.deliveryID)
+			}
+		})
+	}
+}
+
+func TestNewWithoutReassessmentDisablesCoordinatorAndReturns404(t *testing.T) {
+	application := New(
+		config.Config{
+			Port:          "0",
+			ReviewWorkers: 1,
+			ClydeBaseURL:  &url.URL{Scheme: "https", Host: "provider.example"},
+			Reassessment:  config.Reassessment{Enabled: false},
+		},
+		nil,
+		nil,
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+	)
+
+	httpHandler, ok := application.server.Handler.(*handler)
+	if !ok {
+		t.Fatalf("server.Handler has type %T, want *handler", application.server.Handler)
+	}
+
+	if httpHandler.reassessment != nil {
+		t.Fatal("httpHandler.reassessment != nil when Reassessment.Enabled is false")
+	}
+
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		request := httptest.NewRequest(method, reassessment.CallbackPath, nil)
+		recorder := httptest.NewRecorder()
+		httpHandler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("%s %s status = %d, want 404", method, reassessment.CallbackPath, recorder.Code)
+		}
+	}
 }
